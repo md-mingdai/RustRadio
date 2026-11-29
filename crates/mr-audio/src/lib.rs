@@ -122,6 +122,17 @@ impl AudioEngine {
 
     pub fn load_file(&mut self, path: &Path) -> Result<f64> {
         let decoded = decode_file(path).context("decode audio file")?;
+        Ok(self.adopt(decoded))
+    }
+
+    /// Decodes already-downloaded audio bytes (e.g. a NetEase stream).
+    pub fn load_bytes(&mut self, bytes: Vec<u8>) -> Result<f64> {
+        let mss = MediaSourceStream::new(Box::new(std::io::Cursor::new(bytes)), Default::default());
+        let decoded = decode_media_source(mss, Hint::new()).context("decode audio bytes")?;
+        Ok(self.adopt(decoded))
+    }
+
+    fn adopt(&mut self, decoded: Decoded) -> f64 {
         let samples = resample_stereo(&decoded.samples, decoded.sample_rate, self.device_rate);
         let frames = samples.len() / 2;
         let duration = frames as f64 / self.device_rate as f64;
@@ -132,7 +143,7 @@ impl AudioEngine {
         p.sample_rate = self.device_rate;
         p.history.clear();
         p.playing = true;
-        Ok(duration)
+        duration
     }
 
     pub fn toggle(&self) {
@@ -320,6 +331,13 @@ fn decode_file(path: &Path) -> Result<Decoded> {
     if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
         hint.with_extension(ext);
     }
+    decode_media_source(mss, hint)
+}
+
+fn decode_media_source(
+    mss: MediaSourceStream,
+    hint: Hint,
+) -> Result<Decoded> {
     let probed = symphonia::default::get_probe()
         .format(
             &hint,

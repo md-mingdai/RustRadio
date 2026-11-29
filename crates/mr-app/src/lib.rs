@@ -23,6 +23,9 @@ pub struct AppCore {
     user_radius: f32,
     audio: Option<mr_audio::AudioEngine>,
     lyrics: Option<Lyrics>,
+    provider: Option<mr_providers::ProviderHandle>,
+    provider_tracks: Vec<mr_providers::Track>,
+    current_provider: Option<mr_providers::Track>,
     pub ui: UiState,
 }
 
@@ -46,6 +49,9 @@ impl AppCore {
             user_radius: 6.6,
             audio: mr_audio::AudioEngine::new().ok(),
             lyrics: None,
+            provider: Some(mr_providers::ProviderHandle::spawn(None)),
+            provider_tracks: Vec::new(),
+            current_provider: None,
             ui: UiState::new(),
         }
     }
@@ -74,6 +80,8 @@ impl AppCore {
         let start = *self.start_time.get_or_insert(now);
         let elapsed = (now - start) as f32;
         let full = ui.max_rect();
+
+        self.poll_provider();
 
         if self.entered {
             let main_start = *self.main_start.get_or_insert(now);
@@ -140,6 +148,7 @@ impl AppCore {
                 ));
             crate::ui::draw(ui, &mut self.ui);
             self.apply_ui_to_audio();
+            self.handle_ui_actions();
         } else {
             let frame = SceneFrame {
                 mode: SceneMode::Splash,
@@ -159,6 +168,117 @@ impl AppCore {
         }
 
         ui.ctx().request_repaint();
+    }
+
+    fn poll_provider(&mut self) {
+        let events = self
+            .provider
+            .as_ref()
+            .map(|p| p.poll())
+            .unwrap_or_default();
+        for ev in events {
+            match ev {
+                mr_providers::ProviderEvent::Search(tracks) => {
+                    self.ui.search_loading = false;
+                    self.provider_tracks = tracks.clone();
+                    self.ui.search_tracks = tracks
+                        .iter()
+                        .map(|t| ui::DemoTrack {
+                            title: t.title.clone(),
+                            artist: if t.artist.is_empty() {
+                                "未知艺人".to_string()
+                            } else {
+                                t.artist.clone()
+                            },
+                            duration: t.duration_secs.max(1),
+                            hue: (t.id.bytes().fold(0u32, |a, b| {
+                                a.wrapping_mul(31).wrapping_add(b as u32)
+                            }) % 360) as f32
+                                / 360.0,
+                        })
+                        .collect();
+                    self.ui.search_results = true;
+                    if tracks.is_empty() {
+                        self.ui.toast("没有找到相关歌曲");
+                    } else {
+                        self.ui.toast(format!("找到 {} 首歌曲", tracks.len()));
+                    }
+                }
+                mr_providers::ProviderEvent::Audio { track, bytes, .. } => {
+                    let Some(engine) = self.audio.as_mut() else {
+                        self.ui.toast("没有可用的音频输出设备");
+                        continue;
+                    };
+                    match engine.load_bytes(bytes) {
+                        Ok(duration) => {
+                            let idx = self.ui.active.min(self.ui.queue.len().saturating_sub(1));
+                            self.ui.queue[idx] = ui::DemoTrack {
+                                title: track.title.clone(),
+                                artist: if track.artist.is_empty() {
+                                    "网易云音乐".to_string()
+                                } else {
+                                    track.artist.clone()
+                                },
+                                duration: duration.max(1.0) as u32,
+                                hue: (track.id.bytes().fold(0u32, |a, b| {
+                                    a.wrapping_mul(31).wrapping_add(b as u32)
+                                }) % 360) as f32
+                                    / 360.0,
+                            };
+                            self.ui.playing = true;
+                            self.ui.home = false;
+                            self.ui.progress = 0.0;
+                            self.ui.lyrics_active = false;
+                            self.lyrics = None;
+                            self.current_provider = Some(track.clone());
+                            if let Some(p) = &self.provider {
+                                p.lyric(&track.id);
+                            }
+                            self.ui.toast(format!("正在播放：{}", track.title));
+                        }
+                        Err(err) => {
+                            self.ui.toast(format!("无法解码音频：{err}"));
+                        }
+                    }
+                }
+                mr_providers::ProviderEvent::Lyric(text) => {
+                    let parsed = lyrics::parse_lrc(&text);
+                    if !parsed.is_empty() {
+                        self.lyrics = Some(parsed);
+                        self.ui.toast("歌词已加载");
+                    }
+                }
+                mr_providers::ProviderEvent::Error(msg) => {
+                    self.ui.search_loading = false;
+                    self.ui.toast(msg);
+                }
+            }
+        }
+    }
+
+    fn handle_ui_actions(&mut self) {
+        if self.ui.search_submit {
+            self.ui.search_submit = false;
+            let q = self.ui.search.trim().to_string();
+            if !q.is_empty() {
+                if let Some(p) = &self.provider {
+                    self.ui.search_loading = true;
+                    self.ui.search_tracks.clear();
+                    self.provider_tracks.clear();
+                    p.search(&q, 18);
+                } else {
+                    self.ui.toast("音源服务未启动");
+                }
+            }
+        }
+        if let Some(idx) = self.ui.play_request.take() {
+            if let Some(track) = self.provider_tracks.get(idx).cloned() {
+                if let Some(p) = &self.provider {
+                    self.ui.toast("正在解析音源…");
+                    p.play(track, "exhigh");
+                }
+            }
+        }
     }
 
     fn handle_dropped_files(&mut self, ui: &egui::Ui) {

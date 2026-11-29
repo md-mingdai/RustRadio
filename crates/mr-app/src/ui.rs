@@ -62,6 +62,10 @@ pub struct UiState {
     pub lyric_index: usize,
     pub lyrics_active: bool,
     pub seek_active: bool,
+    pub search_submit: bool,
+    pub search_loading: bool,
+    pub search_tracks: Vec<DemoTrack>,
+    pub play_request: Option<usize>,
     now: f64,
 }
 
@@ -105,6 +109,10 @@ impl UiState {
             lyric_index: 0,
             lyrics_active: false,
             seek_active: false,
+            search_submit: false,
+            search_loading: false,
+            search_tracks: Vec::new(),
+            play_request: None,
             now: 0.0,
         }
     }
@@ -531,7 +539,10 @@ fn draw_search(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, full
         s.search_results = !s.search.trim().is_empty();
     }
     if resp.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-        s.search_results = !s.search.trim().is_empty();
+        if !s.search.trim().is_empty() {
+            s.search_results = true;
+            s.search_submit = true;
+        }
     }
 
     // upload button
@@ -576,18 +587,31 @@ fn draw_search(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, full
 }
 
 fn draw_search_results(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, search: Rect) {
+    if s.search_loading {
+        let rect = Rect::from_min_size(
+            Pos2::new(search.left(), search.bottom() + 42.0),
+            Vec2::new(search.width(), 58.0),
+        );
+        panel(painter, rect, 18, Color32::from_rgba_unmultiplied(10, 12, 17, 238));
+        text_c(painter, rect.center(), "正在搜索…", 12.0, muted());
+        return;
+    }
+    let provider_results = !s.search_tracks.is_empty();
     let q = s.search.trim().to_lowercase();
-    let matches: Vec<usize> = s
-        .queue
-        .iter()
-        .enumerate()
-        .filter(|(_, t)| {
-            q.is_empty()
-                || t.title.to_lowercase().contains(&q)
-                || t.artist.to_lowercase().contains(&q)
-        })
-        .map(|(i, _)| i)
-        .collect();
+    let matches: Vec<usize> = if provider_results {
+        (0..s.search_tracks.len()).collect()
+    } else {
+        s.queue
+            .iter()
+            .enumerate()
+            .filter(|(_, t)| {
+                q.is_empty()
+                    || t.title.to_lowercase().contains(&q)
+                    || t.artist.to_lowercase().contains(&q)
+            })
+            .map(|(i, _)| i)
+            .collect()
+    };
     let rows = matches.len().max(1).min(5);
     let rect = Rect::from_min_size(
         Pos2::new(search.left(), search.bottom() + 42.0),
@@ -595,13 +619,7 @@ fn draw_search_results(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiSta
     );
     panel(painter, rect, 18, Color32::from_rgba_unmultiplied(10, 12, 17, 238));
     if matches.is_empty() {
-        text_c(
-            painter,
-            rect.center(),
-            "没有找到相关歌曲",
-            12.0,
-            muted(),
-        );
+        text_c(painter, rect.center(), "没有找到相关歌曲", 12.0, muted());
         return;
     }
     let mut y = rect.top() + 12.0;
@@ -611,7 +629,11 @@ fn draw_search_results(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiSta
         if resp.hovered() {
             painter.rect_filled(row, corner(12), white_a(12));
         }
-        let track = &s.queue[idx];
+        let track = if provider_results {
+            s.search_tracks[idx].clone()
+        } else {
+            s.queue[idx].clone()
+        };
         let art = Rect::from_min_size(Pos2::new(row.left() + 6.0, row.center().y - 19.0), Vec2::splat(38.0));
         cover_art(painter, art, track.hue, 10);
         text_l(
@@ -636,11 +658,14 @@ fn draw_search_results(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiSta
             Color32::from_rgb(217, 91, 103),
         );
         if resp.clicked() {
-            s.active = idx;
-            s.playing = true;
-            s.home = false;
             s.search_results = false;
-            s.toast("正在播放 · 演示音频将在 M2 接入");
+            if provider_results {
+                s.play_request = Some(idx);
+            } else {
+                s.active = idx;
+                s.playing = true;
+                s.home = false;
+            }
         }
         y += 54.0;
     }

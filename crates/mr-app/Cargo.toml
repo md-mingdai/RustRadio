@@ -17,6 +17,7 @@ path = "src/main.rs"
 [dependencies]
 mr-scene = { path = "../mr-scene" }
 mr-audio = { path = "../mr-audio" }
+mr-providers = { path = "../mr-providers" }
 eframe.workspace = true
 egui.workspace = true
 egui-wgpu.workspace = true
