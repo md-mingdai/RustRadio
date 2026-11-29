@@ -88,7 +88,7 @@ impl AppCore {
                 self.user_phi = 0.08;
                 self.user_radius = 6.6;
             }
-            let scroll = ui.input(|i| i.raw_scroll_delta.y);
+            let scroll = ui.input(|i| i.smooth_scroll_delta.y);
             if scroll.abs() > 0.01 {
                 self.user_radius = (self.user_radius + scroll * 0.005).clamp(2.4, 14.0);
             }
