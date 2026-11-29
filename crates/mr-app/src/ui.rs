@@ -740,7 +740,7 @@ fn draw_home(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, full: 
             Pos2::new(right_x + i as f32 * (card_w + gap), container.top()),
             Vec2::new(card_w, row_h),
         );
-        let resp = draw_home_card(painter, r, labels[i], titles[i], subs[i], hues[i], i);
+        draw_home_card(painter, r, labels[i], titles[i], subs[i], hues[i], i);
         if interact(ui, r, &format!("home-card-{i}"), Sense::click()).clicked() {
             match i {
                 0 | 2 => {
@@ -758,7 +758,6 @@ fn draw_home(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, full: 
                 }
             }
         }
-        let _ = resp;
     }
 
     let y2 = container.top() + row_h + gap;
@@ -862,7 +861,7 @@ fn draw_home_card(
     sub: &str,
     hue: f32,
     variant: usize,
-) -> egui::ShapeIdx {
+) {
     painter.rect_filled(rect, corner(20), Color32::from_rgba_unmultiplied(12, 14, 19, 216));
     painter.rect_stroke(rect, corner(20), Stroke::new(1.0, white_a(18)), StrokeKind::Inside);
     let art = Rect::from_min_size(
@@ -889,7 +888,7 @@ fn draw_home_card(
         FontId::proportional(10.5),
         muted(),
     );
-    painter.rect_stroke(rect, corner(20), Stroke::new(1.0, white_a(8)), StrokeKind::Inside)
+    painter.rect_stroke(rect, corner(20), Stroke::new(1.0, white_a(8)), StrokeKind::Inside);
 }
 
 fn draw_listening_card(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, rect: Rect) {
@@ -1101,7 +1100,7 @@ fn draw_player(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, full
     let gap = 8.0;
     let total = order.len() as f32 * btn + (order.len() - 1) as f32 * gap;
     let mut x = center.x - total * 0.5;
-    for (i, name) in order.iter().enumerate() {
+    for name in order.iter() {
         let is_play = *name == "play";
         let sz = if is_play { 48.0 } else { btn };
         let r = Rect::from_center_size(Pos2::new(x + sz * 0.5, center.y), Vec2::splat(sz));
