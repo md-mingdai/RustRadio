@@ -109,10 +109,15 @@ async fn run() -> Result<()> {
     let ctx = egui::Context::default();
     mr_app::install_theme(&ctx);
     let mut app = mr_app::AppCore::new();
-    if scenario == "main" {
-        app.force_main();
-    } else if scenario != "splash" {
-        anyhow::bail!("unknown scenario: {scenario}");
+    match scenario.as_str() {
+        "splash" => {}
+        "main" | "home" => app.force_main(),
+        "player" => {
+            app.force_main();
+            app.ui.home = false;
+            app.ui.playing = true;
+        }
+        other => anyhow::bail!("unknown scenario: {other}"),
     }
 
     let target = device.create_texture(&wgpu::TextureDescriptor {

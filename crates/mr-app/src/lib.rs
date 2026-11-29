@@ -4,6 +4,9 @@ use egui::{Align2, Color32, FontId, Pos2, Sense};
 use mr_scene::camera::OrbitCamera;
 use mr_scene::{AudioLevels, CoverPixels, SceneCallback, SceneFrame, SceneFx, SceneMode};
 
+mod ui;
+pub use ui::UiState;
+
 /// UI/state root shared by the windowed app and the headless screenshot tool.
 pub struct AppCore {
     start_time: Option<f64>,
@@ -12,6 +15,7 @@ pub struct AppCore {
     forced_main: bool,
     cover: Option<Arc<CoverPixels>>,
     camera: OrbitCamera,
+    pub ui: UiState,
 }
 
 impl Default for AppCore {
@@ -29,6 +33,7 @@ impl AppCore {
             forced_main: false,
             cover: Some(Arc::new(mr_scene::cover::demo_cover(512))),
             camera: OrbitCamera::default(),
+            ui: UiState::new(),
         }
     }
 
@@ -78,6 +83,7 @@ impl AppCore {
                     full,
                     SceneCallback::new(frame),
                 ));
+            crate::ui::draw(ui, &mut self.ui);
         } else {
             let frame = SceneFrame {
                 mode: SceneMode::Splash,

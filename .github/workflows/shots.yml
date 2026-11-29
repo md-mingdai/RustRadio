@@ -38,7 +38,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             mesa-vulkan-drivers libvulkan1 libegl1 libgl1-mesa-dri libgles2 \
-            vulkan-tools libasound2-dev
+            vulkan-tools libasound2-dev fonts-noto-cjk
           ls -la /usr/share/vulkan/icd.d || true
           vulkaninfo --summary || true
 
@@ -51,7 +51,9 @@ jobs:
               --out "out/splash-$t.png"
           done
           cargo run --release --locked -p mr-shot -- \
-            --scenario main --size 1600x900 --time 3.2 --out out/main-3.2.png
+            --scenario home --size 1600x900 --time 3.2 --out out/home-3.2.png
+          cargo run --release --locked -p mr-shot -- \
+            --scenario player --size 1600x900 --time 3.2 --out out/player-3.2.png
 
       - uses: actions/upload-artifact@v4
         if: always()

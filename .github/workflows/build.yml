@@ -147,7 +147,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             mesa-vulkan-drivers libvulkan1 libegl1 libgl1-mesa-dri libgles2 \
-            vulkan-tools libasound2-dev
+            vulkan-tools libasound2-dev fonts-noto-cjk
           ls -la /usr/share/vulkan/icd.d || true
           # Do not set VK_DRIVER_FILES/VK_ICD_FILENAMES to an empty value: that
           # makes the Vulkan loader skip every ICD. Mesa's lavapipe is found via
@@ -159,7 +159,9 @@ jobs:
           LOCK=""
           [ -f Cargo.lock ] && LOCK="--locked"
           cargo run --release $LOCK -p mr-shot -- \
-            --size 1600x900 --time 3.2 --out out/m0-splash.png
+            --scenario splash --size 1600x900 --time 3.2 --out out/splash-3.2.png
+          cargo run --release $LOCK -p mr-shot -- \
+            --scenario home --size 1600x900 --time 3.2 --out out/home-3.2.png
 
       - uses: actions/upload-artifact@v4
         if: always()
