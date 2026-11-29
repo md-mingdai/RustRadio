@@ -14,6 +14,7 @@ use serde_json::Value;
 
 const KUGOU_SEARCH_URL: &str = "https://songsearch.kugou.com/song_search_v2";
 const KUGOU_PLAY_MOBILE: &str = "https://m.kugou.com/app/i/getSongInfo.php";
+const KUGOU_PLAY_WEB: &str = "https://wwwapi.kugou.com/play/songinfo";
 const KUGOU_LYRIC_SEARCH: &str = "https://krcs.kugou.com/search";
 const KUGOU_LYRIC_DOWNLOAD: &str = "https://krcs.kugou.com/download";
 const KUGOU_H5_SALT: &str = "NVPh5oo715z5DIWAeQlhMDsWXXQV4hwt";
