@@ -73,7 +73,7 @@ fn vs_main(in: VsIn, @builtin(vertex_index) vi: u32) -> VsOut {
     let fill = max(dot(n, normalize(vec3<f32>(0.36, -0.04, 0.64))), 0.0) * 0.055;
     let rim = pow(max(dot(n, normalize(vec3<f32>(0.88, 0.18, -0.44))), 0.0), 2.50)
         * (0.24 + g.beat * 0.20);
-    let mut light = 0.115 + key * 1.02 + low + fill + rim
+    var light = 0.115 + key * 1.02 + low + fill + rim
         + dental * 0.20 + bone_kind * 0.07 + g.intensity * 0.14 + g.beat * 0.22;
     light = clamp(light, 0.05, 1.65);
 
