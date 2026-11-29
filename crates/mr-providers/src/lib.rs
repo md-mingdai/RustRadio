@@ -357,6 +357,26 @@ impl Netease {
         Ok(())
     }
 
+    fn absorb_cookies(&mut self, response: &ncm_api_rs::ApiResponse) {
+        if response.cookie.is_empty() {
+            return;
+        }
+        for raw in &response.cookie {
+            if let Some(first) = raw.split(';').next() {
+                if let Some((k, v)) = first.split_once('=') {
+                    let k = k.trim();
+                    if !k.is_empty() {
+                        self.cookie_jar.insert(k.to_string(), v.trim().to_string());
+                    }
+                }
+            }
+        }
+        let header = self.cookie_header();
+        if !header.is_empty() {
+            self.client.set_cookie(header);
+        }
+    }
+
     async fn weapi_post(
         &mut self,
         path: &str,
