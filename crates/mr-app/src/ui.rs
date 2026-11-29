@@ -10,6 +10,8 @@ use egui::{
     Align2, Color32, CornerRadius, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2,
 };
 
+use crate::shelf::{self, ShelfState};
+
 const TITLEBAR_H: f32 = 44.0;
 const SEARCH_W: f32 = 620.0;
 const SEARCH_H: f32 = 58.0;
@@ -51,6 +53,7 @@ pub struct UiState {
     pub fx_open: bool,
     pub playlist_tab: usize,
     pub fx_tab: usize,
+    pub selected_preset: u32,
     pub active: usize,
     pub queue: Vec<DemoTrack>,
     pub quote_index: usize,
@@ -74,6 +77,7 @@ pub struct UiState {
     pub cookie_input: String,
     pub cookie_submit: bool,
     pub cover_texture: Option<egui::TextureHandle>,
+    pub shelf: ShelfState,
     now: f64,
 }
 
@@ -100,6 +104,7 @@ impl UiState {
             fx_open: false,
             playlist_tab: 0,
             fx_tab: 0,
+            selected_preset: 0,
             active: 0,
             queue: vec![
                 DemoTrack::new("Burning Man", "Patterns", 230, 0.92),
@@ -129,6 +134,7 @@ impl UiState {
             cookie_input: String::new(),
             cookie_submit: false,
             cover_texture: None,
+            shelf: ShelfState::new(),
             now: 0.0,
         }
     }
@@ -169,6 +175,12 @@ pub fn draw(ui: &mut egui::Ui, s: &mut UiState) {
     let full = ui.max_rect();
     let painter = ui.painter().clone();
 
+    // Right-click on the empty canvas toggles the playlist shelf. Registered
+    // before every other widget so controls keep priority for the click.
+    if !s.login_open && interact(ui, full, "canvas", Sense::click()).secondary_clicked() {
+        s.shelf.toggle();
+    }
+
     if s.home {
         draw_home(ui, &painter, s, full);
     } else if s.lyrics_active {
@@ -186,6 +198,7 @@ pub fn draw(ui: &mut egui::Ui, s: &mut UiState) {
     if s.fx_open {
         draw_fx_panel(ui, &painter, s, full);
     }
+    shelf::draw(ui, &painter, &mut s.shelf, full);
     if s.login_open {
         draw_login_modal(ui, &painter, s, full);
     }
@@ -193,7 +206,10 @@ pub fn draw(ui: &mut egui::Ui, s: &mut UiState) {
     draw_toast(ui, &painter, s, full);
 
     if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-        if s.fx_open {
+        if s.shelf.on_escape() {
+            // The shelf eats Escape to close its detail panel first, then
+            // the shelf itself.
+        } else if s.fx_open {
             s.fx_open = false;
         } else if s.playlist_open {
             s.playlist_open = false;
@@ -1559,6 +1575,8 @@ fn draw_playlist_panel(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiSta
 // FX console
 // ---------------------------------------------------------------------------
 
+const PRESET_ORDER: [u32; 13] = [0, 9, 10, 11, 12, 6, 7, 8, 5, 4, 2, 1, 3];
+
 fn preset_names() -> [(&'static str, &'static str, f32); 13] {
     [
         ("emily 专辑封面", "封面粒子 · 快速入场", 0.55),
@@ -1617,6 +1635,7 @@ fn draw_fx_panel(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, fu
     let ch = 56.0;
     let mut y = content.top();
     for (i, (name, sub, hue)) in presets.iter().enumerate() {
+        let preset_id = PRESET_ORDER[i];
         let col = i % cols;
         let row = i / cols;
         let r = Rect::from_min_size(
@@ -1628,7 +1647,7 @@ fn draw_fx_panel(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, fu
         }
         let resp = interact(ui, r, &format!("preset-{i}"), Sense::click());
         painter.rect_filled(r, corner(12), Color32::from_rgba_unmultiplied(16, 19, 24, 230));
-        if resp.hovered() || (i == 0 && s.fx_tab == 0) {
+        if resp.hovered() || s.selected_preset == preset_id {
             painter.rect_stroke(r, corner(12), Stroke::new(1.0, white_a(44)), StrokeKind::Inside);
         }
         let art = Rect::from_min_size(Pos2::new(r.left() + 8.0, r.top() + 9.0), Vec2::new(38.0, r.height() - 18.0));
@@ -1636,6 +1655,7 @@ fn draw_fx_panel(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, fu
         text_l(painter, Pos2::new(art.right() + 8.0, r.top() + 20.0), truncate(name, r.width() - 64.0, 10.5), 10.5, ink());
         text_l(painter, Pos2::new(art.right() + 8.0, r.top() + 37.0), truncate(sub, r.width() - 64.0, 8.0), 8.0, muted());
         if resp.clicked() {
+            s.selected_preset = preset_id;
             s.toast(format!("已选择视觉预设：{name}"));
         }
         y += ch + 6.0;

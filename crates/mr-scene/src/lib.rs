@@ -13,6 +13,7 @@ pub use cover::CoverPixels;
 
 use std::sync::Arc;
 
+use glam::{Mat4, Vec3};
 use egui_wgpu::wgpu;
 use egui_wgpu::wgpu::util::DeviceExt as _;
 use egui_wgpu::{CallbackResources, CallbackTrait, RenderState, ScreenDescriptor};
@@ -57,6 +58,13 @@ pub struct SceneFx {
     pub bg_fade: f32,
     pub color_mix: f32,
     pub has_cover: f32,
+    /// Short bright pulse played on preset switches (original `uBurstAmt`,
+    /// authored on the CPU and decayed every frame). 0..1.
+    pub burst: f32,
+    /// Extra multiplier for the silk depth displacement (original `uAiBoost`:
+    /// it ramps 0 -> 1 once AI depth is available). The Rust scene keeps it at
+    /// 1.0 so the previous silk depth look is preserved.
+    pub ai_boost: f32,
 }
 
 impl Default for SceneFx {
@@ -77,6 +85,8 @@ impl Default for SceneFx {
             bg_fade: 0.2,
             color_mix: 1.0,
             has_cover: 1.0,
+            burst: 0.0,
+            ai_boost: 1.0,
         }
     }
 }
@@ -130,38 +140,65 @@ struct BgUniform {
     _pad2: f32,
 }
 
+/// Mirror of the `Globals` uniform block in `particles.wgsl`.
+///
+/// Layout is std140-style: a `mat4x4` followed by 4-float (16-byte) groups so
+/// the WGSL and Rust layouts match byte for byte. Offsets (bytes):
+///   0    view_proj
+///   64   resolution | time | pixel
+///   80   bass | mid | treble | beat
+///   96   energy | intensity | depth | point_scale
+///   112  speed | twist | color_boost | scatter
+///   128  cover_res | bg_fade | color_mix | has_cover
+///   144  has_depth | edge_enabled | particle_dim | alpha
+///   160  backdrop_adapt | ripple_count | tint_strength | _pad0
+///   176  tint
+///   192  preset | burst | vinyl_spin | ai_boost
+///   208  mouse_xy (vec2) | mouse_active | hand_active
+///   224  hand_xy (vec2) | gesture_grip | _pad1
+///   total 240 bytes (multiple of 16)
 #[repr(C)]
 #[derive(Clone, Copy, Debug, bytemuck::Pod, bytemuck::Zeroable)]
 struct ParticleUniform {
-    view_proj: [[f32; 4]; 4],
-    resolution: [f32; 2],
-    time: f32,
-    pixel: f32,
-    bass: f32,
-    mid: f32,
-    treble: f32,
-    beat: f32,
-    energy: f32,
-    intensity: f32,
-    depth: f32,
-    point_scale: f32,
-    speed: f32,
-    twist: f32,
-    color_boost: f32,
-    scatter: f32,
-    cover_res: f32,
-    bg_fade: f32,
-    color_mix: f32,
-    has_cover: f32,
-    has_depth: f32,
-    edge_enabled: f32,
-    particle_dim: f32,
-    alpha: f32,
-    backdrop_adapt: f32,
-    ripple_count: f32,
-    tint_strength: f32,
-    _pad0: f32,
-    tint: [f32; 4],
+    view_proj: [[f32; 4]; 4], // 0
+    resolution: [f32; 2],     // 64
+    time: f32,                // 72
+    pixel: f32,               // 76
+    bass: f32,                // 80
+    mid: f32,                 // 84
+    treble: f32,              // 88
+    beat: f32,                // 92
+    energy: f32,              // 96
+    intensity: f32,           // 100
+    depth: f32,               // 104
+    point_scale: f32,         // 108
+    speed: f32,               // 112
+    twist: f32,               // 116
+    color_boost: f32,         // 120
+    scatter: f32,             // 124
+    cover_res: f32,           // 128
+    bg_fade: f32,             // 132
+    color_mix: f32,           // 136
+    has_cover: f32,           // 140
+    has_depth: f32,           // 144
+    edge_enabled: f32,        // 148
+    particle_dim: f32,        // 152
+    alpha: f32,               // 156
+    backdrop_adapt: f32,      // 160
+    ripple_count: f32,        // 164 (kept for layout, shader treats ripples as 0)
+    tint_strength: f32,       // 168
+    _pad0: f32,               // 172
+    tint: [f32; 4],           // 176
+    preset: f32,              // 192
+    burst: f32,               // 196
+    vinyl_spin: f32,          // 200
+    ai_boost: f32,            // 204
+    mouse_xy: [f32; 2],       // 208
+    mouse_active: f32,        // 216
+    hand_active: f32,         // 220
+    hand_xy: [f32; 2],        // 224
+    gesture_grip: f32,        // 232
+    _pad1: f32,               // 236
 }
 
 #[repr(C)]
@@ -170,6 +207,32 @@ struct ParticleInstance {
     pos: [f32; 3],
     uv: [f32; 2],
     rand: f32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, bytemuck::Pod, bytemuck::Zeroable)]
+struct SkullVertex {
+    pos: [f32; 3],
+    kind: f32,
+    seed: f32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, bytemuck::Pod, bytemuck::Zeroable)]
+struct SkullUniform {
+    view_proj: [[f32; 4]; 4],
+    time: f32,
+    bass: f32,
+    beat: f32,
+    intensity: f32,
+    opacity: f32,
+    point_scale: f32,
+    pixel: f32,
+    jaw_open: f32,
+    resolution: [f32; 2],
+    _pad0: f32,
+    _pad1: f32,
+    tint: [f32; 4],
 }
 
 pub struct SceneResources {
@@ -198,6 +261,12 @@ pub struct SceneResources {
     particle_uniform: wgpu::Buffer,
     particle_buffer: wgpu::Buffer,
     particle_count: u32,
+
+    skull_pipeline: wgpu::RenderPipeline,
+    skull_bg: wgpu::BindGroup,
+    skull_uniform: wgpu::Buffer,
+    skull_buffer: wgpu::Buffer,
+    skull_count: u32,
 
     cover_tex: wgpu::Texture,
     cover_view: wgpu::TextureView,
@@ -458,6 +527,87 @@ impl SceneResources {
         let particle_uniform =
             create_uniform_buffer(device, "mr.particles.uniform", &zero_particle);
 
+        let skull_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("mr.skull"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("skull.wgsl").into()),
+        });
+        let skull_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("mr.skull.bgl"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+                texture_bgl_entry(1),
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+            ],
+        });
+        let skull_layout = pipeline_layout(device, "mr.skull.layout", &[Some(&skull_bgl)]);
+        let skull_attrs = [
+            wgpu::VertexAttribute {
+                format: wgpu::VertexFormat::Float32x3,
+                offset: 0,
+                shader_location: 0,
+            },
+            wgpu::VertexAttribute {
+                format: wgpu::VertexFormat::Float32,
+                offset: 12,
+                shader_location: 1,
+            },
+            wgpu::VertexAttribute {
+                format: wgpu::VertexFormat::Float32,
+                offset: 16,
+                shader_location: 2,
+            },
+        ];
+        let skull_vb = wgpu::VertexBufferLayout {
+            array_stride: std::mem::size_of::<SkullVertex>() as u64,
+            step_mode: wgpu::VertexStepMode::Instance,
+            attributes: &skull_attrs,
+        };
+        let skull_targets = [Some(wgpu::ColorTargetState {
+            format: SCENE_FORMAT,
+            blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+            write_mask: wgpu::ColorWrites::ALL,
+        })];
+        let skull_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("mr.skull.pipeline"),
+            layout: Some(&skull_layout),
+            vertex: vertex_state(&skull_shader, "vs_main", &[Some(skull_vb)]),
+            fragment: Some(fragment_state(&skull_shader, "fs_main", &skull_targets)),
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: DEPTH_FORMAT,
+                depth_write_enabled: Some(false),
+                depth_compare: Some(wgpu::CompareFunction::LessEqual),
+                stencil: wgpu::StencilState::default(),
+                bias: wgpu::DepthBiasState::default(),
+            }),
+            multisample: wgpu::MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+        let zero_skull: SkullUniform = bytemuck::Zeroable::zeroed();
+        let skull_uniform = create_uniform_buffer(device, "mr.skull.uniform", &zero_skull);
+        let skull_vertices = build_skull_vertices();
+        let skull_count = skull_vertices.len() as u32;
+        let skull_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("mr.skull.points"),
+            contents: bytemuck::cast_slice(&skull_vertices),
+            usage: wgpu::BufferUsages::VERTEX,
+        });
+
         // --- textures ---
         let (cover_tex, cover_view) = create_rgba_texture(device, "mr.cover", COVER_SIZE, COVER_SIZE);
         let (prev_tex, prev_view) = create_rgba_texture(device, "mr.cover.prev", COVER_SIZE, COVER_SIZE);
@@ -502,6 +652,25 @@ impl SceneResources {
             ],
         });
 
+        let skull_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("mr.skull.bg"),
+            layout: &skull_bgl,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: skull_uniform.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(&dot_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::Sampler(&sampler),
+                },
+            ],
+        });
+
         Self {
             size: [16, 16],
             scene_tex,
@@ -524,6 +693,11 @@ impl SceneResources {
             particle_uniform,
             particle_buffer,
             particle_count,
+            skull_pipeline,
+            skull_bg,
+            skull_uniform,
+            skull_buffer,
+            skull_count,
             cover_tex,
             cover_view,
             prev_tex,
@@ -646,6 +820,13 @@ impl CallbackTrait for SceneCallback {
                     }),
                 );
                 let vp = self.frame.camera.view_proj(aspect);
+                // Original main loop integrates `uVinylSpin += dt * (0.40 +
+                // smoothBass * 0.09) * max(0.05, speed)` and wraps at TAU. We
+                // have no per-frame accumulator here, so derive it from the
+                // scene clock with the instant bass value (good enough for the
+                // record's slow rotation).
+                let spin_speed = (0.40 + audio.bass * 0.09) * fx.speed.max(0.05);
+                let vinyl_spin = (self.frame.time * spin_speed) % std::f32::consts::TAU;
                 queue.write_buffer(
                     &res.particle_uniform,
                     0,
@@ -679,8 +860,54 @@ impl CallbackTrait for SceneCallback {
                         tint_strength: fx.tint_strength,
                         _pad0: 0.0,
                         tint: [fx.tint[0], fx.tint[1], fx.tint[2], 0.0],
+                        preset: self.frame.preset.min(12) as f32,
+                        burst: fx.burst,
+                        vinyl_spin,
+                        ai_boost: fx.ai_boost,
+                        // Pointer/hand interaction uniforms exist so the
+                        // shader matches the original, but nothing feeds them
+                        // yet: keep them at their inactive defaults.
+                        mouse_xy: [-999.0, -999.0],
+                        mouse_active: 0.0,
+                        hand_active: 0.0,
+                        hand_xy: [-999.0, -999.0],
+                        gesture_grip: 0.0,
+                        _pad1: 0.0,
                     }),
                 );
+                let skull_active = self.frame.preset == 6;
+                if skull_active {
+                    let jaw = (0.60
+                        + (self.frame.time * 0.5).sin() * 0.05
+                        + audio.bass * 0.06)
+                        .clamp(0.52, 0.88);
+                    let skull_vp = skull_view_proj(aspect);
+                    queue.write_buffer(
+                        &res.skull_uniform,
+                        0,
+                        bytemuck::bytes_of(&SkullUniform {
+                            view_proj: skull_vp.to_cols_array_2d(),
+                            time: self.frame.time,
+                            bass: audio.bass,
+                            beat: audio.beat,
+                            intensity: fx.intensity,
+                            opacity: 1.0,
+                            point_scale: fx.point_scale,
+                            pixel: 1.0,
+                            jaw_open: jaw,
+                            resolution: [width, height],
+                            _pad0: 0.0,
+                            _pad1: 0.0,
+                            tint: [
+                                fx.tint[0],
+                                fx.tint[1],
+                                fx.tint[2],
+                                fx.tint_strength,
+                            ],
+                        }),
+                    );
+                }
+
                 let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("mr.scene.pass"),
                     color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -707,10 +934,17 @@ impl CallbackTrait for SceneCallback {
                 pass.set_pipeline(&res.bg_pipeline);
                 pass.set_bind_group(0, &res.bg_bg, &[]);
                 pass.draw(0..3, 0..1);
-                pass.set_pipeline(&res.particle_pipeline);
-                pass.set_bind_group(0, &res.particle_bg, &[]);
-                pass.set_vertex_buffer(0, res.particle_buffer.slice(..));
-                pass.draw(0..6, 0..res.particle_count);
+                if skull_active {
+                    pass.set_pipeline(&res.skull_pipeline);
+                    pass.set_bind_group(0, &res.skull_bg, &[]);
+                    pass.set_vertex_buffer(0, res.skull_buffer.slice(..));
+                    pass.draw(0..6, 0..res.skull_count);
+                } else {
+                    pass.set_pipeline(&res.particle_pipeline);
+                    pass.set_bind_group(0, &res.particle_bg, &[]);
+                    pass.set_vertex_buffer(0, res.particle_buffer.slice(..));
+                    pass.draw(0..6, 0..res.particle_count);
+                }
             }
         }
         Vec::new()
@@ -945,4 +1179,34 @@ fn create_uniform_buffer<T: bytemuck::Pod>(device: &wgpu::Device, label: &str, v
         contents: bytemuck::bytes_of(value),
         usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
     })
+}
+
+
+fn build_skull_vertices() -> Vec<SkullVertex> {
+    const RAW: &[u8] = include_bytes!("../../../assets/skull-decimation-points.bin");
+    let mut out = Vec::with_capacity(RAW.len() / 20);
+    for chunk in RAW.chunks_exact(20) {
+        let f = |o: usize| {
+            f32::from_le_bytes([chunk[o], chunk[o + 1], chunk[o + 2], chunk[o + 3]])
+        };
+        out.push(SkullVertex {
+            pos: [f(0), f(4), f(8)],
+            kind: f(12),
+            seed: f(16),
+        });
+    }
+    out
+}
+
+fn skull_view_proj(aspect: f32) -> Mat4 {
+    let eye = Vec3::new(0.0, -2.38, 4.92);
+    let look_at = Vec3::new(0.0, -0.28, 0.02);
+    let view = glam::camera::rh::view::look_at_mat4(eye, look_at, Vec3::Y);
+    let proj = glam::camera::rh::proj::directx::perspective(
+        45f32.to_radians(),
+        aspect.max(0.01),
+        0.1,
+        100.0,
+    );
+    proj * view
 }

@@ -59,6 +59,10 @@ jobs:
         continue-on-error: true
         run: cargo run -p mr-app --example play_smoke
 
+      - name: netease qr smoke
+        continue-on-error: true
+        run: cargo run -p mr-providers --example qr_smoke
+
       - name: clippy (advisory)
         continue-on-error: true
         run: |

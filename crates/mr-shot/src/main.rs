@@ -130,6 +130,21 @@ async fn run() -> Result<()> {
             app.ui.playing = true;
             app.ui.playlist_open = true;
         }
+        "shelf" => {
+            app.force_main();
+            app.ui.home = false;
+            app.ui.playing = true;
+            app.ui.shelf.open = true;
+            // Mid-stack so the screenshot shows cards receding both up and
+            // down the cover-flow.
+            app.ui.shelf.center = 2.0;
+        }
+        "skull" => {
+            app.force_main();
+            app.ui.home = false;
+            app.ui.playing = true;
+            app.ui.selected_preset = 6;
+        }
         "lyrics" => {
             app.force_main();
             app.ui.home = false;

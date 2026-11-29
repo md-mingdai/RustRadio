@@ -26,3 +26,5 @@ tracing-subscriber.workspace = true
 anyhow.workspace = true
 chrono.workspace = true
 image.workspace = true
+single-instance = "=0.3.3"
+global-hotkey = "=0.10.0"

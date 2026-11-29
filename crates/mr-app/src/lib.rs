@@ -1,11 +1,15 @@
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use egui::{Align2, Color32, FontId, Pos2, Sense};
+use global_hotkey::hotkey::{Code, HotKey, Modifiers};
+use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
 use mr_scene::camera::OrbitCamera;
 use mr_scene::{AudioLevels, CoverPixels, SceneCallback, SceneFrame, SceneFx, SceneMode};
 
 mod lyrics;
+pub mod shelf;
 mod ui;
 pub use ui::UiState;
 use lyrics::Lyrics;
@@ -32,6 +36,12 @@ pub struct AppCore {
     provider_tracks: Vec<mr_providers::Track>,
     current_provider: Option<mr_providers::Track>,
     cover_rev: u64,
+    local_paths: Vec<Option<PathBuf>>,
+    last_active: usize,
+    cam_punch: f32,
+    desktop_lyrics: Arc<AtomicBool>,
+    hotkeys: Option<GlobalHotKeyManager>,
+    hotkey_ids: HotkeyIds,
     pub ui: UiState,
 }
 
@@ -43,6 +53,7 @@ impl Default for AppCore {
 
 impl AppCore {
     pub fn new() -> Self {
+        let hotkeys = install_hotkeys();
         Self {
             start_time: None,
             main_start: None,
@@ -59,6 +70,12 @@ impl AppCore {
             provider_tracks: Vec::new(),
             current_provider: None,
             cover_rev: 1,
+            local_paths: vec![None; 5],
+            last_active: 0,
+            cam_punch: 0.0,
+            desktop_lyrics: Arc::new(AtomicBool::new(false)),
+            hotkeys: hotkeys.0,
+            hotkey_ids: hotkeys.1,
             ui: UiState::new(),
         }
     }
@@ -80,6 +97,134 @@ impl AppCore {
                     .inner_margin(egui::Margin::ZERO),
             )
             .show(ui, |ui| self.draw(ui));
+
+        if ui.input(|i| i.key_pressed(egui::Key::L) && i.modifiers.alt) {
+            let on = !self.desktop_lyrics.load(Ordering::Relaxed);
+            self.desktop_lyrics.store(on, Ordering::Relaxed);
+            self.ui.toast(if on { "桌面歌词已开启" } else { "桌面歌词已关闭" });
+        }
+        self.draw_desktop_lyrics(ui.ctx());
+    }
+
+    fn draw_desktop_lyrics(&self, ctx: &egui::Context) {
+        if !self.desktop_lyrics.load(Ordering::Relaxed) {
+            return;
+        }
+        let mut lines = self.ui.lyrics.clone();
+        if lines.is_empty() {
+            if let Some(l) = &self.lyrics {
+                lines = l.lines.iter().map(|line| line.text.clone()).collect();
+            }
+        }
+        if lines.is_empty() {
+            lines.push("Mineradio · 桌面歌词".to_string());
+        }
+        let mut idx = self.ui.lyric_index.min(lines.len() - 1);
+        let mut progress = 0.35f32;
+        if let (Some(engine), Some(lyrics)) = (self.audio.as_ref(), self.lyrics.as_ref()) {
+            if engine.has_track() && !lyrics.is_empty() {
+                let pos = engine.position();
+                idx = lyrics.index_at(pos).min(lines.len() - 1);
+                let t0 = lyrics.lines[idx].time;
+                let t1 = lyrics
+                    .lines
+                    .get(idx + 1)
+                    .map(|l| l.time)
+                    .unwrap_or(t0 + 4.0);
+                progress = (((pos - t0) / (t1 - t0).max(0.2)) as f32).clamp(0.0, 1.0);
+            }
+        }
+        let current = lines.get(idx).cloned().unwrap_or_default();
+        let next = lines.get(idx + 1).cloned();
+        let flag = self.desktop_lyrics.clone();
+        ctx.show_viewport_deferred(
+            egui::ViewportId::from_hash_of("mineradio-desktop-lyrics"),
+            egui::ViewportBuilder::default()
+                .with_title("Mineradio 桌面歌词")
+                .with_decorations(false)
+                .with_transparent(true)
+                .with_always_on_top()
+                .with_resizable(true)
+                .with_inner_size([900.0, 190.0])
+                .with_min_inner_size([420.0, 90.0]),
+            move |ui, _class| {
+                if ui.input(|i| i.viewport().close_requested()) {
+                    flag.store(false, Ordering::Relaxed);
+                }
+                egui::CentralPanel::default()
+                    .frame(
+                        egui::Frame::default()
+                            .fill(Color32::from_rgba_unmultiplied(4, 6, 9, 40))
+                            .inner_margin(egui::Margin::ZERO),
+                    )
+                    .show(ui, |ui| {
+                        let full = ui.max_rect();
+                        let painter = ui.painter();
+                        let center = full.center();
+                        let font = FontId::proportional(44.0);
+                        let pos = Pos2::new(center.x, center.y - 6.0);
+                        // shadow / glow
+                        for (dx, dy, a) in [(-1.2, 1.6, 140), (1.2, 1.6, 120), (0.0, 2.4, 150)] {
+                            painter.text(
+                                pos + egui::vec2(dx, dy),
+                                Align2::CENTER_CENTER,
+                                &current,
+                                font.clone(),
+                                Color32::from_rgba_unmultiplied(0, 0, 0, a),
+                            );
+                        }
+                        painter.text(
+                            pos,
+                            Align2::CENTER_CENTER,
+                            &current,
+                            font.clone(),
+                            Color32::from_rgba_unmultiplied(255, 255, 255, 245),
+                        );
+                        // karaoke sweep, clipped to the text width
+                        let text_rect = painter.text(
+                            pos,
+                            Align2::CENTER_CENTER,
+                            &current,
+                            font.clone(),
+                            Color32::TRANSPARENT,
+                        );
+                        if progress > 0.001 {
+                            let clip = Rect::from_min_max(
+                                text_rect.min,
+                                Pos2::new(
+                                    text_rect.left() + text_rect.width() * progress,
+                                    text_rect.bottom() + 8.0,
+                                ),
+                            );
+                            let clipped = painter.with_clip_rect(clip);
+                            clipped.text(
+                                pos,
+                                Align2::CENTER_CENTER,
+                                &current,
+                                font.clone(),
+                                Color32::from_rgb(255, 240, 184),
+                            );
+                        }
+                        if let Some(next) = &next {
+                            painter.text(
+                                Pos2::new(center.x, center.y + 40.0),
+                                Align2::CENTER_CENTER,
+                                next,
+                                FontId::proportional(18.0),
+                                Color32::from_rgba_unmultiplied(255, 255, 255, 90),
+                            );
+                        }
+                        let drag = ui.interact(
+                            full,
+                            egui::Id::new("mineradio-desktop-lyrics-drag"),
+                            Sense::drag(),
+                        );
+                        if drag.drag_started() {
+                            ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
+                        }
+                    });
+            },
+        );
     }
 
     fn draw(&mut self, ui: &mut egui::Ui) {
@@ -135,6 +280,11 @@ impl AppCore {
                 simulated_audio(t)
             };
 
+            if audio_levels.beat > 0.10 {
+                self.cam_punch = self.cam_punch.max(audio_levels.beat.min(1.0) * 0.9);
+            }
+            self.cam_punch *= 0.90;
+
             let frame = SceneFrame {
                 mode: SceneMode::Main,
                 time: t,
@@ -146,7 +296,7 @@ impl AppCore {
                 },
                 cover: self.cover.clone(),
                 star_opacity: 0.34,
-                preset: 0,
+                preset: self.ui.selected_preset.min(12),
             };
             ui.painter()
                 .add(egui_wgpu::Callback::new_paint_callback(
@@ -156,6 +306,7 @@ impl AppCore {
             crate::ui::draw(ui, &mut self.ui);
             self.apply_ui_to_audio();
             self.handle_ui_actions();
+            self.poll_hotkeys();
         } else {
             let frame = SceneFrame {
                 mode: SceneMode::Splash,
@@ -299,6 +450,42 @@ impl AppCore {
         }
     }
 
+    fn poll_hotkeys(&mut self) {
+        while let Ok(event) = GlobalHotKeyEvent::receiver().try_recv() {
+            if event.state != HotKeyState::Pressed {
+                continue;
+            }
+            if event.id == self.hotkey_ids.play {
+                self.ui.playing = !self.ui.playing;
+                if self.ui.playing {
+                    self.ui.home = false;
+                }
+            } else if event.id == self.hotkey_ids.prev {
+                self.ui.prev_track();
+            } else if event.id == self.hotkey_ids.next {
+                self.ui.next_track();
+            } else if event.id == self.hotkey_ids.volume_up {
+                self.ui.volume = (self.ui.volume + 0.05).clamp(0.0, 1.0);
+            } else if event.id == self.hotkey_ids.volume_down {
+                self.ui.volume = (self.ui.volume - 0.05).clamp(0.0, 1.0);
+            } else if event.id == self.hotkey_ids.lyrics {
+                let on = !self.desktop_lyrics.load(Ordering::Relaxed);
+                self.desktop_lyrics.store(on, Ordering::Relaxed);
+                self.ui.toast(if on { "桌面歌词已开启" } else { "桌面歌词已关闭" });
+            }
+            if let Some(engine) = self.audio.as_ref() {
+                if engine.has_track() {
+                    if self.ui.playing {
+                        engine.play();
+                    } else {
+                        engine.pause();
+                    }
+                    engine.set_volume(self.ui.volume);
+                }
+            }
+        }
+    }
+
     fn apply_cover(&mut self, ctx: &egui::Context, bytes: &[u8]) {
         let Ok(img) = image::load_from_memory(bytes) else {
             return;
@@ -379,6 +566,7 @@ impl AppCore {
                 .map(|f| f.path().to_path_buf())
                 .collect()
         });
+        let mut audio: Vec<PathBuf> = Vec::new();
         for path in dropped {
             let ext = path
                 .extension()
@@ -386,13 +574,52 @@ impl AppCore {
                 .unwrap_or("")
                 .to_ascii_lowercase();
             if matches!(ext.as_str(), "mp3" | "flac" | "wav" | "ogg" | "m4a" | "aac" | "opus") {
-                self.load_local_audio(&path);
+                audio.push(path);
             } else if matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "webp") {
                 self.ui.toast("自定义封面将在后续版本接入");
             } else {
                 self.ui.toast("不支持的文件类型");
             }
         }
+        if audio.is_empty() {
+            return;
+        }
+        if audio.len() == 1 {
+            let idx = self.ui.active.min(self.ui.queue.len().saturating_sub(1));
+            if self.local_paths.len() <= idx {
+                self.local_paths.resize(idx + 1, None);
+            }
+            self.local_paths[idx] = Some(audio[0].clone());
+            self.load_local_audio(&audio[0]);
+            return;
+        }
+        // Multiple files: replace the queue with the dropped local playlist.
+        let mut queue = Vec::with_capacity(audio.len());
+        let mut paths = Vec::with_capacity(audio.len());
+        for (i, path) in audio.iter().enumerate() {
+            let title = path
+                .file_stem()
+                .map(|s| s.to_string_lossy().to_string())
+                .unwrap_or_else(|| format!("本地音乐 {}", i + 1));
+            let hue = (path.to_string_lossy().bytes().fold(0u32, |a, b| {
+                a.wrapping_mul(31).wrapping_add(b as u32)
+            }) % 360) as f32
+                / 360.0;
+            queue.push(ui::DemoTrack {
+                title,
+                artist: "本地音乐".to_string(),
+                duration: 0,
+                hue,
+            });
+            paths.push(Some(path.clone()));
+        }
+        self.ui.queue = queue;
+        self.local_paths = paths;
+        self.ui.active = 0;
+        self.last_active = 0;
+        let first = audio[0].clone();
+        self.load_local_audio(&first);
+        self.ui.toast(format!("已导入 {} 首本地音乐", audio.len()));
     }
 
     fn load_local_audio(&mut self, path: &Path) {
@@ -455,6 +682,13 @@ impl AppCore {
     }
 
     fn apply_ui_to_audio(&mut self) {
+        if self.ui.active != self.last_active {
+            self.last_active = self.ui.active;
+            if let Some(Some(path)) = self.local_paths.get(self.ui.active) {
+                let path = path.clone();
+                self.load_local_audio(&path);
+            }
+        }
         let Some(engine) = self.audio.as_ref() else {
             return;
         };
@@ -509,9 +743,14 @@ impl AppCore {
         cam.theta = self.user_theta;
         cam.phi = self.user_phi;
         cam.radius = self.user_radius;
-        cam.theta += (t * 0.08).sin() * 0.012;
-        cam.phi = (cam.phi + (t * 0.06 + 1.0).sin() * 0.010).clamp(-1.41, 1.41);
-        cam.radius += (t * 0.04 + 2.0).sin() * 0.080;
+        cam.theta += (t * 0.08).sin() * 0.012 + (t * 2.7).sin() * self.cam_punch * 0.012;
+        cam.phi = (cam.phi
+            + (t * 0.06 + 1.0).sin() * 0.010
+            + (t * 2.2).cos() * self.cam_punch * 0.004)
+            .clamp(-1.41, 1.41);
+        cam.radius += (t * 0.04 + 2.0).sin() * 0.080 + self.cam_punch * 0.12;
+        cam.fov_deg = (45.0 - self.cam_punch * 2.35).clamp(26.0, 72.0);
+        cam.roll = (t * 9.0).sin() * self.cam_punch * 0.008;
         cam
     }
 }
@@ -581,4 +820,45 @@ impl eframe::App for EframeApp {
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
         [1.0 / 255.0, 3.0 / 255.0, 4.0 / 255.0, 1.0]
     }
+}
+
+
+struct HotkeyIds {
+    play: u32,
+    prev: u32,
+    next: u32,
+    volume_up: u32,
+    volume_down: u32,
+    lyrics: u32,
+}
+
+fn install_hotkeys() -> (Option<GlobalHotKeyManager>, HotkeyIds) {
+    let mods = Some(Modifiers::CONTROL | Modifiers::ALT);
+    let play = HotKey::new(mods, Code::Space);
+    let prev = HotKey::new(mods, Code::ArrowLeft);
+    let next = HotKey::new(mods, Code::ArrowRight);
+    let volume_up = HotKey::new(mods, Code::ArrowUp);
+    let volume_down = HotKey::new(mods, Code::ArrowDown);
+    let lyrics = HotKey::new(mods, Code::KeyL);
+    let ids = HotkeyIds {
+        play: play.id(),
+        prev: prev.id(),
+        next: next.id(),
+        volume_up: volume_up.id(),
+        volume_down: volume_down.id(),
+        lyrics: lyrics.id(),
+    };
+    let manager = match GlobalHotKeyManager::new() {
+        Ok(manager) => manager,
+        Err(err) => {
+            tracing::warn!(?err, "global hotkey manager unavailable");
+            return (None, ids);
+        }
+    };
+    for hotkey in [play, prev, next, volume_up, volume_down, lyrics] {
+        if let Err(err) = manager.register(hotkey) {
+            tracing::warn!(?err, "register global hotkey");
+        }
+    }
+    (Some(manager), ids)
 }

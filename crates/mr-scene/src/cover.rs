@@ -44,9 +44,9 @@ pub fn demo_cover(size: u32) -> CoverPixels {
             let v = y as f32 / s as f32 - 0.5;
             let d = (u * u + v * v).sqrt();
 
-            let mut r = 0.030 + 0.045 * (1.0 - v);
-            let mut g = 0.036 + 0.055 * (1.0 - v);
-            let mut b = 0.060 + 0.080 * (1.0 - v);
+            let mut r = 0.055 + 0.075 * (1.0 - v);
+            let mut g = 0.065 + 0.090 * (1.0 - v);
+            let mut b = 0.100 + 0.120 * (1.0 - v);
 
             let nebula_a = (-(((u + 0.19) * (u + 0.19)) / 0.050
                 + ((v - 0.13) * (v - 0.13)) / 0.075))
@@ -57,16 +57,16 @@ pub fn demo_cover(size: u32) -> CoverPixels {
             let nebula_c = (-(((u + 0.02) * (u + 0.02)) / 0.14
                 + ((v - 0.36) * (v - 0.36)) / 0.045))
                 .exp();
-            r += nebula_a * 0.05 + nebula_b * 0.30 + nebula_c * 0.05;
-            g += nebula_a * 0.22 + nebula_b * 0.08 + nebula_c * 0.16;
-            b += nebula_a * 0.26 + nebula_b * 0.22 + nebula_c * 0.14;
+            r += nebula_a * 0.10 + nebula_b * 0.48 + nebula_c * 0.10;
+            g += nebula_a * 0.38 + nebula_b * 0.16 + nebula_c * 0.28;
+            b += nebula_a * 0.44 + nebula_b * 0.38 + nebula_c * 0.26;
 
             // warm rim / crescent
             let rim = (-((d - 0.315) * (d - 0.315)) / 0.0009).exp();
             let rim_mask = (0.55 + 0.45 * (u.atan2(v) * 0.5 + 0.5)).clamp(0.0, 1.0);
-            r += rim * rim_mask * 0.62;
-            g += rim * rim_mask * 0.52;
-            b += rim * rim_mask * 0.30;
+            r += rim * rim_mask * 0.85;
+            g += rim * rim_mask * 0.72;
+            b += rim * rim_mask * 0.42;
 
             // bright core
             let core = (-(u * u + v * v) / 0.006).exp();
