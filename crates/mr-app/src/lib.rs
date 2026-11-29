@@ -86,7 +86,7 @@ impl AppCore {
         let elapsed = (now - start) as f32;
         let full = ui.max_rect();
 
-        self.poll_provider();
+        self.poll_provider(ui.ctx());
 
         if self.entered {
             let main_start = *self.main_start.get_or_insert(now);
@@ -175,7 +175,7 @@ impl AppCore {
         ui.ctx().request_repaint();
     }
 
-    fn poll_provider(&mut self) {
+    fn poll_provider(&mut self, ctx: &egui::Context) {
         let events = self
             .provider
             .as_ref()
@@ -253,8 +253,35 @@ impl AppCore {
                         self.ui.toast("歌词已加载");
                     }
                 }
+                mr_providers::ProviderEvent::QrCode(png) => {
+                    if let Ok(img) = image::load_from_memory(&png) {
+                        let rgba = img.to_rgba8();
+                        let size = [rgba.width() as usize, rgba.height() as usize];
+                        let color = egui::ColorImage::from_rgba_unmultiplied(
+                            size,
+                            rgba.as_raw(),
+                        );
+                        self.ui.qr_texture = Some(ctx.load_texture(
+                            "mineradio-netease-qr",
+                            color,
+                            egui::TextureOptions::LINEAR,
+                        ));
+                        self.ui.login_status =
+                            "打开网易云音乐 App，扫描二维码登录".to_string();
+                    }
+                }
+                mr_providers::ProviderEvent::QrStatus(status) => {
+                    self.ui.login_status = status;
+                }
+                mr_providers::ProviderEvent::LoginOk => {
+                    self.ui.login_open = false;
+                    self.ui.qr_texture = None;
+                    self.ui.login_status.clear();
+                    self.ui.toast("网易云音乐登录成功");
+                }
                 mr_providers::ProviderEvent::Error(msg) => {
                     self.ui.search_loading = false;
+                    self.ui.login_status = msg.clone();
                     self.ui.toast(msg);
                 }
             }
@@ -281,6 +308,25 @@ impl AppCore {
                 if let Some(p) = &self.provider {
                     self.ui.toast("正在解析音源…");
                     p.play(track, "exhigh");
+                }
+            }
+        }
+        if self.ui.login_requested {
+            self.ui.login_requested = false;
+            if let Some(p) = &self.provider {
+                self.ui.login_status = "正在获取二维码…".to_string();
+                p.start_login_qr();
+            } else {
+                self.ui.toast("音源服务未启动");
+            }
+        }
+        if self.ui.cookie_submit {
+            self.ui.cookie_submit = false;
+            let cookie = self.ui.cookie_input.trim().to_string();
+            if !cookie.is_empty() {
+                if let Some(p) = &self.provider {
+                    p.set_cookie(cookie);
+                    self.ui.login_status = "Cookie 已保存".to_string();
                 }
             }
         }

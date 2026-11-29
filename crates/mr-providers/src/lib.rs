@@ -5,7 +5,9 @@
 //! audio downloads never block the UI thread.
 
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, Sender};
+use std::time::Duration;
 
 use anyhow::{anyhow, Context, Result};
 use ncm_api_rs::{ApiClient, Query};
@@ -30,6 +32,9 @@ pub enum ProviderEvent {
         quality: String,
     },
     Lyric(String),
+    QrCode(Vec<u8>),
+    QrStatus(String),
+    LoginOk,
     Error(String),
 }
 
@@ -45,6 +50,8 @@ enum ProviderCmd {
     Lyric {
         id: String,
     },
+    LoginQr,
+    SetCookie(String),
 }
 
 pub struct ProviderHandle {
@@ -102,6 +109,14 @@ impl ProviderHandle {
         });
     }
 
+    pub fn start_login_qr(&self) {
+        let _ = self.tx.send(ProviderCmd::LoginQr);
+    }
+
+    pub fn set_cookie(&self, cookie: String) {
+        let _ = self.tx.send(ProviderCmd::SetCookie(cookie));
+    }
+
     pub fn poll(&self) -> Vec<ProviderEvent> {
         let mut out = Vec::new();
         while let Ok(ev) = self.rx.try_recv() {
@@ -120,6 +135,7 @@ struct Netease {
 
 impl Netease {
     fn new(cookie: Option<String>) -> Self {
+        let cookie = cookie.or_else(load_cookie);
         let mut cookie_jar = BTreeMap::new();
         if let Some(c) = &cookie {
             for part in c.split(';') {
@@ -170,7 +186,103 @@ impl Netease {
                     let _ = ev.send(ProviderEvent::Lyric(lrc));
                 }
             }
+            ProviderCmd::LoginQr => {
+                self.login_qr(ev).await?;
+            }
+            ProviderCmd::SetCookie(cookie) => {
+                self.cookie_jar.clear();
+                for part in cookie.split(';') {
+                    if let Some((k, v)) = part.trim().split_once('=') {
+                        self.cookie_jar.insert(k.trim().to_string(), v.trim().to_string());
+                    }
+                }
+                let header = self.cookie_header();
+                self.client.set_cookie(header.clone());
+                save_cookie(&header);
+                if let Some(ev) = ev {
+                    let _ = ev.send(ProviderEvent::LoginOk);
+                }
+            }
         }
+        Ok(())
+    }
+
+    fn cookie_header(&self) -> String {
+        self.cookie_jar
+            .iter()
+            .map(|(k, v)| format!("{k}={v}"))
+            .collect::<Vec<_>>()
+            .join("; ")
+    }
+
+    async fn login_qr(&mut self, ev: Option<Sender<ProviderEvent>>) -> Result<()> {
+        let send = |event: ProviderEvent| {
+            if let Some(tx) = &ev {
+                let _ = tx.send(event);
+            }
+        };
+        let resp = self
+            .client
+            .login_qr_key(&Query::new())
+            .await
+            .context("NetEase login_qr_key")?;
+        self.absorb_cookies(&resp);
+        let key = resp
+            .body
+            .pointer("/data/unikey")
+            .and_then(Value::as_str)
+            .ok_or_else(|| anyhow!("二维码 key 获取失败"))?
+            .to_string();
+        let create = self
+            .client
+            .login_qr_create(&Query::new().param("key", &key).param("qrimg", "true"))
+            .await
+            .context("NetEase login_qr_create")?;
+        self.absorb_cookies(&create);
+        if let Some(img) = create
+            .body
+            .pointer("/data/qrimg")
+            .and_then(Value::as_str)
+        {
+            if let Some(png) = decode_data_url(img) {
+                send(ProviderEvent::QrCode(png));
+            }
+        }
+        send(ProviderEvent::QrStatus("请使用网易云音乐 App 扫码".to_string()));
+        for _ in 0..60 {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            let check = match self
+                .client
+                .login_qr_check(&Query::new().param("key", &key))
+                .await
+            {
+                Ok(r) => r,
+                Err(e) => {
+                    send(ProviderEvent::QrStatus(format!("轮询失败：{e}")));
+                    continue;
+                }
+            };
+            self.absorb_cookies(&check);
+            let code = check.body.get("code").and_then(Value::as_i64).unwrap_or(0);
+            match code {
+                800 => {
+                    send(ProviderEvent::QrStatus("二维码已过期，请刷新".to_string()));
+                    return Ok(());
+                }
+                801 => {}
+                802 => send(ProviderEvent::QrStatus(
+                    "已扫码，请在手机上确认".to_string(),
+                )),
+                803 => {
+                    let header = self.cookie_header();
+                    save_cookie(&header);
+                    send(ProviderEvent::LoginOk);
+                    return Ok(());
+                }
+                _ => {}
+            }
+        }
+        send(ProviderEvent::QrStatus("登录超时，请重试".to_string()));
         Ok(())
     }
 
@@ -188,12 +300,7 @@ impl Netease {
                 }
             }
         }
-        let header = self
-            .cookie_jar
-            .iter()
-            .map(|(k, v)| format!("{k}={v}"))
-            .collect::<Vec<_>>()
-            .join("; ");
+        let header = self.cookie_header();
         if !header.is_empty() {
             self.client.set_cookie(header);
         }
@@ -363,4 +470,53 @@ fn parse_track(v: &Value) -> Option<Track> {
 /// local LRC parser.
 fn lyric_to_lrc(text: &str) -> String {
     text.replace("\r\n", "\n").replace('\r', "\n")
+}
+
+
+fn cookie_path() -> Option<PathBuf> {
+    if let Ok(p) = std::env::var("MINERADIO_NETEASE_COOKIE") {
+        return Some(PathBuf::from(p));
+    }
+    if cfg!(windows) {
+        std::env::var("APPDATA")
+            .ok()
+            .map(|p| PathBuf::from(p).join("RustRadio").join("netease-cookie.txt"))
+    } else if cfg!(target_os = "macos") {
+        std::env::var("HOME").ok().map(|p| {
+            PathBuf::from(p)
+                .join("Library/Application Support/RustRadio/netease-cookie.txt")
+        })
+    } else {
+        let base = std::env::var("XDG_CONFIG_HOME")
+            .ok()
+            .map(PathBuf::from)
+            .or_else(|| std::env::var("HOME").ok().map(|p| PathBuf::from(p).join(".config")))?;
+        Some(base.join("RustRadio").join("netease-cookie.txt"))
+    }
+}
+
+fn load_cookie() -> Option<String> {
+    let path = cookie_path()?;
+    std::fs::read_to_string(path)
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
+fn save_cookie(header: &str) {
+    let Some(path) = cookie_path() else {
+        return;
+    };
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Err(err) = std::fs::write(&path, header) {
+        tracing::warn!(?err, "save netease cookie");
+    }
+}
+
+fn decode_data_url(url: &str) -> Option<Vec<u8>> {
+    let data = url.split_once(',').map(|(_, d)| d).unwrap_or(url);
+    use base64::Engine as _;
+    base64::engine::general_purpose::STANDARD.decode(data).ok()
 }

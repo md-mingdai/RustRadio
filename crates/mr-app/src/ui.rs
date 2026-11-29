@@ -66,6 +66,13 @@ pub struct UiState {
     pub search_loading: bool,
     pub search_tracks: Vec<DemoTrack>,
     pub play_request: Option<usize>,
+    pub login_open: bool,
+    pub login_requested: bool,
+    pub login_status: String,
+    pub login_tab: usize,
+    pub qr_texture: Option<egui::TextureHandle>,
+    pub cookie_input: String,
+    pub cookie_submit: bool,
     now: f64,
 }
 
@@ -113,6 +120,13 @@ impl UiState {
             search_loading: false,
             search_tracks: Vec::new(),
             play_request: None,
+            login_open: false,
+            login_requested: false,
+            login_status: String::new(),
+            login_tab: 0,
+            qr_texture: None,
+            cookie_input: String::new(),
+            cookie_submit: false,
             now: 0.0,
         }
     }
@@ -169,6 +183,9 @@ pub fn draw(ui: &mut egui::Ui, s: &mut UiState) {
     }
     if s.fx_open {
         draw_fx_panel(ui, &painter, s, full);
+    }
+    if s.login_open {
+        draw_login_modal(ui, &painter, s, full);
     }
 
     draw_toast(ui, &painter, s, full);
@@ -717,7 +734,9 @@ fn draw_top_right(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, f
     painter.rect_filled(vip, corner(5), Color32::from_rgba_unmultiplied(244, 210, 138, 36));
     text_c(painter, vip.center(), "VIP", 9.0, champagne());
     if user_resp.clicked() {
-        s.toast("扫码登录将在 M4 接入");
+        s.login_open = true;
+        s.login_requested = true;
+        s.login_status = "正在获取二维码…".to_string();
     }
 }
 
@@ -1632,6 +1651,116 @@ fn draw_fx_panel(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, fu
             text_r(painter, Pos2::new(content.right(), cy + 12.0), format!("{value:.2}"), 9.5, muted());
             cy += 32.0;
         }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// login modal
+// ---------------------------------------------------------------------------
+
+fn draw_login_modal(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, full: Rect) {
+    painter.rect_filled(full, corner(0), black_a(150));
+    let rect = Rect::from_center_size(full.center(), Vec2::new(400.0, 500.0));
+    panel(painter, rect, 20, Color32::from_rgba_unmultiplied(10, 12, 16, 250));
+    text_l(painter, Pos2::new(rect.left() + 24.0, rect.top() + 30.0), "登录网易云音乐", 16.0, ink());
+    text_l(
+        painter,
+        Pos2::new(rect.left() + 24.0, rect.top() + 52.0),
+        "登录后解锁歌单同步、搜索与更高音质",
+        9.5,
+        muted(),
+    );
+    let close = Rect::from_min_size(Pos2::new(rect.right() - 38.0, rect.top() + 18.0), Vec2::new(22.0, 22.0));
+    if interact(ui, close, "login-close", Sense::click()).clicked() {
+        s.login_open = false;
+    }
+    text_c(painter, close.center(), "×", 15.0, muted());
+
+    let tabs = ["扫码登录", "Cookie"];
+    let tab_w = 96.0;
+    for (i, tab) in tabs.iter().enumerate() {
+        let r = Rect::from_min_size(
+            Pos2::new(rect.left() + 24.0 + i as f32 * (tab_w + 8.0), rect.top() + 74.0),
+            Vec2::new(tab_w, 30.0),
+        );
+        if pill(ui, painter, r, tab, &format!("login-tab-{i}"), s.login_tab == i).clicked() {
+            s.login_tab = i;
+        }
+    }
+
+    if s.login_tab == 0 {
+        let qr = Rect::from_center_size(
+            Pos2::new(rect.center().x, rect.top() + 216.0),
+            Vec2::splat(190.0),
+        );
+        painter.rect_filled(qr, corner(16), Color32::from_rgba_unmultiplied(24, 28, 34, 230));
+        painter.rect_stroke(qr, corner(16), Stroke::new(1.0, white_a(18)), StrokeKind::Inside);
+        if let Some(tex) = &s.qr_texture {
+            painter.image(
+                tex.id(),
+                qr.shrink(10.0),
+                Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                Color32::WHITE,
+            );
+        } else {
+            text_c(painter, qr.center(), "二维码加载中…", 12.0, muted());
+        }
+        let status = if s.login_status.is_empty() {
+            "打开网易云音乐 App，扫描二维码登录"
+        } else {
+            s.login_status.as_str()
+        };
+        painter.text(
+            Pos2::new(rect.center().x, qr.bottom() + 26.0),
+            Align2::CENTER_CENTER,
+            status,
+            FontId::proportional(11.0),
+            white_a(170),
+        );
+        let refresh = Rect::from_center_size(
+            Pos2::new(rect.center().x, qr.bottom() + 62.0),
+            Vec2::new(108.0, 30.0),
+        );
+        if pill(ui, painter, refresh, "刷新二维码", "login-refresh", false).clicked() {
+            s.login_requested = true;
+            s.login_status = "正在获取二维码…".to_string();
+        }
+    } else {
+        let box_rect = Rect::from_min_size(
+            Pos2::new(rect.left() + 24.0, rect.top() + 120.0),
+            Vec2::new(rect.width() - 48.0, 210.0),
+        );
+        painter.rect_filled(box_rect, corner(14), Color32::from_rgba_unmultiplied(16, 19, 24, 230));
+        painter.rect_stroke(box_rect, corner(14), Stroke::new(1.0, white_a(20)), StrokeKind::Inside);
+        let edit_rect = box_rect.shrink(12.0);
+        let edit = egui::TextEdit::multiline(&mut s.cookie_input)
+            .frame(
+                egui::Frame::default()
+                    .fill(Color32::TRANSPARENT)
+                    .inner_margin(egui::Margin::ZERO),
+            )
+            .hint_text("粘贴 music.163.com 的 Cookie（需包含 MUSIC_U）")
+            .text_color(ink())
+            .font(FontId::proportional(11.0))
+            .desired_width(edit_rect.width());
+        ui.put(edit_rect, edit);
+        let submit = Rect::from_center_size(
+            Pos2::new(rect.center().x, box_rect.bottom() + 42.0),
+            Vec2::new(120.0, 32.0),
+        );
+        if pill(ui, painter, submit, "保存 Cookie", "login-cookie", false).clicked()
+            && !s.cookie_input.trim().is_empty()
+        {
+            s.cookie_submit = true;
+            s.login_status = "正在验证 Cookie…".to_string();
+        }
+        text_c(
+            painter,
+            Pos2::new(rect.center().x, box_rect.bottom() + 82.0),
+            "Cookie 只保存在本机",
+            9.5,
+            muted(),
+        );
     }
 }
 
