@@ -79,9 +79,10 @@ mod tests {
 
     #[test]
     fn round_half_away_from_zero() {
-        assert_eq!(round(0.5), 1.0);
-        assert_eq!(round(-0.5), -1.0);
-        assert_eq!(round(2.675), 2.68);
+        assert_eq!(round_digits(0.5, 0), 1.0);
+        assert_eq!(round_digits(-0.5, 0), -1.0);
+        assert_eq!(round_digits(1.2345, 3), 1.235);
+        assert_eq!(round_digits(1.2344, 3), 1.234);
     }
 
     #[test]
