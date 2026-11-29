@@ -353,6 +353,7 @@ impl AppCore {
                                 a.wrapping_mul(31).wrapping_add(b as u32)
                             }) % 360) as f32
                                 / 360.0,
+                            source: t.source.tag(),
                         })
                         .collect();
                     self.ui.search_results = true;
@@ -388,6 +389,7 @@ impl AppCore {
                                     a.wrapping_mul(31).wrapping_add(b as u32)
                                 }) % 360) as f32
                                     / 360.0,
+                                source: track.source.tag(),
                             };
                             self.ui.playing = true;
                             self.ui.home = false;
@@ -396,7 +398,7 @@ impl AppCore {
                             self.lyrics = None;
                             self.current_provider = Some(track.clone());
                             if let Some(p) = &self.provider {
-                                p.lyric(&track.id);
+                                p.lyric_track(&track);
                             }
                             self.ui.toast(format!("正在播放：{}", track.title));
                             if let Some(cover) = cover {
@@ -519,12 +521,21 @@ impl AppCore {
             self.ui.search_submit = false;
             let q = self.ui.search.trim().to_string();
             if !q.is_empty() {
-                if let Some(p) = &self.provider {
+                let source = match self.ui.search_mode {
+                    2 => Some(mr_providers::Source::Qq),
+                    3 => Some(mr_providers::Source::Kugou),
+                    4 => {
+                        self.ui.toast("汽水音乐搜索将在后续版本接入");
+                        None
+                    }
+                    _ => Some(mr_providers::Source::Netease),
+                };
+                if let (Some(source), Some(p)) = (source, &self.provider) {
                     self.ui.search_loading = true;
                     self.ui.search_tracks.clear();
                     self.provider_tracks.clear();
-                    p.search(&q, 18);
-                } else {
+                    p.search(source, &q, 18);
+                } else if source.is_some() {
                     self.ui.toast("音源服务未启动");
                 }
             }
@@ -610,6 +621,7 @@ impl AppCore {
                 artist: "本地音乐".to_string(),
                 duration: 0,
                 hue,
+                source: "LOCAL",
             });
             paths.push(Some(path.clone()));
         }
@@ -643,6 +655,7 @@ impl AppCore {
                     artist: "本地音乐".to_string(),
                     duration: duration.max(1.0) as u32,
                     hue,
+                    source: "LOCAL",
                 };
                 self.ui.playing = true;
                 self.ui.home = false;

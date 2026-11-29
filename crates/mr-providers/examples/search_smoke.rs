@@ -7,7 +7,7 @@ use std::time::Duration;
 fn main() {
     let keyword = std::env::args().nth(1).unwrap_or_else(|| "周杰伦".to_string());
     let handle = mr_providers::ProviderHandle::spawn(None);
-    handle.search(&keyword, 5);
+    handle.search(mr_providers::Source::Netease, &keyword, 5);
     let started = std::time::Instant::now();
     loop {
         for ev in handle.poll() {

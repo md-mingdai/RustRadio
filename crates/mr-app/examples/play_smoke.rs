@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 fn main() {
     let handle = mr_providers::ProviderHandle::spawn(None);
-    handle.search("周杰伦", 6);
+    handle.search(mr_providers::Source::Netease, "周杰伦", 6);
     let started = Instant::now();
     let mut tracks = Vec::new();
     let mut tried = 0usize;
@@ -41,7 +41,7 @@ fn main() {
                                 seconds
                             );
                             got_audio = true;
-                            handle.lyric(&track.id);
+                            handle.lyric_track(&track);
                         }
                         Err(e) => {
                             eprintln!("DECODE_ERROR {e}");

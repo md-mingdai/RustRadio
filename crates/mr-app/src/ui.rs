@@ -25,6 +25,7 @@ pub struct DemoTrack {
     pub artist: String,
     pub duration: u32,
     pub hue: f32,
+    pub source: &'static str,
 }
 
 impl DemoTrack {
@@ -34,6 +35,7 @@ impl DemoTrack {
             artist: artist.to_string(),
             duration,
             hue,
+            source: "NE",
         }
     }
 }
@@ -243,6 +245,16 @@ fn black_a(a: u8) -> Color32 {
 }
 fn corner(r: u8) -> CornerRadius {
     CornerRadius::same(r)
+}
+
+fn source_color(source: &str) -> Color32 {
+    match source {
+        "QQ" => Color32::from_rgb(0, 245, 212),
+        "KG" => Color32::from_rgb(115, 167, 255),
+        "QS" => Color32::from_rgb(69, 214, 143),
+        "LOCAL" => Color32::from_rgb(157, 184, 207),
+        _ => Color32::from_rgb(217, 91, 103),
+    }
 }
 
 fn hsv(hue: f32, sat: f32, val: f32) -> Color32 {
@@ -688,9 +700,9 @@ fn draw_search_results(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiSta
         text_r(
             painter,
             Pos2::new(row.right() - 12.0, row.center().y),
-            "NE",
+            track.source,
             10.0,
-            Color32::from_rgb(217, 91, 103),
+            source_color(track.source),
         );
         if resp.clicked() {
             s.search_results = false;
@@ -1543,7 +1555,13 @@ fn draw_playlist_panel(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiSta
                 ink(),
             );
             text_l(painter, Pos2::new(art.right() + 10.0, row.center().y + 9.0), truncate(&track.artist, row.width() - 120.0, 10.0), 10.0, muted());
-            text_r(painter, Pos2::new(row.right() - 10.0, row.center().y), "NE", 9.0, Color32::from_rgb(217, 91, 103));
+            text_r(
+                painter,
+                Pos2::new(row.right() - 10.0, row.center().y),
+                track.source,
+                9.0,
+                source_color(track.source),
+            );
             if resp.clicked() {
                 s.active = i;
                 s.playing = true;

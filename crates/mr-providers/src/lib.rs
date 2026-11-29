@@ -13,9 +13,34 @@ use anyhow::{anyhow, Context, Result};
 use ncm_api_rs::{ApiClient, Query};
 use serde_json::Value;
 
+pub mod kugou;
+pub mod qq;
+
+use kugou::{KugouProvider, KugouTrack};
+use qq::{QqProvider, QqTrack};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Source {
+    Netease,
+    Qq,
+    Kugou,
+}
+
+impl Source {
+    pub fn tag(self) -> &'static str {
+        match self {
+            Source::Netease => "NE",
+            Source::Qq => "QQ",
+            Source::Kugou => "KG",
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Track {
     pub id: String,
+    pub source: Source,
+    pub media_mid: Option<String>,
     pub title: String,
     pub artist: String,
     pub album: String,
@@ -41,6 +66,7 @@ pub enum ProviderEvent {
 
 enum ProviderCmd {
     Search {
+        source: Source,
         keywords: String,
         limit: u32,
     },
@@ -49,7 +75,7 @@ enum ProviderCmd {
         quality: String,
     },
     Lyric {
-        id: String,
+        track: Track,
     },
     LoginQr,
     SetCookie(String),
@@ -90,8 +116,9 @@ impl ProviderHandle {
         Self { tx, rx }
     }
 
-    pub fn search(&self, keywords: &str, limit: u32) {
+    pub fn search(&self, source: Source, keywords: &str, limit: u32) {
         let _ = self.tx.send(ProviderCmd::Search {
+            source,
             keywords: keywords.to_string(),
             limit,
         });
@@ -104,9 +131,9 @@ impl ProviderHandle {
         });
     }
 
-    pub fn lyric(&self, id: &str) {
+    pub fn lyric_track(&self, track: &Track) {
         let _ = self.tx.send(ProviderCmd::Lyric {
-            id: id.to_string(),
+            track: track.clone(),
         });
     }
 
@@ -132,6 +159,8 @@ struct Netease {
     http: reqwest::Client,
     cookie_jar: BTreeMap<String, String>,
     events: Option<Sender<ProviderEvent>>,
+    qq: QqProvider,
+    kugou: KugouProvider,
 }
 
 impl Netease {
@@ -157,24 +186,43 @@ impl Netease {
             http,
             cookie_jar,
             events: None,
+            qq: QqProvider::new(),
+            kugou: KugouProvider::new(),
         }
     }
 
     async fn dispatch(&mut self, cmd: ProviderCmd) -> Result<()> {
         let ev = self.events.clone();
         match cmd {
-            ProviderCmd::Search { keywords, limit } => {
-                let tracks = self.search(&keywords, limit).await?;
+            ProviderCmd::Search {
+                source,
+                keywords,
+                limit,
+            } => {
+                let tracks = self.search_source(source, &keywords, limit).await?;
                 if let Some(ev) = ev {
                     let _ = ev.send(ProviderEvent::Search(tracks));
                 }
             }
             ProviderCmd::Play { track, quality } => {
-                let url = self.song_url(&track.id, &quality).await?;
-                tracing::info!(url = %url, "resolved netease stream");
-                let bytes = self.download(&url).await?;
+                let (url, referer) = match track.source {
+                    Source::Netease => (
+                        self.song_url(&track.id, &quality).await?,
+                        "https://music.163.com/",
+                    ),
+                    Source::Qq => {
+                        let qt = qq_track_from(&track);
+                        (self.qq.song_url(&qt).await?, "https://y.qq.com/")
+                    }
+                    Source::Kugou => {
+                        let kt = kugou_track_from(&track);
+                        (self.kugou.song_url(&kt).await?, "https://www.kugou.com/")
+                    }
+                };
+                tracing::info!(url = %url, source = ?track.source, "resolved stream");
+                let bytes = self.download_with(&url, referer).await?;
                 let cover = if let Some(cover_url) = &track.cover_url {
-                    self.download_cover(cover_url).await.ok()
+                    self.download_with(cover_url, referer).await.ok()
                 } else {
                     None
                 };
@@ -187,8 +235,12 @@ impl Netease {
                     });
                 }
             }
-            ProviderCmd::Lyric { id } => {
-                let lrc = self.lyric(&id).await?;
+            ProviderCmd::Lyric { track } => {
+                let lrc = match track.source {
+                    Source::Netease => self.lyric(&track.id).await?,
+                    Source::Qq => self.qq.lyric(&track.id).await?,
+                    Source::Kugou => self.kugou.lyric(&kugou_track_from(&track)).await?,
+                };
                 if let Some(ev) = ev {
                     let _ = ev.send(ProviderEvent::Lyric(lrc));
                 }
@@ -313,7 +365,50 @@ impl Netease {
         }
     }
 
-    async fn search(&mut self, keywords: &str, limit: u32) -> Result<Vec<Track>> {
+    async fn search_source(
+        &mut self,
+        source: Source,
+        keywords: &str,
+        limit: u32,
+    ) -> Result<Vec<Track>> {
+        match source {
+            Source::Netease => self.search_netease(keywords, limit).await,
+            Source::Qq => Ok(self
+                .qq
+                .search(keywords, limit)
+                .await?
+                .into_iter()
+                .map(|t| Track {
+                    id: t.mid.clone(),
+                    source: Source::Qq,
+                    media_mid: Some(t.media_mid),
+                    title: t.title,
+                    artist: t.artist,
+                    album: t.album,
+                    duration_secs: t.duration_secs,
+                    cover_url: t.cover_url,
+                })
+                .collect()),
+            Source::Kugou => Ok(self
+                .kugou
+                .search(keywords, limit)
+                .await?
+                .into_iter()
+                .map(|t| Track {
+                    id: t.hash,
+                    source: Source::Kugou,
+                    media_mid: None,
+                    title: t.title,
+                    artist: t.artist,
+                    album: t.album,
+                    duration_secs: t.duration_secs,
+                    cover_url: t.cover_url,
+                })
+                .collect()),
+        }
+    }
+
+    async fn search_netease(&mut self, keywords: &str, limit: u32) -> Result<Vec<Track>> {
         let query = Query::new()
             .param("keywords", keywords)
             .param("type", "1")
@@ -404,16 +499,22 @@ impl Netease {
     }
 
     async fn download(&self, url: &str) -> Result<Vec<u8>> {
+        self.download_with(url, "https://music.163.com/").await
+    }
+
+    async fn download_with(&self, url: &str, referer: &str) -> Result<Vec<u8>> {
         let resp = self
             .http
             .get(url)
-            .header("Referer", "https://music.163.com/")
+            .header("Referer", referer)
             .send()
             .await
-            .context("download audio")?
-            .error_for_status()
-            .context("audio HTTP status")?;
+            .context("download audio")?;
+        let status = resp.status();
         let bytes = resp.bytes().await.context("read audio body")?;
+        if !status.is_success() {
+            return Err(anyhow!("音频 HTTP 状态 {status}"));
+        }
         if bytes.len() < 1024 {
             return Err(anyhow!("音频响应过小（{} 字节）", bytes.len()));
         }
@@ -482,12 +583,40 @@ fn parse_track(v: &Value) -> Option<Track> {
         .map(|s| s.to_string());
     Some(Track {
         id,
+        source: Source::Netease,
+        media_mid: None,
         title,
         artist,
         album,
         duration_secs: duration_secs as u32,
         cover_url,
     })
+}
+
+fn qq_track_from(track: &Track) -> QqTrack {
+    QqTrack {
+        mid: track.id.clone(),
+        media_mid: track
+            .media_mid
+            .clone()
+            .unwrap_or_else(|| track.id.clone()),
+        title: track.title.clone(),
+        artist: track.artist.clone(),
+        album: track.album.clone(),
+        duration_secs: track.duration_secs,
+        cover_url: track.cover_url.clone(),
+    }
+}
+
+fn kugou_track_from(track: &Track) -> KugouTrack {
+    KugouTrack {
+        hash: track.id.clone(),
+        title: track.title.clone(),
+        artist: track.artist.clone(),
+        album: track.album.clone(),
+        duration_secs: track.duration_secs,
+        cover_url: track.cover_url.clone(),
+    }
 }
 
 /// NetEase occasionally returns `[mm:ss.xx]` with `\r\n`; normalize for the

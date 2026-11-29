@@ -63,6 +63,14 @@ jobs:
         continue-on-error: true
         run: cargo run -p mr-providers --example qr_smoke
 
+      - name: qq smoke
+        continue-on-error: true
+        run: cargo run -p mr-providers --example qq_smoke
+
+      - name: kugou smoke
+        continue-on-error: true
+        run: cargo run -p mr-providers --example kugou_smoke
+
       - name: clippy (advisory)
         continue-on-error: true
         run: |
