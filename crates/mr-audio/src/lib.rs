@@ -92,7 +92,7 @@ impl AudioEngine {
             );
         }
         let config: cpal::StreamConfig = supported.config();
-        let device_rate = config.sample_rate.0;
+        let device_rate = config.sample_rate;
         let out_channels = config.channels as usize;
         let player = Arc::new(Mutex::new(Player {
             sample_rate: device_rate,
