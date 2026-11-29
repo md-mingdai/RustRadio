@@ -31,6 +31,7 @@ pub struct AppCore {
     provider: Option<mr_providers::ProviderHandle>,
     provider_tracks: Vec<mr_providers::Track>,
     current_provider: Option<mr_providers::Track>,
+    cover_rev: u64,
     pub ui: UiState,
 }
 
@@ -57,6 +58,7 @@ impl AppCore {
             provider: Some(mr_providers::ProviderHandle::spawn(None)),
             provider_tracks: Vec::new(),
             current_provider: None,
+            cover_rev: 1,
             ui: UiState::new(),
         }
     }
@@ -209,12 +211,18 @@ impl AppCore {
                         self.ui.toast(format!("找到 {} 首歌曲", tracks.len()));
                     }
                 }
-                mr_providers::ProviderEvent::Audio { track, bytes, .. } => {
+                mr_providers::ProviderEvent::Audio {
+                    track,
+                    bytes,
+                    cover,
+                    ..
+                } => {
                     let Some(engine) = self.audio.as_mut() else {
                         self.ui.toast("没有可用的音频输出设备");
                         continue;
                     };
-                    match engine.load_bytes(bytes) {
+                    let loaded = engine.load_bytes(bytes);
+                    match loaded {
                         Ok(duration) => {
                             let idx = self.ui.active.min(self.ui.queue.len().saturating_sub(1));
                             self.ui.queue[idx] = ui::DemoTrack {
@@ -240,6 +248,9 @@ impl AppCore {
                                 p.lyric(&track.id);
                             }
                             self.ui.toast(format!("正在播放：{}", track.title));
+                            if let Some(cover) = cover {
+                                self.apply_cover(ctx, &cover);
+                            }
                         }
                         Err(err) => {
                             self.ui.toast(format!("无法解码音频：{err}"));
@@ -286,6 +297,34 @@ impl AppCore {
                 }
             }
         }
+    }
+
+    fn apply_cover(&mut self, ctx: &egui::Context, bytes: &[u8]) {
+        let Ok(img) = image::load_from_memory(bytes) else {
+            return;
+        };
+        let scene = img
+            .resize_to_fill(512, 512, image::imageops::FilterType::Lanczos3)
+            .to_rgba8();
+        self.cover_rev = self.cover_rev.wrapping_add(1);
+        self.cover = Some(Arc::new(CoverPixels::new(
+            512,
+            512,
+            scene.as_raw().clone(),
+            self.cover_rev,
+        )));
+        let thumb = img
+            .resize_to_fill(256, 256, image::imageops::FilterType::Lanczos3)
+            .to_rgba8();
+        let color = egui::ColorImage::from_rgba_unmultiplied(
+            [thumb.width() as usize, thumb.height() as usize],
+            thumb.as_raw(),
+        );
+        self.ui.cover_texture = Some(ctx.load_texture(
+            "mineradio-current-cover",
+            color,
+            egui::TextureOptions::LINEAR,
+        ));
     }
 
     fn handle_ui_actions(&mut self) {

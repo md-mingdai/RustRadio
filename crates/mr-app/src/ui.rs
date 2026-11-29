@@ -73,6 +73,7 @@ pub struct UiState {
     pub qr_texture: Option<egui::TextureHandle>,
     pub cookie_input: String,
     pub cookie_submit: bool,
+    pub cover_texture: Option<egui::TextureHandle>,
     now: f64,
 }
 
@@ -127,6 +128,7 @@ impl UiState {
             qr_texture: None,
             cookie_input: String::new(),
             cookie_submit: false,
+            cover_texture: None,
             now: 0.0,
         }
     }
@@ -1136,7 +1138,17 @@ fn draw_player(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, full
         Pos2::new(rect.left() + 20.0, rect.center().y - 26.0 + 2.0),
         Vec2::splat(52.0),
     );
-    cover_art(painter, art, track.hue, 12);
+    if let Some(tex) = &s.cover_texture {
+        painter.image(
+            tex.id(),
+            art,
+            Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+            Color32::WHITE,
+        );
+        painter.rect_stroke(art, corner(12), Stroke::new(1.0, white_a(26)), StrokeKind::Inside);
+    } else {
+        cover_art(painter, art, track.hue, 12);
+    }
     text_l(
         painter,
         Pos2::new(art.right() + 12.0, rect.center().y - 12.0),

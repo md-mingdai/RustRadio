@@ -30,6 +30,7 @@ pub enum ProviderEvent {
         track: Track,
         bytes: Vec<u8>,
         quality: String,
+        cover: Option<Vec<u8>>,
     },
     Lyric(String),
     QrCode(Vec<u8>),
@@ -172,11 +173,17 @@ impl Netease {
                 let url = self.song_url(&track.id, &quality).await?;
                 tracing::info!(url = %url, "resolved netease stream");
                 let bytes = self.download(&url).await?;
+                let cover = if let Some(cover_url) = &track.cover_url {
+                    self.download_cover(cover_url).await.ok()
+                } else {
+                    None
+                };
                 if let Some(ev) = ev {
                     let _ = ev.send(ProviderEvent::Audio {
                         track,
                         bytes,
                         quality,
+                        cover,
                     });
                 }
             }
@@ -377,6 +384,23 @@ impl Netease {
             tracing::warn!(?err, "netease song_url exhausted");
         }
         Err(anyhow!("该歌曲暂无可播放音源（可能需要登录或会员）"))
+    }
+
+    async fn download_cover(&self, url: &str) -> Result<Vec<u8>> {
+        let resp = self
+            .http
+            .get(url)
+            .header("Referer", "https://music.163.com/")
+            .send()
+            .await
+            .context("download cover")?
+            .error_for_status()
+            .context("cover HTTP status")?;
+        let bytes = resp.bytes().await.context("read cover body")?;
+        if bytes.len() < 256 || bytes.len() > 12 * 1024 * 1024 {
+            return Err(anyhow!("cover size out of range"));
+        }
+        Ok(bytes.to_vec())
     }
 
     async fn download(&self, url: &str) -> Result<Vec<u8>> {
