@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/mr-scene", "crates/mr-audio", "crates/mr-providers", "crates/mr-app", "crates/mr-shot"]
+members = ["crates/mr-scene", "crates/mr-audio", "crates/mr-providers", "crates/mr-app", "crates/mr-shot", "crates/mr-cuefield"]
 
 [workspace.package]
 version = "0.1.0"
