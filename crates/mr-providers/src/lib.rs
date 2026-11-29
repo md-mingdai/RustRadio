@@ -281,6 +281,7 @@ impl Netease {
                 let _ = tx.send(event);
             }
         };
+        let csrf = self.ensure_csrf();
         let mut key: Option<String> = None;
         let mut key_host = "music.163.com".to_string();
         let mut key_type = 3i64;
@@ -292,7 +293,7 @@ impl Netease {
         let mut last_error = String::new();
         for (host, ty) in candidates {
             let ts = now_ms().to_string();
-            let body = json!({ "type": ty, "csrf_token": "" });
+            let body = json!({ "type": ty, "csrf_token": csrf });
             match self
                 .weapi_post_host(
                     host,
@@ -339,7 +340,7 @@ impl Netease {
                 .weapi_post_host(
                     &key_host,
                     "/api/login/qrcode/client/login",
-                    json!({ "key": key, "type": key_type, "csrf_token": "" }),
+                    json!({ "key": key, "type": key_type, "csrf_token": csrf }),
                     &[("timestamp", ts3)],
                 )
                 .await
@@ -391,6 +392,16 @@ impl Netease {
         if !header.is_empty() {
             self.client.set_cookie(header);
         }
+    }
+
+    fn ensure_csrf(&mut self) -> String {
+        if let Some(v) = self.cookie_jar.get("__csrf") {
+            return v.clone();
+        }
+        let seed = now_ms() as u64 ^ 0x9e3779b97f4a7c15;
+        let token = format!("{seed:016x}{:016x}", seed.rotate_left(17) ^ 0x5deece66d);
+        self.cookie_jar.insert("__csrf".to_string(), token.clone());
+        token
     }
 
     async fn weapi_post(
