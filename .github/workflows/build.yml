@@ -8,6 +8,7 @@ on:
         type: boolean
         default: false
   push:
+    branches: ["**"]
     tags: ["v*"]
 
 concurrency:
