@@ -307,7 +307,7 @@ impl Netease {
                                 .to_string(),
                         ));
                     }
-                    continue;
+                    return Ok(());
                 }
                 let header = self.cookie_header();
                 self.client.set_cookie(header.clone());
