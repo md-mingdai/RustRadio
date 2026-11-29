@@ -936,7 +936,7 @@ fn draw_home_card(
 ) {
     painter.rect_filled(rect, corner(20), Color32::from_rgba_unmultiplied(12, 14, 19, 216));
     painter.rect_stroke(rect, corner(20), Stroke::new(1.0, white_a(18)), StrokeKind::Inside);
-    let art_sz = (rect.height() * 0.56).clamp(58.0, 84.0);
+    let art_sz = (rect.height() * 0.50).clamp(54.0, 74.0);
     let art = Rect::from_min_size(
         Pos2::new(rect.right() - art_sz - 10.0, rect.top() + 14.0),
         Vec2::splat(art_sz),
@@ -946,12 +946,12 @@ fn draw_home_card(
         painter.circle_filled(art.center(), art.width() * 0.18, white_a(120));
     }
     text_l(painter, Pos2::new(rect.left() + 14.0, rect.top() + 18.0), label, 9.5, white_a(150));
-    let title = truncate(title, rect.width() - art.width() - 26.0, 19.0);
+    let title = truncate(title, rect.width() - art.width() - 22.0, 17.5);
     painter.text(
         Pos2::new(rect.left() + 14.0, rect.top() + 38.0),
         Align2::LEFT_TOP,
         title,
-        FontId::proportional(19.0),
+        FontId::proportional(17.5),
         ink(),
     );
     painter.text(

@@ -221,7 +221,7 @@ fn qq_search_sign(text: &str) -> String {
     ];
     let mut bytes = [0u8; 20];
     for (index, mask) in SCRAMBLE.iter().enumerate() {
-        bytes[index] = mask ^ u8::from_str_radix(&hash[index * 2..index * 2 + 2], 16).unwrap_or(0);
+        bytes[index] = *mask ^ u8::from_str_radix(&hash[index * 2..index * 2 + 2], 16).unwrap_or(0);
     }
     let middle: String = BASE64
         .encode(bytes)

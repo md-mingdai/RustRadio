@@ -71,7 +71,7 @@ impl Default for SceneFx {
     fn default() -> Self {
         Self {
             intensity: 0.85,
-            point_scale: 1.0,
+            point_scale: 1.35,
             speed: 1.0,
             twist: 0.0,
             color_boost: 1.1,
@@ -1199,8 +1199,8 @@ fn build_skull_vertices() -> Vec<SkullVertex> {
 }
 
 fn skull_view_proj(aspect: f32) -> Mat4 {
-    let eye = Vec3::new(0.0, -2.38, 4.92);
-    let look_at = Vec3::new(0.0, -0.28, 0.02);
+    let eye = Vec3::new(0.0, -2.45, 5.95);
+    let look_at = Vec3::new(0.0, -0.42, 0.02);
     let view = glam::camera::rh::view::look_at_mat4(eye, look_at, Vec3::Y);
     let proj = glam::camera::rh::proj::directx::perspective(
         45f32.to_radians(),
