@@ -55,6 +55,10 @@ jobs:
         continue-on-error: true
         run: cargo run -p mr-providers --example search_smoke -- 周杰伦
 
+      - name: netease play/decode/lyric smoke
+        continue-on-error: true
+        run: cargo run -p mr-app --example play_smoke
+
       - name: clippy (advisory)
         continue-on-error: true
         run: |

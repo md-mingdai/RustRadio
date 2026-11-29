@@ -25,6 +25,14 @@ use symphonia::core::probe::Hint;
 const HISTORY: usize = 8192;
 const FFT_SIZE: usize = 2048;
 
+/// Decode audio bytes to interleaved stereo f32 without touching an output
+/// device. Used by smoke tests and future gapless preloading.
+pub fn decode_bytes(bytes: Vec<u8>) -> Result<(Vec<f32>, u32)> {
+    let mss = MediaSourceStream::new(Box::new(std::io::Cursor::new(bytes)), Default::default());
+    let decoded = decode_media_source(mss, Hint::new()).context("decode bytes")?;
+    Ok((decoded.samples, decoded.sample_rate))
+}
+
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Bands {
     pub bass: f32,

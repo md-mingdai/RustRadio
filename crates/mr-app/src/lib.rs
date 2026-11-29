@@ -10,6 +10,11 @@ mod ui;
 pub use ui::UiState;
 use lyrics::Lyrics;
 
+/// Small helper for the CI smoke example (counts parsed LRC lines).
+pub fn parse_lrc_public(text: &str) -> usize {
+    lyrics::parse_lrc(text).lines.len()
+}
+
 /// UI/state root shared by the windowed app and the headless screenshot tool.
 pub struct AppCore {
     start_time: Option<f64>,
