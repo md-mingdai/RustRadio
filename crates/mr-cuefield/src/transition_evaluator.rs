@@ -45,7 +45,7 @@ fn content_tokens(value: &str) -> Vec<String> {
 
 fn includes_any(value: &str, patterns: &[&str]) -> bool {
     let text = normalized_text(value);
-    patterns.iter().any(|pattern| text.contains(pattern))
+    patterns.iter().any(|pattern| text.contains(*pattern))
 }
 
 pub fn is_closed_outgoing_phrase(value: &str) -> bool {
@@ -67,7 +67,7 @@ pub fn is_closed_outgoing_phrase(value: &str) -> bool {
 pub fn score_exit_suitability(exit: Option<&Candidate>) -> f64 {
     let Some(exit) = exit else { return 0.0 };
     let text = text_of(exit);
-    let mut score = if exit.kind == "outro" { 0.74 } else { 0.64 };
+    let mut score: f64 = if exit.kind == "outro" { 0.74 } else { 0.64 };
     if exit.kind == "release" {
         score += 0.08;
     }

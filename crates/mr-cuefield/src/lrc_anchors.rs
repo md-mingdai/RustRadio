@@ -137,7 +137,7 @@ pub struct SectionEntryCandidate {
     pub resolves_to: Option<ResolveTo>,
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct ResolveTo {
     pub time: f64,
     pub text: String,

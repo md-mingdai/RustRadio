@@ -305,6 +305,10 @@ pub fn build_cue_profile(input: &CueProfileInput) -> CueProfile {
         timing_stability: grid_timing_stability(&grid_beats_source, grid_step),
     };
 
+    let phrases = build_phrases(&bars, duration);
+    let cue_points = build_cue_points(&input.candidates, &downbeats, &bars, duration);
+    let windows = build_windows(&beats, duration, 8.0);
+
     CueProfile {
         track: input.track.clone(),
         duration,
@@ -314,9 +318,9 @@ pub fn build_cue_profile(input: &CueProfileInput) -> CueProfile {
         downbeats,
         bars,
         grid_quality,
-        phrases: build_phrases(&bars, duration),
-        cue_points: build_cue_points(&input.candidates, &downbeats, &bars, duration),
-        windows: build_windows(&beats, duration, 8.0),
+        phrases,
+        cue_points,
+        windows,
         candidates: input.candidates.clone(),
         musical_profile: input.musical_profile.clone(),
         audio_metrics: normalize_audio_metrics(input.audio_metrics.as_ref()),

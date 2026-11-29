@@ -15,7 +15,7 @@ pub struct TrackMeta {
     pub duration: f64,
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Beat {
     pub time: f64,
     pub index: usize,
@@ -215,7 +215,7 @@ fn nan() -> f64 {
     f64::NAN
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct ResolveTo {
     #[serde(rename = "type")]
     pub kind: String,

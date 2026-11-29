@@ -93,7 +93,7 @@ fn terminal_policy(protected_ratio: f64, reasons: Vec<&str>, metrics: Metrics) -
     }
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct RouterOptions<'a> {
     pub from_profile: &'a CueProfile,
     pub to_profile: &'a CueProfile,

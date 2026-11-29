@@ -8,8 +8,9 @@ use crate::contracts::{score_overlap_contract, LANDING_TOLERANCE_SEC};
 use crate::numeric::{ceil_millisecond, clamp01, floor_millisecond, round};
 use crate::recipe_planner::{plan_recipe_candidates, RecipeCandidate, RecipePlanOptions};
 use crate::section_candidates::{score_candidate_pair, score_exit, score_late_exit, ScoredPair};
-use crate::transition_router::RoutePolicy;
-use crate::types::{Candidate, CueProfile, Evaluation, StructureMap, TimelineAction, TrackMeta, Window};
+use crate::types::{
+    Candidate, CueProfile, Evaluation, RoutePolicy, StructureMap, TimelineAction, TrackMeta, Window,
+};
 
 pub const MINIMUM_TERMINAL_OVERLAP: f64 = 2.2;
 
@@ -126,11 +127,11 @@ pub fn credible_hook_evidence(candidate: &Candidate) -> bool {
 pub fn landing_time(candidate: &Candidate) -> Option<f64> {
     [
         Some(candidate.landing_at),
-        candidate.resolves_to.map(|r| r.time),
+        candidate.resolves_to.as_ref().map(|r| r.time),
         Some(candidate.time),
     ]
     .into_iter()
-    .find_map(|value| if value.is_finite() { Some(value) } else { None })
+    .find_map(|value| value.filter(|v| v.is_finite()))
 }
 
 pub fn same_landing(first: &Candidate, second: &Candidate) -> bool {
@@ -183,7 +184,7 @@ pub fn trusted_structure_hook_entries(structure: &StructureMap) -> Vec<Candidate
                     .map(|r| r.kind.to_lowercase() == "hook" || r.kind.to_lowercase() == "chorus")
                     .unwrap_or(false)
                 && direct_hooks.iter().any(|hook| {
-                    let resolves_time = candidate.resolves_to.map(|r| r.time);
+                    let resolves_time = candidate.resolves_to.as_ref().map(|r| r.time);
                     let resolves_matches = resolves_time
                         .map(|time| {
                             let fake = Candidate {
@@ -430,7 +431,7 @@ pub fn recipe_section_entry(entry: &Candidate) -> Candidate {
                 time: entry.landing_at,
             })
         } else {
-            entry.resolves_to
+            entry.resolves_to.clone()
         },
         ..entry.clone()
     }
@@ -503,7 +504,7 @@ pub fn rejection_reasons(input: &RejectionInput) -> Vec<String> {
     if let Some(score) = input.musical_evidence_score {
         if score < 0.45 {
             let exit_kind = input.exit.kind.to_lowercase();
-            if !["release", "outro", "natural-tail"].contains(&exit_kind) {
+            if !["release", "outro", "natural-tail"].contains(&exit_kind.as_str()) {
                 reasons.push("musical mismatch needs release exit".to_string());
             } else if input.exit.time / input.source_duration.max(1.0) < 0.72 {
                 reasons.push("musical mismatch needs late release".to_string());
@@ -1079,7 +1080,7 @@ pub fn terminal_rescue(input: &TerminalRescueInput) -> RankedWindow {
         && target_duration >= 4.6;
     let mix_start = if use_vocal_bed { requested_mix_start } else { safe_mix_start };
     let overlap_duration = floor_millisecond(
-        (if use_vocal_bed { 5.8 } else { 3.4 })
+        (if use_vocal_bed { 5.8f64 } else { 3.4f64 })
             .min(source_end - mix_start)
             .min(target_duration)
             .max(0.0),

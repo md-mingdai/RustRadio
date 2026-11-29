@@ -123,9 +123,9 @@ fn nearest_reliable_window<'a>(profile: Option<&'a MusicalProfile>, time: f64) -
         }
         let better = match best {
             None => true,
-            Some((_, best_distance)) => {
+            Some((best_window, best_distance)) => {
                 distance < best_distance
-                    || (distance == best_distance && window.confidence > best.0.confidence)
+                    || (distance == best_distance && window.confidence > best_window.confidence)
             }
         };
         if better {

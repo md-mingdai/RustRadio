@@ -87,7 +87,7 @@ fn contains_pronoun(text: &str, values: &[&str]) -> bool {
     let normalized = format!(" {} ", normalize(text));
     values.iter().any(|value| {
         if value.chars().count() == 1 {
-            normalized.contains(value)
+            normalized.contains(*value)
         } else {
             normalized.contains(&format!(" {value} "))
         }

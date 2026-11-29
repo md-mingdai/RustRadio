@@ -456,6 +456,7 @@ pub fn pick_anchors(
     let b_anchor = round(match section_entry {
         Some(entry) => entry
             .resolves_to
+            .as_ref()
             .map(|r| r.time)
             .unwrap_or(entry.time),
         None => to_cue.first_strong_downbeat.max(b_intro),
@@ -1050,6 +1051,7 @@ fn make_clean_boundary_handoff(ctx: &RecipeContext) -> RecipeCandidate {
             a_only_tail_duration: Some(tail_sec),
             breath_duration: Some(breath_sec),
             actual_two_deck_overlap: Some(0.0),
+            audible_start_override: None,
         },
         None,
     );
@@ -1847,7 +1849,7 @@ pub fn recipe_eligibility(candidate: &RecipeCandidate, ctx: &RecipeContext) -> E
     Eligibility { eligible: false, reason: "unsupported recipe", preference: 0.0 }
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct RecipePlanOptions<'a> {
     pub exit_time: Option<f64>,
     pub section_exit: Option<&'a Candidate>,
@@ -1856,6 +1858,20 @@ pub struct RecipePlanOptions<'a> {
     pub section_risks: &'a [String],
     pub route: &'a str,
     pub recent_recipes: &'a [String],
+}
+
+impl<'a> Default for RecipePlanOptions<'a> {
+    fn default() -> Self {
+        Self {
+            exit_time: None,
+            section_exit: None,
+            section_entry: None,
+            section_tier: "",
+            section_risks: &[],
+            route: "",
+            recent_recipes: &[],
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
