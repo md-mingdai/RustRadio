@@ -1946,7 +1946,9 @@ fn draw_player(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, full
                 }
             }
             "lyrics" => {
-                text_c(painter, c, "词", 12.0, col);
+                // Desktop-lyrics toggle uses the 桌 glyph to distinguish it
+                // from the timing chip (original has 词 for timing only).
+                text_c(painter, c, "桌", 12.0, col);
                 if resp.clicked() {
                     s.desktop_lyrics = !s.desktop_lyrics;
                     s.toast(if s.desktop_lyrics {
