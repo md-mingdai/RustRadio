@@ -2594,8 +2594,8 @@ fn draw_login_modal(
         text_c(
             painter,
             Pos2::new(rect.center().x, box_rect.bottom() + 82.0),
-            "Cookie 只保存在本机",
-            9.5,
+            "Cookie 只保存在本机（%APPDATA%/RustRadio 或 ~/.config/RustRadio）",
+            9.0,
             muted(),
         );
     }
