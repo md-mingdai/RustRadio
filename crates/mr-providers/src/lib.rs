@@ -300,6 +300,15 @@ impl Netease {
                         self.cookie_jar.insert(k.trim().to_string(), v.trim().to_string());
                     }
                 }
+                if !self.cookie_jar.contains_key("MUSIC_U") {
+                    if let Some(ev) = ev {
+                        let _ = ev.send(ProviderEvent::Error(
+                            "Cookie 缺少 MUSIC_U，请从 music.163.com 登录后复制完整 Cookie"
+                                .to_string(),
+                        ));
+                    }
+                    continue;
+                }
                 let header = self.cookie_header();
                 self.client.set_cookie(header.clone());
                 save_cookie(&header);
