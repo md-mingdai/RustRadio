@@ -123,6 +123,10 @@ pub struct UiState {
     pub cookie_input: String,
     pub cookie_submit: bool,
     pub cover_texture: Option<egui::TextureHandle>,
+    /// Listening stats for the home card (seconds today, songs today).
+    pub listen_today_secs: u32,
+    pub listen_today_count: u32,
+    pub listen_last_artist: Option<String>,
     pub shelf: ShelfState,
     // -- animation state ----------------------------------------------------
     /// Home dashboard fade / slide / scale (0 = hidden, 1 = settled).
@@ -205,6 +209,9 @@ impl UiState {
             cookie_input: String::new(),
             cookie_submit: false,
             cover_texture: None,
+            listen_today_secs: 0,
+            listen_today_count: 0,
+            listen_last_artist: None,
             shelf: ShelfState::new(),
             home_mix: Animated::new(1.0),
             player_mix: Animated::new(1.0),
@@ -1470,21 +1477,60 @@ fn draw_listening_card(
         10.0,
         lerp_color(muted(), ink(), hover),
     );
-    let metrics = [("0 分钟", "聆听时长"), ("0 首", "今日歌曲"), ("等待记录", "开始播放后生成")];
+    let col_w = (rect.width() - 32.0) / 3.0;
+    let minutes = s.listen_today_secs / 60;
+    let artist = s
+        .listen_last_artist
+        .clone()
+        .unwrap_or_else(|| "等待记录".to_string());
+    let metrics = [
+        (
+            if minutes > 0 {
+                format!("{minutes} 分钟")
+            } else {
+                "0 分钟".to_string()
+            },
+            "聆听时长",
+        ),
+        (
+            if s.listen_today_count > 0 {
+                format!("{} 首", s.listen_today_count)
+            } else {
+                "0 首".to_string()
+            },
+            "今日歌曲",
+        ),
+        (
+            if s.listen_today_count > 0 {
+                truncate(&artist, col_w.max(60.0) - 24.0, 14.0)
+            } else {
+                "等待记录".to_string()
+            },
+            if s.listen_today_count > 0 {
+                "最近循环歌手"
+            } else {
+                "开始播放后生成"
+            },
+        ),
+    ];
     let col_w = (rect.width() - 32.0) / 3.0;
     for (i, (v, l)) in metrics.iter().enumerate() {
         let x = rect.left() + 16.0 + i as f32 * col_w;
         painter.text(
             Pos2::new(x, rect.top() + 48.0),
             Align2::LEFT_TOP,
-            *v,
+            v,
             FontId::proportional(20.0),
-            if i == 2 { muted() } else { ink() },
+            if i == 2 && s.listen_today_count == 0 {
+                muted()
+            } else {
+                ink()
+            },
         );
         text_l(painter, Pos2::new(x, rect.top() + 78.0), *l, 9.5, muted());
     }
     if enabled && resp.clicked() {
-        s.toast("听歌画像将在播放后生成");
+        s.toast("听歌画像将在后续版本接入");
     }
 }
 

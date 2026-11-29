@@ -46,6 +46,8 @@ pub struct AppCore {
     enter_time: Option<f64>,
     cover_changed_at: Option<f64>,
     preset_burst: f32,
+    listen_frame_secs: f32,
+    last_frame_dt: f32,
     last_preset: u32,
     preset_target: Option<(f32, f32, f32)>,
     pub(crate) desktop_lyrics: Arc<AtomicBool>,
@@ -85,6 +87,8 @@ impl AppCore {
             enter_time: None,
             cover_changed_at: None,
             preset_burst: 0.0,
+            listen_frame_secs: 0.0,
+            last_frame_dt: 0.0,
             last_preset: 0,
             preset_target: None,
             desktop_lyrics: Arc::new(AtomicBool::new(false)),
@@ -101,6 +105,7 @@ impl AppCore {
     }
 
     pub fn ui(&mut self, ui: &mut egui::Ui) {
+        self.last_frame_dt = ui.input(|i| i.stable_dt).clamp(0.0, 0.25);
         // eframe 0.37 hands `App::ui` a root Ui; the app must open its own
         // panel. A transparent, margin-less CentralPanel gives both the
         // windowed app and the headless screenshot the full-window Ui.
@@ -452,6 +457,7 @@ impl AppCore {
                             self.ui.lyrics_active = false;
                             self.lyrics = None;
                             self.current_provider = Some(track.clone());
+                            self.ui.listen_today_count += 1;
                             if let Some(p) = &self.provider {
                                 p.lyric_track(&track);
                             }
@@ -754,6 +760,19 @@ impl AppCore {
         }
         self.ui.playing = engine.is_playing();
         self.ui.volume = engine.volume();
+        // Listening stats: accumulate played seconds each frame while audio
+        // is actually rendering (matches the original "listened >= max(5s,
+        // 80%/50%)" eligibility spirit in-session).
+        if engine.is_playing() {
+            self.listen_frame_secs += self.last_frame_dt;
+            if self.listen_frame_secs >= 1.0 {
+                self.ui.listen_today_secs += self.listen_frame_secs as u32;
+                self.listen_frame_secs = 0.0;
+            }
+            let idx = self.ui.active.min(self.ui.queue.len().saturating_sub(1));
+            let artist = self.ui.queue[idx].artist.clone();
+            self.ui.listen_last_artist = Some(artist);
+        }
         if let Some(l) = &self.lyrics {
             self.ui.lyrics = l.lines.iter().map(|line| line.text.clone()).collect();
             let adjusted = engine.position() + self.ui.lyric_timing_offset as f64;
