@@ -1583,13 +1583,13 @@ fn draw_fx_panel(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, fu
     let presets = preset_names();
     let cols = 2;
     let cw = (content.width() - 10.0) / cols as f32;
-    let ch = 82.0;
+    let ch = 56.0;
     let mut y = content.top();
     for (i, (name, sub, hue)) in presets.iter().enumerate() {
         let col = i % cols;
         let row = i / cols;
         let r = Rect::from_min_size(
-            Pos2::new(content.left() + col as f32 * (cw + 10.0), content.top() + row as f32 * (ch + 8.0)),
+            Pos2::new(content.left() + col as f32 * (cw + 10.0), content.top() + row as f32 * (ch + 6.0)),
             Vec2::new(cw, ch),
         );
         if r.bottom() > content.bottom() {
@@ -1600,21 +1600,21 @@ fn draw_fx_panel(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, fu
         if resp.hovered() || (i == 0 && s.fx_tab == 0) {
             painter.rect_stroke(r, corner(12), Stroke::new(1.0, white_a(44)), StrokeKind::Inside);
         }
-        let art = Rect::from_min_size(Pos2::new(r.left() + 8.0, r.top() + 8.0), Vec2::new(42.0, r.height() - 16.0));
+        let art = Rect::from_min_size(Pos2::new(r.left() + 8.0, r.top() + 9.0), Vec2::new(38.0, r.height() - 18.0));
         cover_art(painter, art, *hue, 8);
-        text_l(painter, Pos2::new(art.right() + 8.0, r.top() + 26.0), truncate(name, r.width() - 70.0, 11.0), 11.0, ink());
-        text_l(painter, Pos2::new(art.right() + 8.0, r.top() + 44.0), truncate(sub, r.width() - 70.0, 8.5), 8.5, muted());
+        text_l(painter, Pos2::new(art.right() + 8.0, r.top() + 20.0), truncate(name, r.width() - 64.0, 10.5), 10.5, ink());
+        text_l(painter, Pos2::new(art.right() + 8.0, r.top() + 37.0), truncate(sub, r.width() - 64.0, 8.0), 8.0, muted());
         if resp.clicked() {
             s.toast(format!("已选择视觉预设：{name}"));
         }
-        y += ch + 8.0;
+        y += ch + 6.0;
         let _ = row;
     }
 
     // A few real controls below the preset grid (approximate FX console).
     let controls_top = (y + 16.0).min(content.bottom() - 120.0);
     if controls_top < content.bottom() - 40.0 {
-        let labels = [("强度", 0.85), ("深度", 0.20), ("歌词发光", 0.28), ("电影抖动", 0.50)];
+        let labels = [("强度", 0.85), ("深度", 0.20)];
         let mut cy = controls_top;
         for (label, value) in labels {
             if cy + 28.0 > content.bottom() {

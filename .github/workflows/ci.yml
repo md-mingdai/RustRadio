@@ -51,6 +51,10 @@ jobs:
           [ -f Cargo.lock ] && LOCK="--locked"
           cargo check --workspace --all-targets $LOCK
 
+      - name: netease search smoke
+        continue-on-error: true
+        run: cargo run -p mr-providers --example search_smoke -- 周杰伦
+
       - name: clippy (advisory)
         continue-on-error: true
         run: |
