@@ -18,6 +18,7 @@ path = "src/main.rs"
 mr-scene = { path = "../mr-scene" }
 eframe.workspace = true
 egui.workspace = true
+egui-wgpu.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 anyhow.workspace = true
