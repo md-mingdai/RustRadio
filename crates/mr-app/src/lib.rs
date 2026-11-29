@@ -166,7 +166,7 @@ impl AppCore {
             i.raw
                 .dropped_files
                 .iter()
-                .filter_map(|f| f.path().to_path_buf())
+                .filter_map(|f| f.path().map(|p| p.to_path_buf()))
                 .collect()
         });
         for path in dropped {
@@ -200,7 +200,8 @@ impl AppCore {
                     a.wrapping_mul(31).wrapping_add(b as u32)
                 }) % 360) as f32
                     / 360.0;
-                self.ui.queue[self.ui.active.min(self.ui.queue.len() - 1)] = ui::DemoTrack {
+                let idx = self.ui.active.min(self.ui.queue.len().saturating_sub(1));
+                self.ui.queue[idx] = ui::DemoTrack {
                     title: title.clone(),
                     artist: "本地音乐".to_string(),
                     duration: duration.max(1.0) as u32,
