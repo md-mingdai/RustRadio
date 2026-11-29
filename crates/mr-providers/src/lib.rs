@@ -320,6 +320,29 @@ impl Netease {
                 Err(e) => last_error = format!("{e}"),
             }
         }
+        if key.is_none() {
+            let body = json!({
+                "type": 3,
+                "csrf_token": csrf,
+            });
+            match self.eapi_post("/api/login/qrcode/unikey", body).await {
+                Ok(v) => {
+                    if let Some(k) = v
+                        .pointer("/data/unikey")
+                        .or_else(|| v.get("unikey"))
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty())
+                    {
+                        key = Some(k.to_string());
+                        key_host = "eapi".to_string();
+                        key_type = 3;
+                    } else {
+                        last_error = compact(&v);
+                    }
+                }
+                Err(e) => last_error = format!("{e}"),
+            }
+        }
         let key = key.ok_or_else(|| {
             let msg = format!("二维码 key 获取失败：{last_error}");
             send(ProviderEvent::QrStatus(msg.clone()));
@@ -336,14 +359,21 @@ impl Netease {
         for _ in 0..60 {
             tokio::time::sleep(Duration::from_secs(2)).await;
             let ts3 = now_ms().to_string();
-            let check = match self
-                .weapi_post_host(
+            let check = match if key_host == "eapi" {
+                self.eapi_post(
+                    "/api/login/qrcode/client/login",
+                    json!({ "key": key, "type": key_type, "csrf_token": csrf }),
+                )
+                .await
+            } else {
+                self.weapi_post_host(
                     &key_host,
                     "/api/login/qrcode/client/login",
                     json!({ "key": key, "type": key_type, "csrf_token": csrf }),
                     &[("timestamp", ts3)],
                 )
                 .await
+            }
             {
                 Ok(v) => v,
                 Err(e) => {
@@ -402,6 +432,79 @@ impl Netease {
         let token = format!("{seed:016x}{:016x}", seed.rotate_left(17) ^ 0x5deece66d);
         self.cookie_jar.insert("__csrf".to_string(), token.clone());
         token
+    }
+
+    async fn eapi_post(&mut self, path: &str, body: Value) -> Result<Value> {
+        let ts = now_ms().to_string();
+        let device = format!("{:016x}", now_ms() ^ 0x1234_5678);
+        let request_id = format!("{}_{}", ts, device);
+        let mut body = body;
+        if let Value::Object(map) = &mut body {
+            map.insert(
+                "header".to_string(),
+                json!({
+                    "osver": "10",
+                    "deviceId": device,
+                    "requestId": request_id,
+                    "appver": "8.9.70",
+                    "os": "pc",
+                }),
+            );
+        }
+        let form = ncm_api_rs::crypto::eapi(path, &body);
+        let suffix = path.strip_prefix("/api").unwrap_or(path);
+        let url = format!("https://interface.music.163.com/eapi{suffix}");
+        let jar = self.cookie_header();
+        let extra = format!(
+            "os=pc; appver=8.9.70; osver=10; deviceId={device}; requestId={request_id};"
+        );
+        let cookie = if jar.is_empty() {
+            extra
+        } else {
+            format!("{jar}; {extra}")
+        };
+        let resp = self
+            .http
+            .post(url)
+            .form(&form)
+            .header(REFERER, "https://music.163.com/")
+            .header(
+                USER_AGENT,
+                "NeteaseMusic/8.9.70.240126152534(8009070);Dalvik/2.1.0",
+            )
+            .header("Cookie", cookie)
+            .send()
+            .await
+            .context("netease eapi request")?;
+        let status = resp.status();
+        for sc in resp.headers().get_all(SET_COOKIE) {
+            if let Ok(raw) = sc.to_str() {
+                if let Some(first) = raw.split(';').next() {
+                    if let Some((k, v)) = first.split_once('=') {
+                        if !k.trim().is_empty() {
+                            self.cookie_jar
+                                .insert(k.trim().to_string(), v.trim().to_string());
+                        }
+                    }
+                }
+            }
+        }
+        let header = self.cookie_header();
+        if !header.is_empty() {
+            self.client.set_cookie(header);
+        }
+        let bytes = resp.bytes().await.context("netease eapi body")?;
+        if !status.is_success() {
+            return Err(anyhow!("网易云 eapi HTTP {status}"));
+        }
+        if let Ok(v) = serde_json::from_slice(&bytes) {
+            return Ok(v);
+        }
+        let text = String::from_utf8_lossy(&bytes);
+        if let Some(v) = ncm_api_rs::crypto::eapi_res_decrypt(text.trim()) {
+            return Ok(v);
+        }
+        Err(anyhow!("网易云 eapi 返回无法解析：{}", compact(&Value::String(text.to_string()))))
     }
 
     async fn weapi_post(
