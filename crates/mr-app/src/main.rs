@@ -10,7 +10,8 @@ fn main() -> eframe::Result {
             .with_title("Mineradio")
             .with_app_id("mineradio")
             .with_inner_size(egui::vec2(1600.0, 900.0))
-            .with_min_inner_size(egui::vec2(960.0, 540.0)),
+            .with_min_inner_size(egui::vec2(960.0, 540.0))
+            .with_drag_and_drop(true),
         renderer: eframe::Renderer::Wgpu,
         ..Default::default()
     };

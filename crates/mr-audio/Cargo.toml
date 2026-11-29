@@ -1,0 +1,15 @@
+[package]
+name = "mr-audio"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+cpal = "0.18.2"
+symphonia = { version = "=0.5.5", features = ["mp3", "aac", "flac", "wav", "ogg", "vorbis", "isomp4", "pcm"] }
+rustfft = "6.4.1"
+parking_lot = "0.12"
+anyhow.workspace = true
+tracing.workspace = true

@@ -1,11 +1,14 @@
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use egui::{Align2, Color32, FontId, Pos2, Sense};
 use mr_scene::camera::OrbitCamera;
 use mr_scene::{AudioLevels, CoverPixels, SceneCallback, SceneFrame, SceneFx, SceneMode};
 
+mod lyrics;
 mod ui;
 pub use ui::UiState;
+use lyrics::Lyrics;
 
 /// UI/state root shared by the windowed app and the headless screenshot tool.
 pub struct AppCore {
@@ -18,6 +21,8 @@ pub struct AppCore {
     user_theta: f32,
     user_phi: f32,
     user_radius: f32,
+    audio: Option<mr_audio::AudioEngine>,
+    lyrics: Option<Lyrics>,
     pub ui: UiState,
 }
 
@@ -39,6 +44,8 @@ impl AppCore {
             user_theta: 0.0,
             user_phi: 0.08,
             user_radius: 6.6,
+            audio: mr_audio::AudioEngine::new().ok(),
+            lyrics: None,
             ui: UiState::new(),
         }
     }
@@ -93,11 +100,31 @@ impl AppCore {
                 self.user_radius = (self.user_radius + scroll * 0.005).clamp(2.4, 14.0);
             }
 
+            self.handle_dropped_files(ui);
+            self.sync_ui_from_audio();
+
+            let audio_levels = if let Some(engine) = self.audio.as_mut() {
+                if engine.has_track() {
+                    let b = engine.levels();
+                    mr_scene::AudioLevels {
+                        bass: b.bass,
+                        mid: b.mid,
+                        treble: b.treble,
+                        beat: b.beat,
+                        energy: b.energy,
+                    }
+                } else {
+                    simulated_audio(t)
+                }
+            } else {
+                simulated_audio(t)
+            };
+
             let frame = SceneFrame {
                 mode: SceneMode::Main,
                 time: t,
                 camera: self.animated_camera(t),
-                audio: simulated_audio(t),
+                audio: audio_levels,
                 fx: SceneFx {
                     has_cover: if self.cover.is_some() { 1.0 } else { 0.0 },
                     ..Default::default()
@@ -112,6 +139,7 @@ impl AppCore {
                     SceneCallback::new(frame),
                 ));
             crate::ui::draw(ui, &mut self.ui);
+            self.apply_ui_to_audio();
         } else {
             let frame = SceneFrame {
                 mode: SceneMode::Splash,
@@ -131,6 +159,107 @@ impl AppCore {
         }
 
         ui.ctx().request_repaint();
+    }
+
+    fn handle_dropped_files(&mut self, ui: &egui::Ui) {
+        let dropped: Vec<PathBuf> = ui.input(|i| {
+            i.raw
+                .dropped_files
+                .iter()
+                .filter_map(|f| f.path().to_path_buf())
+                .collect()
+        });
+        for path in dropped {
+            let ext = path
+                .extension()
+                .and_then(|e| e.to_str())
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            if matches!(ext.as_str(), "mp3" | "flac" | "wav" | "ogg" | "m4a" | "aac" | "opus") {
+                self.load_local_audio(&path);
+            } else if matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "webp") {
+                self.ui.toast("自定义封面将在后续版本接入");
+            } else {
+                self.ui.toast("不支持的文件类型");
+            }
+        }
+    }
+
+    fn load_local_audio(&mut self, path: &Path) {
+        let Some(engine) = self.audio.as_mut() else {
+            self.ui.toast("没有可用的音频输出设备");
+            return;
+        };
+        match engine.load_file(path) {
+            Ok(duration) => {
+                let title = path
+                    .file_stem()
+                    .map(|s| s.to_string_lossy().to_string())
+                    .unwrap_or_else(|| "本地音乐".to_string());
+                let hue = (path.to_string_lossy().bytes().fold(0u32, |a, b| {
+                    a.wrapping_mul(31).wrapping_add(b as u32)
+                }) % 360) as f32
+                    / 360.0;
+                self.ui.queue[self.ui.active.min(self.ui.queue.len() - 1)] = ui::DemoTrack {
+                    title: title.clone(),
+                    artist: "本地音乐".to_string(),
+                    duration: duration.max(1.0) as u32,
+                    hue,
+                };
+                self.ui.playing = true;
+                self.ui.home = false;
+                self.ui.progress = 0.0;
+                self.lyrics = lyrics::load_sidecar(path);
+                self.ui.toast(format!("正在播放：{title}"));
+            }
+            Err(err) => {
+                self.ui.toast(format!("无法播放：{err}"));
+            }
+        }
+    }
+
+    fn sync_ui_from_audio(&mut self) {
+        let Some(engine) = self.audio.as_ref() else {
+            return;
+        };
+        if !engine.has_track() {
+            self.ui.lyrics_active = false;
+            return;
+        }
+        let duration = engine.duration();
+        if duration > 0.0 {
+            self.ui.progress = (engine.position() / duration).clamp(0.0, 1.0) as f32;
+            let idx = self.ui.active.min(self.ui.queue.len().saturating_sub(1));
+            self.ui.queue[idx].duration = duration.max(1.0) as u32;
+        }
+        self.ui.playing = engine.is_playing();
+        self.ui.volume = engine.volume();
+        if let Some(l) = &self.lyrics {
+            self.ui.lyrics = l.lines.iter().map(|line| line.text.clone()).collect();
+            self.ui.lyric_index = l.index_at(engine.position());
+            self.ui.lyrics_active = !l.is_empty();
+        } else {
+            self.ui.lyrics_active = false;
+        }
+    }
+
+    fn apply_ui_to_audio(&mut self) {
+        let Some(engine) = self.audio.as_ref() else {
+            return;
+        };
+        if !engine.has_track() {
+            return;
+        }
+        engine.set_volume(self.ui.volume);
+        if self.ui.seek_active {
+            engine.set_position_fraction(self.ui.progress);
+            self.ui.seek_active = false;
+        }
+        if self.ui.playing && !engine.is_playing() {
+            engine.play();
+        } else if !self.ui.playing && engine.is_playing() {
+            engine.pause();
+        }
     }
 
     fn enter_main(&mut self, now: f64) {

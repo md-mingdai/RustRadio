@@ -58,6 +58,10 @@ pub struct UiState {
     pub volume_open: bool,
     pub immersive: bool,
     pub fullscreen: bool,
+    pub lyrics: Vec<String>,
+    pub lyric_index: usize,
+    pub lyrics_active: bool,
+    pub seek_active: bool,
     now: f64,
 }
 
@@ -97,6 +101,10 @@ impl UiState {
             volume_open: false,
             immersive: false,
             fullscreen: false,
+            lyrics: Vec::new(),
+            lyric_index: 0,
+            lyrics_active: false,
+            seek_active: false,
             now: 0.0,
         }
     }
@@ -139,6 +147,8 @@ pub fn draw(ui: &mut egui::Ui, s: &mut UiState) {
 
     if s.home {
         draw_home(ui, &painter, s, full);
+    } else if s.lyrics_active {
+        draw_lyrics(&painter, s, full);
     }
 
     draw_search(ui, &painter, s, full);
@@ -1063,6 +1073,7 @@ fn draw_player(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, full
     if pg_resp.dragged() || pg_resp.clicked() {
         if let Some(p) = ui.input(|i| i.pointer.interact_pos()) {
             s.progress = ((p.x - pg.left()) / pg.width().max(1.0)).clamp(0.0, 1.0);
+            s.seek_active = true;
         }
     }
     painter.rect_filled(pg, corner(2), white_a(28));
@@ -1327,6 +1338,73 @@ fn draw_player(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, full
             muted(),
         );
     }
+}
+
+// ---------------------------------------------------------------------------
+// lyric stage (2D fallback until the 3D mesh stage lands)
+// ---------------------------------------------------------------------------
+
+fn draw_lyrics(painter: &egui::Painter, s: &UiState, full: Rect) {
+    if s.lyrics.is_empty() {
+        return;
+    }
+    let idx = s.lyric_index.min(s.lyrics.len() - 1);
+    let center = Pos2::new(full.center().x, full.center().y - 30.0);
+    let gap = if s.immersive { 62.0 } else { 52.0 };
+    let active_size = if s.immersive { 46.0 } else { 38.0 };
+    for off in -2i32..=2 {
+        let i = idx as i32 + off;
+        if i < 0 || i as usize >= s.lyrics.len() {
+            continue;
+        }
+        let text = &s.lyrics[i as usize];
+        if text.trim().is_empty() {
+            continue;
+        }
+        let y = center.y + off as f32 * gap;
+        if off == 0 {
+            // soft glow layers
+            painter.text(
+                Pos2::new(center.x, y),
+                Align2::CENTER_CENTER,
+                text,
+                FontId::proportional(active_size + 4.0),
+                Color32::from_rgba_unmultiplied(255, 240, 184, 22),
+            );
+            painter.text(
+                Pos2::new(center.x, y),
+                Align2::CENTER_CENTER,
+                text,
+                FontId::proportional(active_size + 1.0),
+                Color32::from_rgba_unmultiplied(255, 240, 184, 40),
+            );
+            painter.text(
+                Pos2::new(center.x, y),
+                Align2::CENTER_CENTER,
+                text,
+                FontId::proportional(active_size),
+                Color32::from_rgb(255, 248, 226),
+            );
+        } else {
+            let a = if off.abs() == 1 { 120 } else { 54 };
+            painter.text(
+                Pos2::new(center.x, y),
+                Align2::CENTER_CENTER,
+                text,
+                FontId::proportional(active_size * 0.58),
+                Color32::from_rgba_unmultiplied(232, 236, 239, a),
+            );
+        }
+    }
+    // Fine accent line under the active row.
+    let line_w = 54.0;
+    painter.line_segment(
+        [
+            Pos2::new(center.x - line_w * 0.5, center.y + active_size * 0.8),
+            Pos2::new(center.x + line_w * 0.5, center.y + active_size * 0.8),
+        ],
+        Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 240, 184, 80)),
+    );
 }
 
 // ---------------------------------------------------------------------------
