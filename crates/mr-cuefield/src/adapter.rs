@@ -12,6 +12,14 @@ use crate::types::{Beat, TrackMeta, Window};
 
 pub const MINERADIO_BEAT_COMBOS: [&str; 6] = ["", "downbeat", "push", "drop", "rebound", "accent"];
 
+/// Exit selection bias (server default: late).
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+pub enum ExitBias {
+    #[default]
+    Late,
+    Neutral,
+}
+
 pub const FLAG_PRIMARY: i64 = 1;
 pub const FLAG_CAMERA: i64 = 2;
 pub const FLAG_PULSE: i64 = 4;

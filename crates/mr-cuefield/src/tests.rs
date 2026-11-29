@@ -195,8 +195,14 @@ fn listening_floor_fallback_and_trusted() {
     // max(24, min(72, 35)) = 35; min(100-12=88, 35) => 35
     assert_eq!(floor, 35.0);
     let short = crate::contracts::fallback_listen_floor(30.0);
-    // min(18, max(24, 10.5)=24) => clamp to max(0, 18) = 18
+    // min(72, 10.5)=10.5; max(24, 10.5)=24; min(30-12=18, 24)=18
     assert_eq!(short, 18.0);
+    // trusted floor from a resolved structure map
+    let mut structure = crate::types::StructureMap::default();
+    structure.structure_source = "lyric+beat".to_string();
+    structure.structure_confidence = 0.88;
+    structure.protected_until = 44.0;
+    assert_eq!(resolve_listening_floor(Some(&structure), 100.0), 44.0);
     // overlap contracts
     assert_eq!(overlap_contract_for("clean-boundary-handoff"), (0.0, 0.0));
     assert_eq!(overlap_contract_for("unknown-recipe"), (0.0, 0.0));

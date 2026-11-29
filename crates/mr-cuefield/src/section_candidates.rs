@@ -465,8 +465,8 @@ pub fn score_candidate_pair(
 ) -> ScoredPair {
     let base_score = exit_score(exit) * 0.5 + score_entry(entry) * 0.5;
     let mut evaluation = evaluate_transition_pair(
-        exit,
-        entry,
+        Some(exit),
+        Some(entry),
         from_duration,
         infer_style_compatibility(from_track, to_track),
     );

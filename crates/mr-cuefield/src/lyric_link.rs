@@ -57,7 +57,7 @@ fn last_line_before<'a>(lines: &'a [LrcLine], before: f64) -> Option<&'a LrcLine
     lines
         .iter()
         .filter(|line| line.time <= before && !normalize(&line.normalized).is_empty())
-        .min_by(|a, b| a.time.partial_cmp(&b.time).unwrap_or(std::cmp::Ordering::Equal))
+        .max_by(|a, b| a.time.partial_cmp(&b.time).unwrap_or(std::cmp::Ordering::Equal))
 }
 
 fn lines_at_climax(lines: &[LrcLine], time: f64) -> Vec<LrcLine> {

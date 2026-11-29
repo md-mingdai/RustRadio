@@ -44,10 +44,9 @@ pub fn fallback_listen_floor(duration_sec: f64) -> f64 {
     if duration <= 0.0 {
         return 0.0;
     }
-    round_epsilon(duration
-        .saturating_sub(12.0)
-        .max((72.0f64).min(duration * 0.35).max(24.0))
-        .min(duration - 12.0))
+    // round(max(0, min(duration-12, max(24, min(72, duration*0.35)))))
+    let preferred = 72.0f64.min(duration * 0.35).max(24.0);
+    round_epsilon(preferred.min(duration - 12.0).max(0.0))
 }
 
 pub fn resolve_listening_floor(structure_map: Option<&StructureMap>, duration_sec: f64) -> f64 {

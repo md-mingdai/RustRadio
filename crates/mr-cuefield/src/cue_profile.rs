@@ -239,8 +239,8 @@ fn normalize_audio_metrics(value: Option<&AudioMetrics>) -> AudioMetrics {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub struct CueProfileInput<'a> {
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+pub struct CueProfileInput {
     pub track: TrackMeta,
     /// gridStep explicit override (0 when unknown).
     pub grid_step: f64,

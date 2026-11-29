@@ -6,7 +6,8 @@
 
 use crate::contracts::{LANDING_TOLERANCE_SEC, overlap_contract_for};
 use crate::numeric::{clamp01, round};
-use crate::types::{Bar, Beat, Candidate, CueProfile, Downbeat, TimelineAction};
+use crate::types::{Bar, Candidate, CueProfile, Downbeat, TimelineAction};
+use serde::Serialize;
 
 use crate::musical_profile::{compare_musical_profiles, MusicalComparison};
 
@@ -495,21 +496,19 @@ pub fn common_scores(from_profile: &CueProfile, to_profile: &CueProfile, anchors
     let energy_score = 1.0 - 1.0f64.min((a_energy - b_energy).abs() / 0.65);
     let bass_score = 1.0 - 1.0f64.min((a_bass + b_bass - 0.88).max(0.0) / 0.7);
     let bpm_score = 1.0 - 1.0f64.min(bpm_diff / 18.0);
-    let (outro_energy, _, _, _) = texture_at(&from_profile.bars, anchors.a_exit, from_profile.duration.max(anchors.a_exit) + 0.001);
-    let (intro_energy, intro_low, _, intro_snap) = texture_at(&to_profile.bars, anchors.b_start, anchors.b_start + 12.0);
+    let (outro_energy, outro_low, outro_body, outro_snap) =
+        texture_at(&from_profile.bars, anchors.a_exit, from_profile.duration.max(anchors.a_exit) + 0.001);
+    let (intro_energy, intro_low, intro_body, intro_snap) = texture_at(&to_profile.bars, anchors.b_start, anchors.b_start + 12.0);
     let exit_candidate_confidence = nearest_candidate(from_profile, "exit", anchors.a_exit)
         .map(|c| clamp01(c.confidence))
         .unwrap_or(0.0);
     let outro_length_score = clamp01((from_profile.duration - anchors.a_exit) / 16.0);
     let outro_completeness = clamp01(outro_length_score * 0.45 + exit_candidate_confidence * 0.35 + (1.0 - outro_energy) * 0.2);
     let b_intro_aggression = clamp01(intro_energy * 0.55 + intro_low * 0.25 + intro_snap * 0.2);
-    // style texture distance needs outro body too
-    let (_, _, outro_body, outro_snap) = texture_at(&from_profile.bars, anchors.a_exit, from_profile.duration.max(anchors.a_exit) + 0.001);
-    let (_, _, intro_body, _) = texture_at(&to_profile.bars, anchors.b_start, anchors.b_start + 12.0);
     let style_texture_distance = clamp01(
         average(&[
             (outro_energy - intro_energy).abs(),
-            (outro_low_zero(intro_low) - outro_low_zero(intro_low)).abs(),
+            (outro_low - intro_low).abs(),
             (outro_body - intro_body).abs(),
             (outro_snap - intro_snap).abs(),
         ]) / 0.7,
@@ -527,10 +526,6 @@ pub fn common_scores(from_profile: &CueProfile, to_profile: &CueProfile, anchors
         b_intro_aggression,
         style_texture_distance,
     }
-}
-
-fn outro_low_zero(intro_low: f64) -> f64 {
-    intro_low
 }
 
 // ---- safety assessment ----
@@ -1349,7 +1344,7 @@ fn make_source_loop_roll(ctx: &RecipeContext) -> RecipeCandidate {
     let score = 0.36 + ctx.scores.beat_score * 0.18 + ctx.scores.energy_score * 0.12 + ctx.scores.bpm_score * 0.08;
     let mut anchors = ctx.anchors.clone();
     anchors.b_start = crate::numeric::round(b_start);
-    let loop = |t: f64, beats: f64, enabled: bool| {
+    let loop_action = |t: f64, beats: f64, enabled: bool| {
         let mut a = TimelineAction::new(t, "A", "loop");
         a.enabled = Some(enabled);
         a.start_at = Some(crate::numeric::round(loop_start));
@@ -1366,14 +1361,14 @@ fn make_source_loop_roll(ctx: &RecipeContext) -> RecipeCandidate {
         vec!["requires stable source looping"],
         anchors,
         vec![
-            loop(-4.0, 4.0, true),
+            loop_action(-4.0, 4.0, true),
             play_action(play_at, crate::numeric::round(b_start)),
             bass_action(play_at, "B", 0.12, 0.0),
             volume_action(-3.0, "B", 0.72, 2400.0, "equal-power-in"),
-            loop(-2.4, 2.0, true),
-            loop(-1.2, 1.0, true),
+            loop_action(-2.4, 2.0, true),
+            loop_action(-1.2, 1.0, true),
             duck_action(-1.0, ctx.assessment.bpm_a, 0.36, 4.0, 0.5, 12.0, 55.0, 100.0),
-            loop(-0.6, 0.0, false),
+            loop_action(-0.6, 0.0, false),
             volume_action(-0.5, "A", 0.0, 700.0, "equal-power-out"),
             bass_action(-0.4, "B", 1.0, 700.0),
             handoff_action(handoff_at),
@@ -1485,7 +1480,7 @@ fn make_tease_roll_double_drop(ctx: &RecipeContext) -> RecipeCandidate {
         + ctx.assessment.musical_compatibility * 0.16;
     let mut anchors = ctx.anchors.clone();
     anchors.b_start = crate::numeric::round(b_start);
-    let loop = |t: f64, beats: f64, enabled: bool| {
+    let loop_action = |t: f64, beats: f64, enabled: bool| {
         let mut a = TimelineAction::new(t, "A", "loop");
         a.enabled = Some(enabled);
         a.start_at = Some(crate::numeric::round(loop_start));
@@ -1508,14 +1503,14 @@ fn make_tease_roll_double_drop(ctx: &RecipeContext) -> RecipeCandidate {
             volume_action(-7.0, "B", 0.32, 220.0, ""),
             volume_action(-6.1, "B", 0.0, 180.0, ""),
             TimelineAction::new(-5.8, "B", "stop"),
-            loop(-4.0, 4.0, true),
-            loop(-2.0, 2.0, true),
+            loop_action(-4.0, 4.0, true),
+            loop_action(-2.0, 2.0, true),
             play_action(final_play_at, crate::numeric::round(b_start)),
             filter_action(final_play_at, "B", "none", 0.0, 0.0),
             bass_action(final_play_at, "B", 0.08, 0.0),
-            loop(-1.0, 1.0, true),
-            loop(-0.5, 0.5, true),
-            loop(-0.14, 0.0, false),
+            loop_action(-1.0, 1.0, true),
+            loop_action(-0.5, 0.5, true),
+            loop_action(-0.14, 0.0, false),
             volume_action(-0.14, "A", 0.08, 0.0, ""),
             volume_action(0.0, "A", 0.0, 0.0, ""),
             filter_action(0.0, "B", "none", 0.0, 0.0),

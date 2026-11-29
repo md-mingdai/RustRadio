@@ -149,17 +149,12 @@ pub fn classify_transition_route(opts: &RouterOptions) -> RoutePolicy {
 
     let exit = choose_exit(exits);
     let entry = choose_entry(entries);
-    let (Some((exit, exit_time)), Some((entry, _entry_time))) = (exit, entry) else {
+    let (Some((exit, exit_time)), Some((entry, _))) = (exit, entry) else {
         return terminal_policy(protected_ratio, vec!["missing-structure"], base_metrics);
     };
 
     let from_bar = nearest_bar(from_profile, exit_time);
-    let to_bar_time = if entry.landing_at.is_finite() && entry.landing_at != 0.0 {
-        entry.landing_at
-    } else {
-        entry.time
-    };
-    let to_bar = nearest_bar(to_profile, to_bar_time);
+    let to_bar = nearest_bar(to_profile, entry.time);
     let from_snap = first_finite(&[
         from_bar.and_then(|b| finite(b.snap_density)),
         from_bar.and_then(|b| finite(b.snap_density)),
