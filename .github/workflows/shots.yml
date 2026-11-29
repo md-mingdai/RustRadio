@@ -54,6 +54,10 @@ jobs:
             --scenario home --size 1600x900 --time 3.2 --out out/home-3.2.png
           cargo run --release --locked -p mr-shot -- \
             --scenario player --size 1600x900 --time 3.2 --out out/player-3.2.png
+          cargo run --release --locked -p mr-shot -- \
+            --scenario fx --size 1600x900 --time 3.2 --out out/fx-3.2.png
+          cargo run --release --locked -p mr-shot -- \
+            --scenario playlist --size 1600x900 --time 3.2 --out out/playlist-3.2.png
 
       - uses: actions/upload-artifact@v4
         if: always()

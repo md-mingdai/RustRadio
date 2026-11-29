@@ -117,6 +117,19 @@ async fn run() -> Result<()> {
             app.ui.home = false;
             app.ui.playing = true;
         }
+        "fx" => {
+            app.force_main();
+            app.ui.home = false;
+            app.ui.playing = true;
+            app.ui.diy = true;
+            app.ui.fx_open = true;
+        }
+        "playlist" => {
+            app.force_main();
+            app.ui.home = false;
+            app.ui.playing = true;
+            app.ui.playlist_open = true;
+        }
         other => anyhow::bail!("unknown scenario: {other}"),
     }
 

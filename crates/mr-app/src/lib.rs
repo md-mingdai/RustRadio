@@ -15,6 +15,9 @@ pub struct AppCore {
     forced_main: bool,
     cover: Option<Arc<CoverPixels>>,
     camera: OrbitCamera,
+    user_theta: f32,
+    user_phi: f32,
+    user_radius: f32,
     pub ui: UiState,
 }
 
@@ -33,6 +36,9 @@ impl AppCore {
             forced_main: false,
             cover: Some(Arc::new(mr_scene::cover::demo_cover(512))),
             camera: OrbitCamera::default(),
+            user_theta: 0.0,
+            user_phi: 0.08,
+            user_radius: 6.6,
             ui: UiState::new(),
         }
     }
@@ -65,6 +71,28 @@ impl AppCore {
         if self.entered {
             let main_start = *self.main_start.get_or_insert(now);
             let t = (now - main_start) as f32;
+
+            let drag = ui.interact(
+                full,
+                egui::Id::new("mineradio-scene-drag"),
+                Sense::drag(),
+            );
+            if drag.dragged() {
+                let d = drag.drag_delta();
+                self.user_theta -= d.x * 0.0032;
+                self.user_phi = (self.user_phi + d.y * 0.0034)
+                    .clamp(-std::f32::consts::PI * 0.45, std::f32::consts::PI * 0.45);
+            }
+            if drag.double_clicked() {
+                self.user_theta = 0.0;
+                self.user_phi = 0.08;
+                self.user_radius = 6.6;
+            }
+            let scroll = ui.input(|i| i.raw_scroll_delta.y);
+            if scroll.abs() > 0.01 {
+                self.user_radius = (self.user_radius + scroll * 0.005).clamp(2.4, 14.0);
+            }
+
             let frame = SceneFrame {
                 mode: SceneMode::Main,
                 time: t,
@@ -138,6 +166,9 @@ impl AppCore {
 
     fn animated_camera(&self, t: f32) -> OrbitCamera {
         let mut cam = self.camera;
+        cam.theta = self.user_theta;
+        cam.phi = self.user_phi;
+        cam.radius = self.user_radius;
         cam.theta += (t * 0.08).sin() * 0.012;
         cam.phi = (cam.phi + (t * 0.06 + 1.0).sin() * 0.010).clamp(-1.41, 1.41);
         cam.radius += (t * 0.04 + 2.0).sin() * 0.080;

@@ -734,7 +734,7 @@ fn draw_home(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, full: 
         "使用当前 Mineradio",
         "播放过的歌曲会出现在这里",
     ];
-    let hues = [0.46, 0.54, 0.55, 0.47];
+    let hues = [0.46, 0.62, 0.74, 0.90];
     for i in 0..4 {
         let r = Rect::from_min_size(
             Pos2::new(right_x + i as f32 * (card_w + gap), container.top()),
@@ -864,21 +864,22 @@ fn draw_home_card(
 ) {
     painter.rect_filled(rect, corner(20), Color32::from_rgba_unmultiplied(12, 14, 19, 216));
     painter.rect_stroke(rect, corner(20), Stroke::new(1.0, white_a(18)), StrokeKind::Inside);
+    let art_sz = (rect.height() * 0.56).clamp(58.0, 84.0);
     let art = Rect::from_min_size(
-        Pos2::new(rect.right() - rect.height() + 10.0, rect.top() + 14.0),
-        Vec2::splat((rect.height() - 28.0).max(36.0)),
+        Pos2::new(rect.right() - art_sz - 10.0, rect.top() + 14.0),
+        Vec2::splat(art_sz),
     );
     cover_art(painter, art, hue, 16);
     if variant == 2 {
         painter.circle_filled(art.center(), art.width() * 0.18, white_a(120));
     }
     text_l(painter, Pos2::new(rect.left() + 14.0, rect.top() + 18.0), label, 9.5, white_a(150));
-    let title = truncate(title, rect.width() - art.width() - 34.0, 22.0);
+    let title = truncate(title, rect.width() - art.width() - 26.0, 19.0);
     painter.text(
         Pos2::new(rect.left() + 14.0, rect.top() + 38.0),
         Align2::LEFT_TOP,
         title,
-        FontId::proportional(22.0),
+        FontId::proportional(19.0),
         ink(),
     );
     painter.text(
