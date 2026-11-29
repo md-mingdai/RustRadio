@@ -209,6 +209,19 @@ impl AudioEngine {
         self.seek(duration * frac.clamp(0.0, 1.0) as f64);
     }
 
+    /// Port of `beatBandRms(data, sampleRate, fftSize, hz0, hz1)`: RMS over
+    /// the FFT bins covering `[hz0, hz1]`, normalised to 0..1.
+    fn band_rms(&self, buf: &[Complex<f32>], bin_hz: f32, hz0: f32, hz1: f32) -> f32 {
+        let a = ((hz0 / bin_hz) as usize).max(1);
+        let b = ((hz1 / bin_hz).ceil() as usize).min(buf.len() / 2 - 1);
+        let span = b.saturating_sub(a) + 1;
+        if span < 1 {
+            return 0.0;
+        }
+        let sum: f32 = buf[a..=b].iter().map(|c| c.norm() / FFT_SIZE as f32).map(|v| v * v).sum();
+        sum.sqrt()
+    }
+
     pub fn levels(&mut self) -> Bands {
         let (samples, rate) = {
             let p = self.player.lock();
@@ -237,6 +250,14 @@ impl AudioEngine {
         self.plan.process(&mut buf);
 
         let bin_hz = rate as f32 / FFT_SIZE as f32;
+        // Original five-band split (beat-camera runtime): sub/kick/body/vocal/snap.
+        let sub = self.band_rms(&buf, bin_hz, 38.0, 74.0);
+        let kick = self.band_rms(&buf, bin_hz, 52.0, 165.0);
+        let body = self.band_rms(&buf, bin_hz, 165.0, 420.0);
+        let vocal = self.band_rms(&buf, bin_hz, 420.0, 2600.0);
+        let snap = self.band_rms(&buf, bin_hz, 1800.0, 9200.0);
+        let low = (kick * 0.86 + sub * 0.42).min(1.0);
+
         let mut bass = 0.0f32;
         let mut bass_n = 0usize;
         let mut mid = 0.0f32;
@@ -271,10 +292,12 @@ impl AudioEngine {
             .clamp(0.0, 1.0)
             .min(0.9);
 
-        self.bass_avg += (bass - self.bass_avg) * 0.12;
-        self.bass_peak = (self.bass_peak * 0.997).max(bass).max(0.08);
-        let onset = (bass - self.bass_avg).max(0.0) / self.bass_peak.max(0.1);
-        let beat = (onset * 1.8).clamp(0.0, 1.0);
+        // Onset from the combined low band with adaptive peak tracking.
+        self.bass_avg += (low - self.bass_avg) * 0.12;
+        self.bass_peak = (self.bass_peak * 0.997).max(low).max(0.08);
+        let onset = (low - self.bass_avg).max(0.0) / self.bass_peak.max(0.1);
+        let beat = (onset * 1.8).clamp(0.0, 1.0) * (0.55 + 0.45 * vocal.clamp(0.0, 1.0));
+        let _ = (body, snap);
 
         Bands {
             bass,
