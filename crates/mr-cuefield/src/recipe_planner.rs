@@ -426,7 +426,8 @@ fn bar_length(profile: &CueProfile) -> f64 {
     if let Some(first) = profile.bars.iter().find(|bar| bar.end > bar.start) {
         return round(first.end - first.start);
     }
-    (profile.grid_step.max(0.5)) * 4.0
+    let grid_step = if profile.grid_step > 0.0 { profile.grid_step } else { 0.5 };
+    1.0f64.max(grid_step * 4.0)
 }
 
 #[derive(Debug, Clone, Default)]
@@ -968,7 +969,7 @@ fn base_candidate(
             landing_mode: window_meta.landing_mode,
             natural_entry: window_meta.natural_entry,
             natural_entry_audible_at: window_meta.natural_entry_audible_at,
-            variant: window_meta.variant,
+            variant: window_meta.variant.clone(),
             a_only_tail_duration: window_meta.a_only_tail_duration,
             breath_duration: window_meta.breath_duration,
             actual_two_deck_overlap: window_meta.actual_two_deck_overlap,

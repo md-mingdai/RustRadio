@@ -156,11 +156,13 @@ impl BeatMap {
     /// present. Mirrors normalizeBeatEvent for the array layout.
     pub fn expand_tuples(&mut self) {
         if self.camera_beats.is_empty() {
+            let grid_step = self.grid_step;
             if let Some(tuples) = &self.camera_beat_tuples {
-                self.camera_beats = tuples
+                let expanded: Vec<CameraBeat> = tuples
                     .iter()
-                    .map(|raw| CameraBeat::from_tuple(raw, self.grid_step))
+                    .map(|raw| CameraBeat::from_tuple(raw, grid_step))
                     .collect();
+                self.camera_beats = expanded;
             }
         }
     }

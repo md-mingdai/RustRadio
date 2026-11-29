@@ -58,7 +58,9 @@ fn choose_entry<'a>(entries: &'a [Candidate]) -> Option<(&'a Candidate, f64)> {
         if entry.source == "fallback" {
             continue;
         }
-        let time = first_finite(&[Some(entry.landing_at), Some(entry.time)])?;
+        let Some(time) = first_finite(&[Some(entry.landing_at), Some(entry.time)]) else {
+            break;
+        };
         if !time.is_finite() {
             continue;
         }
@@ -126,7 +128,7 @@ pub fn classify_transition_route(opts: &RouterOptions) -> RoutePolicy {
         1.0
     };
     let protected_ratio = clamp(
-        finite(opts.protected_until).unwrap_or(0.0) / (finite(duration_a).unwrap_or(0.0)).max(1.0),
+        finite(opts.protected_until).unwrap_or(0.0) / duration_a.unwrap_or(0.0).max(1.0),
         0.0,
         1.0,
     );

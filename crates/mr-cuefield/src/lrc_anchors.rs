@@ -60,9 +60,8 @@ pub fn parse_lrc(text: &str) -> Vec<LrcLine> {
 }
 
 fn parse_lrc_line(raw: &str) -> Option<LrcLine> {
-    let bytes = raw.as_bytes();
     // must start with '['
-    if bytes.first() != Some(&b'[') {
+    if raw.as_bytes().first() != Some(&b'[') {
         return None;
     }
     let rest = &raw[1..];
@@ -71,27 +70,29 @@ fn parse_lrc_line(raw: &str) -> Option<LrcLine> {
     let lyric_raw = &rest[close + 1..];
 
     // stamp: (\d{1,2}):(\d{2})(?:[.:](\d{1,3}))?
-    let (mm_ss, frac) = match stamp.find(['.', ':']) {
-        Some(idx) if idx > 0 => {
-            let (a, b) = stamp.split_at(idx);
-            (&stamp[..idx], Some(&b[1..]))
-        }
-        _ => (stamp, None),
-    };
-    let colon = mm_ss.find(':')?;
-    let mm = &mm_ss[..colon];
-    let ss = &mm_ss[colon + 1..];
+    let colon = stamp.find(':')?;
+    let mm = &stamp[..colon];
+    let tail = &stamp[colon + 1..];
     if mm.is_empty() || mm.len() > 2 || !mm.chars().all(|c| c.is_ascii_digit()) {
         return None;
     }
-    if ss.len() != 2 || !ss.chars().all(|c| c.is_ascii_digit()) {
+    if tail.len() < 2 || !tail[..2].chars().all(|c| c.is_ascii_digit()) {
         return None;
     }
-    if let Some(f) = frac {
+    let ss = &tail[..2];
+    let frac = if tail.len() > 2 {
+        let sep = tail.as_bytes()[2];
+        if sep != b'.' && sep != b':' {
+            return None;
+        }
+        let f = &tail[3..];
         if f.is_empty() || f.len() > 3 || !f.chars().all(|c| c.is_ascii_digit()) {
             return None;
         }
-    }
+        Some(f)
+    } else {
+        None
+    };
     let lyric = clean_text(lyric_raw);
     if lyric.is_empty() {
         return None;

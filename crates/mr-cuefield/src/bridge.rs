@@ -10,7 +10,8 @@
 use serde::Serialize;
 use sha1::{Digest, Sha1};
 
-use crate::adapter::{normalize_beat_map, BeatMap, ExitBias};
+use crate::adapter::{normalize_beat_map, BeatMap};
+pub use crate::adapter::ExitBias;
 use crate::contracts::{resolve_listening_floor, LANDING_TOLERANCE_SEC};
 use crate::cue_profile::{build_cue_profile, CueProfileInput};
 use crate::lrc_anchors::{parse_lrc, LrcLine};
@@ -23,9 +24,6 @@ use crate::transition_window_planner::{
 use crate::types::{Candidate, RoutePolicy, TimelineAction, TrackMeta};
 
 pub const MAX_BPM_DELTA_RATIO: f64 = 0.5;
-
-// Canonical ExitBias lives in adapter; re-exported here for the request API.
-pub use crate::adapter::ExitBias;
 
 #[derive(Debug, Clone)]
 pub struct TransitionRequest<'a> {

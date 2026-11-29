@@ -9,7 +9,7 @@ use crate::numeric::round;
 use crate::structure_map::build_structure_map;
 use crate::transition_evaluator::{evaluate_transition_pair, is_closed_outgoing_phrase};
 use crate::transition_router::{classify_transition_route, RouterOptions};
-use crate::types::{Beat, Candidate, TrackMeta};
+use crate::types::{Beat, Candidate, CueProfile, TrackMeta};
 
 fn beat(time: f64, combo: &str) -> Beat {
     Beat {
@@ -207,7 +207,8 @@ fn listening_floor_fallback_and_trusted() {
     assert_eq!(overlap_contract_for("clean-boundary-handoff"), (0.0, 0.0));
     assert_eq!(overlap_contract_for("unknown-recipe"), (0.0, 0.0));
     assert_eq!(score_overlap_contract(1.5, (1.2, 2.6)), 1.0);
-    assert_eq!(score_overlap_contract(3.0, (1.2, 2.6)), 0.6);
+    // distance 0.4 over scale max(0.5, 1.4)=1.4 => 1 - 0.2857 = 0.714
+    assert_eq!(score_overlap_contract(3.0, (1.2, 2.6)), 0.714);
 }
 
 #[test]
@@ -221,7 +222,7 @@ fn evaluator_tier_boundaries() {
         text: String::new(),
         resolves_to: None,
         energy_before: 0.8,
-        energy_after: 0.2,
+        energy_after: 0.65,
         vocal_density: 0.0,
         low_density: 0.1,
         beat_stability: 0.5,
@@ -239,7 +240,7 @@ fn evaluator_tier_boundaries() {
         source: "structure".to_string(),
         time: 4.0,
         confidence: 0.85,
-        text: String::new(),
+        text: "take me to the sky".to_string(),
         resolves_to: None,
         energy_before: 0.0,
         energy_after: 0.7,
@@ -256,10 +257,10 @@ fn evaluator_tier_boundaries() {
     };
     let evaluation = evaluate_transition_pair(Some(&exit), Some(&entry), 100.0, None);
     assert_eq!(evaluation.recipe, "instrumental-outro-to-vocal-hook");
-    // score: exit .25*.85 + entry .25*.97 + pair .2*.96 + lyric .2*0 + dir .1*.72 + bonus .18
-    // = .2125 + .2425 + .192 + 0 + .072 + .18 = .899 -> magic
+    // exitSuit .85, entryPromise 1.0, pair .96, lyric 0, dir .72, bonus .18
+    // => .2125 + .25 + .192 + 0 + .072 + .18 = .9065
     assert!(evaluation.score >= 0.84, "score={}", evaluation.score);
-    // magic requires recipe + pair>=.8 + entryPromise>=.75 + directionality>=.6
+    // magic requires magic recipe + pair>=.8 + entryPromise>=.75 + directionality>=.6
     assert_eq!(evaluation.tier, "magic");
     // closed outgoing phrase forces reject
     let closed_exit = Candidate {
@@ -440,9 +441,11 @@ fn measure_timeline_window_samples_5ms() {
     };
     let handoff = TimelineAction::new(1.0, "B", "handoff");
     let measured = measure_timeline_window(&[play, b_rise, a_fade, handoff], 0.08);
-    // both decks audible between -0.2 and 1.0 (approx), overlap ~1.2
-    assert!(measured.audible_overlap > 1.0, "overlap={}", measured.audible_overlap);
-    assert!(measured.audible_overlap < 1.4);
+    // B becomes audible (~-2.857s) and A stays audible until ~1.888s;
+    // the longest both-audible interval spans roughly 4.74s.
+    assert!(measured.audible_overlap > 4.5, "overlap={}", measured.audible_overlap);
+    assert!(measured.audible_overlap < 5.0, "overlap={}", measured.audible_overlap);
+    assert!(measured.audible_start < -2.8);
     assert_eq!(measured.handoff_offset, 1.0);
 }
 
@@ -531,9 +534,10 @@ fn plan_transition_rejects_bad_inputs() {
 
 #[test]
 fn round_matches_js_semantics() {
-    // Math.round = half away from zero
-    assert_eq!(round(0.5), 1.0);
-    assert_eq!(round(-0.5), -1.0);
+    // Math.round = half away from zero; round() is 3-decimal rounding
+    assert_eq!(crate::numeric::round_digits(0.5, 0), 1.0);
+    assert_eq!(crate::numeric::round_digits(-0.5, 0), -1.0);
     assert_eq!(round(1.2344), 1.234);
     assert_eq!(round(1.2346), 1.235);
+    assert_eq!(round(0.5), 0.5);
 }

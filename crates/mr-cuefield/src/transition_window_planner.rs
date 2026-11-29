@@ -381,14 +381,15 @@ pub fn trusted_grid(from: &CueProfile, to: &CueProfile, beat_grid_trusted: Optio
         && to.downbeats.len() >= 4
 }
 
-pub fn nearby_bar<'a>(profile: &'a CueProfile, time: f64) -> &'a crate::types::Bar {
+pub fn nearby_bar(profile: &CueProfile, time: f64) -> crate::types::Bar {
     profile
         .bars
         .iter()
         .min_by(|a, b| {
             (a.start - time).abs().partial_cmp(&(b.start - time).abs()).unwrap_or(std::cmp::Ordering::Equal)
         })
-        .unwrap_or(&crate::types::Bar {
+        .cloned()
+        .unwrap_or(crate::types::Bar {
             index: 0,
             start: 0.0,
             end: 0.0,
@@ -957,7 +958,7 @@ pub fn technical_failure(error_code: &str, rejected: &[RankedWindow]) -> RankedW
         play_from: 0.0,
         landing_at: 0.0,
         landing_type: "start".to_string(),
-        ..Default::default_candidate()
+        ..DefaultCandidate::default_candidate()
     };
     let mut reasons = vec![
         "no valid complete transition window".to_string(),
@@ -966,7 +967,7 @@ pub fn technical_failure(error_code: &str, rejected: &[RankedWindow]) -> RankedW
         reasons.push("structural windows rejected".to_string());
     }
     RankedWindow {
-        exit: Candidate { role: "exit".to_string(), source: "fallback".to_string(), ..Default::default_candidate() },
+        exit: Candidate { role: "exit".to_string(), source: "fallback".to_string(), ..DefaultCandidate::default_candidate() },
         entry,
         section_choice: None,
         recipe_candidate: RecipeCandidateSummary {
@@ -1116,7 +1117,7 @@ pub fn terminal_rescue(input: &TerminalRescueInput) -> RankedWindow {
             role: "exit".to_string(),
             source: "fallback".to_string(),
             time: mix_start,
-            ..Default::default_candidate()
+            ..DefaultCandidate::default_candidate()
         },
     };
     let entry = match trusted_entry {
@@ -1134,7 +1135,7 @@ pub fn terminal_rescue(input: &TerminalRescueInput) -> RankedWindow {
             landing_at: actual_landing,
             landing_type: "start".to_string(),
             confidence: 0.35,
-            ..Default::default_candidate()
+            ..DefaultCandidate::default_candidate()
         },
     };
     let local_musical = crate::musical_profile::compare_local_musical_windows(
@@ -1555,10 +1556,10 @@ pub fn representative_relationship_risks(
 }
 
 /// Exit bias applied by the bridge when ordering exit options.
-pub fn exit_bias_score(bias: crate::bridge::ExitBias, candidate: &Candidate, duration: f64) -> f64 {
+pub fn exit_bias_score(bias: crate::adapter::ExitBias, candidate: &Candidate, duration: f64) -> f64 {
     match bias {
-        crate::bridge::ExitBias::Late => score_late_exit(candidate, duration),
-        crate::bridge::ExitBias::Neutral => score_exit(candidate),
+        crate::adapter::ExitBias::Late => score_late_exit(candidate, duration),
+        crate::adapter::ExitBias::Neutral => score_exit(candidate),
     }
 }
 

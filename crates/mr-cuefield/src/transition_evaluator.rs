@@ -4,9 +4,9 @@
 use crate::numeric::{clamp01, round};
 use crate::types::{Candidate, Dimensions, Evaluation, TrackMeta};
 
-const STOPWORDS: [&str; 18] = [
+const STOPWORDS: [&str; 17] = [
     "a", "an", "and", "are", "i", "i'm", "in", "is", "it", "me", "my", "of", "on", "the", "to",
-    "we", "you", "you're",
+    "we", "you",
 ];
 
 pub fn text_of(candidate: &Candidate) -> String {
@@ -108,24 +108,9 @@ pub fn score_entry_promise(entry: Option<&Candidate>) -> f64 {
 
 pub fn score_pair_compatibility(exit: Option<&Candidate>, entry: Option<&Candidate>) -> f64 {
     let (Some(exit), Some(entry)) = (exit, entry) else { return 0.35 };
-    let exit_low = if exit.low_density != 0.0 {
-        Some(exit.low_density)
-    } else if exit.energy_after.is_finite() {
-        Some(exit.energy_after)
-    } else {
-        None
-    };
-    let entry_low = if entry.low_density != 0.0 {
-        Some(entry.low_density)
-    } else if entry.energy_after.is_finite() {
-        Some(entry.energy_after)
-    } else {
-        None
-    };
-    let low_diff = match (exit_low, entry_low) {
-        (Some(a), Some(b)) => (a - b).abs(),
-        _ => 0.18,
-    };
+    let exit_low = exit.low_density;
+    let entry_low = entry.low_density;
+    let low_diff = (exit_low - entry_low).abs();
     let energy_diff = if exit.energy_after.is_finite() && entry.energy_after.is_finite() {
         (exit.energy_after - entry.energy_after).abs()
     } else {
@@ -180,7 +165,7 @@ struct StyleProfile {
     moods: &'static [&'static str],
 }
 
-const STYLE_PROFILES: [(&str, StyleProfile); 13] = [
+static STYLE_PROFILES: [(&str, StyleProfile); 13] = [
     ("avicii", StyleProfile { families: &["electronic", "dance"], moods: &["uplifting", "anthemic"] }),
     ("bingo players", StyleProfile { families: &["electronic", "dance"], moods: &["uplifting"] }),
     ("odesza", StyleProfile { families: &["electronic", "cinematic"], moods: &["uplifting", "warm"] }),

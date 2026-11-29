@@ -123,7 +123,7 @@ pub struct GridQuality {
     pub timing_stability: f64,
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Default)]
 pub struct AudioMetrics {
     #[serde(default)]
     pub short_term_lufs: Option<f64>,

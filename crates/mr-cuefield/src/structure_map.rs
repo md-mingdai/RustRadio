@@ -314,8 +314,8 @@ fn phrase_to_section(phrase: &Phrase, signature: &Signature, kind: &str, end_ove
         landing_at: f64::NAN,
         landing_type: String::new(),
         evidence: signature.repeated_line_count.map(|_| Evidence {
-            repeated_line_count: signature.repeated_line_count.unwrap_or(0.0) as f64,
-            repeated_block_count: signature.repeated_block_count.unwrap_or(0.0) as f64,
+            repeated_line_count: signature.repeated_line_count.unwrap_or(0) as f64,
+            repeated_block_count: signature.repeated_block_count.unwrap_or(0) as f64,
             energy_lift: round(signature.energy_lift.unwrap_or(0.0)),
             sustained_energy: signature.sustained_energy.unwrap_or(false),
         }),
@@ -386,8 +386,8 @@ pub fn build_structure_map(profile: &CueProfile, lrc_lines: &[LrcLine]) -> Struc
             landing_at: round(phrase.start),
             landing_type: signature_type.clone(),
             evidence: signature.repeated_line_count.map(|_| Evidence {
-                repeated_line_count: signature.repeated_line_count.unwrap_or(0.0) as f64,
-                repeated_block_count: signature.repeated_block_count.unwrap_or(0.0) as f64,
+                repeated_line_count: signature.repeated_line_count.unwrap_or(0) as f64,
+                repeated_block_count: signature.repeated_block_count.unwrap_or(0) as f64,
                 energy_lift: round(signature.energy_lift.unwrap_or(0.0)),
                 sustained_energy: signature.sustained_energy.unwrap_or(false),
             }),
