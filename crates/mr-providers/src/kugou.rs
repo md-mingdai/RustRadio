@@ -268,7 +268,7 @@ fn now_secs() -> u64 {
 /// Port of `signatureH5Params(params, null)`: sorted `key=value` pairs joined
 /// without separators, wrapped in the H5 salt twice, then MD5'd.
 fn signature_h5(params: &[(String, String)]) -> String {
-    let mut sorted: Vec<(String, String)> = params.clone();
+    let mut sorted: Vec<(String, String)> = params.to_vec();
     sorted.sort_by(|a, b| a.0.cmp(&b.0));
     let joined: String = sorted
         .iter()
