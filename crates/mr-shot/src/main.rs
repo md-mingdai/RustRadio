@@ -142,8 +142,10 @@ async fn run() -> Result<()> {
             ..
         } = full;
 
-        for (id, delta) in &textures_delta.set {
-            renderer.update_texture(&device, &queue, *id, delta);
+        for (id, deltas) in &textures_delta.set {
+            for delta in deltas {
+                renderer.update_texture(&device, &queue, *id, delta);
+            }
         }
         let jobs = ctx.tessellate(shapes, pixels_per_point);
         let screen = egui_wgpu::ScreenDescriptor {
