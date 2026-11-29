@@ -74,6 +74,7 @@ fn main() {
                         std::process::exit(4);
                     }
                 }
+                _ => {}
             }
         }
         if got_audio && got_lyric {
