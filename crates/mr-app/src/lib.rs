@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
-use egui::{Align2, Color32, FontId, Pos2, Sense};
+use egui::{Align2, Color32, FontId, Pos2, Rect, Sense};
 use global_hotkey::hotkey::{Code, HotKey, Modifiers};
 use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
 use mr_scene::camera::OrbitCamera;

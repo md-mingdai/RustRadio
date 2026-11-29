@@ -151,7 +151,7 @@ impl UiState {
         &self.queue[self.active.min(self.queue.len() - 1)]
     }
 
-    fn next_track(&mut self) {
+    pub fn next_track(&mut self) {
         if !self.queue.is_empty() {
             self.active = (self.active + 1) % self.queue.len();
             self.progress = 0.0;
@@ -160,7 +160,7 @@ impl UiState {
         }
     }
 
-    fn prev_track(&mut self) {
+    pub fn prev_track(&mut self) {
         if !self.queue.is_empty() {
             self.active = (self.active + self.queue.len() - 1) % self.queue.len();
             self.progress = 0.0;
