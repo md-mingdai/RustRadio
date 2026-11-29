@@ -938,7 +938,8 @@ mod tray_tray {
         pub fn new() -> Option<Self> {
             let img = image::load_from_memory(ICON_PNG).ok()?;
             let rgba = img.to_rgba8();
-            let icon = Icon::from_rgba(rgba.into_raw(), rgba.width(), rgba.height()).ok()?;
+            let (w, h) = (rgba.width(), rgba.height());
+            let icon = Icon::from_rgba(rgba.into_raw(), w, h).ok()?;
 
             let menu = Menu::new();
             let show = MenuItem::new("显示 Mineradio", true, None);
@@ -961,14 +962,17 @@ mod tray_tray {
             let show_flag = Arc::new(AtomicBool::new(false));
             let quit_flag = Arc::new(AtomicBool::new(false));
             let lyrics_flag = Arc::new(AtomicBool::new(false));
+            let show_thread = Arc::clone(&show_flag);
+            let quit_thread = Arc::clone(&quit_flag);
+            let lyrics_thread = Arc::clone(&lyrics_flag);
             std::thread::spawn(move || {
                 loop {
                     for event in MenuEvent::receiver().try_iter() {
                         let text = event.id.0.clone();
                         match text.as_str() {
-                            "显示 Mineradio" => show_flag.store(true, Ordering::Relaxed),
-                            "桌面歌词" => lyrics_flag.store(true, Ordering::Relaxed),
-                            "退出" => quit_flag.store(true, Ordering::Relaxed),
+                            "显示 Mineradio" => show_thread.store(true, Ordering::Relaxed),
+                            "桌面歌词" => lyrics_thread.store(true, Ordering::Relaxed),
+                            "退出" => quit_thread.store(true, Ordering::Relaxed),
                             _ => {}
                         }
                     }
