@@ -1,0 +1,23 @@
+[package]
+name = "mr-app"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[lib]
+name = "mr_app"
+path = "src/lib.rs"
+
+[[bin]]
+name = "mineradio"
+path = "src/main.rs"
+
+[dependencies]
+mr-scene = { path = "../mr-scene" }
+eframe.workspace = true
+egui.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+anyhow.workspace = true

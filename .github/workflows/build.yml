@@ -1,0 +1,187 @@
+name: build
+
+on:
+  workflow_dispatch:
+    inputs:
+      bootstrap_lockfile:
+        description: "Generate and commit Cargo.lock (skips the build jobs)"
+        type: boolean
+        default: false
+  push:
+    tags: ["v*"]
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  CARGO_NET_RETRY: "10"
+
+jobs:
+  lockfile:
+    if: github.event_name == 'workflow_dispatch' && inputs.bootstrap_lockfile
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.100.1
+
+      - name: generate lockfile
+        run: cargo generate-lockfile
+
+      - name: commit lockfile
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -f Cargo.lock
+          if git diff --cached --quiet; then
+            echo "Cargo.lock unchanged"
+            exit 0
+          fi
+          git commit -m "chore: bootstrap Cargo.lock [skip ci]"
+          git push origin HEAD:main
+
+  build:
+    if: github.event_name != 'workflow_dispatch' || inputs.bootstrap_lockfile == false
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: linux-x64
+            os: ubuntu-24.04
+            pkg: tar.gz
+          - name: linux-arm64
+            os: ubuntu-24.04-arm
+            pkg: tar.gz
+          - name: windows-x64
+            os: windows-latest
+            pkg: zip
+          - name: windows-arm64
+            os: windows-11-arm
+            pkg: zip
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: apt deps
+        if: startsWith(matrix.os, 'ubuntu')
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config libasound2-dev libxkbcommon-dev libwayland-dev \
+            libx11-dev libxcb1-dev libvulkan1 mesa-vulkan-drivers
+
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.100.1
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: build-${{ matrix.name }}
+          cache-targets: false
+
+      - name: build
+        shell: bash
+        run: |
+          LOCK=""
+          [ -f Cargo.lock ] && LOCK="--locked"
+          cargo build --release -p mr-app -p mr-shot $LOCK
+
+      - name: package (linux)
+        if: matrix.pkg == 'tar.gz'
+        shell: bash
+        run: |
+          mkdir -p dist
+          tar -czf "dist/RustRadio-${{ matrix.name }}.tar.gz" \
+            -C target/release mineradio mr-shot
+          cp LICENSE NOTICE.md README.md dist/ 2>/dev/null || true
+
+      - name: package (windows)
+        if: matrix.pkg == 'zip'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Compress-Archive -Force `
+            -Path target/release/mineradio.exe, target/release/mr-shot.exe, `
+                  LICENSE, NOTICE.md, README.md `
+            -DestinationPath "dist/RustRadio-${{ matrix.name }}.zip"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: app-${{ matrix.name }}
+          path: dist/*
+          if-no-files-found: error
+
+  screenshots:
+    if: github.event_name != 'workflow_dispatch' || inputs.bootstrap_lockfile == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      WGPU_BACKEND: vulkan
+      LIBGL_ALWAYS_SOFTWARE: "1"
+      RUST_LOG: info
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.100.1
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: screenshots
+
+      - name: mesa / lavapipe
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            mesa-vulkan-drivers libvulkan1 libegl1 libgl1-mesa-dri libgles2 \
+            vulkan-tools libasound2-dev
+          LVP_ICD=$(ls /usr/share/vulkan/icd.d/lvp_icd.*.json | head -n1)
+          echo "VK_DRIVER_FILES=$LVP_ICD" >> "$GITHUB_ENV"
+          echo "VK_ICD_FILENAMES=$LVP_ICD" >> "$GITHUB_ENV"
+          vulkaninfo --summary || true
+
+      - name: render splash screenshot
+        run: |
+          LOCK=""
+          [ -f Cargo.lock ] && LOCK="--locked"
+          cargo run --release $LOCK -p mr-shot -- \
+            --size 1600x900 --time 3.2 --out out/m0-splash.png
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: screenshots
+          path: out/*.png
+          if-no-files-found: warn
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [build]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - run: ls -R artifacts
+
+      - name: publish release
+        run: |
+          gh release create "${GITHUB_REF_NAME}" artifacts/* \
+            --generate-notes --verify-tag
+        env:
+          GH_TOKEN: ${{ github.token }}

@@ -1,0 +1,281 @@
+use std::path::Path;
+
+use anyhow::{ensure, Context, Result};
+use egui_wgpu::wgpu;
+
+fn main() -> Result<()> {
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
+        .try_init();
+    pollster::block_on(run())
+}
+
+async fn run() -> Result<()> {
+    let mut out = String::from("out/m0-splash.png");
+    let mut width: u32 = 1600;
+    let mut height: u32 = 900;
+    let mut time: f64 = 3.2;
+
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--out" => {
+                i += 1;
+                out = args
+                    .get(i)
+                    .context("--out requires a path")?
+                    .to_string();
+            }
+            "--size" => {
+                i += 1;
+                let s = args.get(i).context("--size requires WxH")?;
+                let (w, h) = s.split_once('x').context("--size must look like 1600x900")?;
+                width = w.parse().context("bad width")?;
+                height = h.parse().context("bad height")?;
+            }
+            "--time" => {
+                i += 1;
+                time = args
+                    .get(i)
+                    .context("--time requires seconds")?
+                    .parse()
+                    .context("bad time")?;
+            }
+            other => anyhow::bail!("unknown argument: {other}"),
+        }
+        i += 1;
+    }
+    ensure!(width > 0 && height > 0, "size must be positive");
+
+    let format = wgpu::TextureFormat::Rgba8Unorm;
+
+    let mut desc = wgpu::InstanceDescriptor::new_without_display_handle_from_env();
+    desc.backends = wgpu::Backends::from_env()
+        .unwrap_or(wgpu::Backends::VULKAN | wgpu::Backends::GL);
+    let instance = wgpu::Instance::new(desc);
+
+    let adapters = instance.enumerate_adapters(wgpu::Backends::all()).await;
+    ensure!(
+        !adapters.is_empty(),
+        "no wgpu adapters found; install mesa-vulkan-drivers/lavapipe (Vulkan) or Mesa GL, \
+         and set VK_DRIVER_FILES/VK_ICD_FILENAMES if needed"
+    );
+    for adapter in &adapters {
+        let info = adapter.get_info();
+        tracing::info!(
+            name = %info.name,
+            backend = ?info.backend,
+            device_type = ?info.device_type,
+            "wgpu adapter"
+        );
+    }
+    let pick = adapters
+        .iter()
+        .position(|a| {
+            let info = a.get_info();
+            let name = info.name.to_ascii_lowercase();
+            info.device_type == wgpu::DeviceType::Cpu
+                || name.contains("llvmpipe")
+                || name.contains("lavapipe")
+        })
+        .unwrap_or(0);
+    let adapter = adapters.into_iter().nth(pick).expect("adapter index");
+    let (device, queue) = adapter
+        .request_device(&wgpu::DeviceDescriptor {
+            label: Some("mr-shot"),
+            required_features: wgpu::Features::empty(),
+            required_limits: adapter.limits(),
+            ..Default::default()
+        })
+        .await
+        .context("request_device")?;
+
+    let mut renderer = egui_wgpu::Renderer::new(
+        &device,
+        format,
+        egui_wgpu::RendererOptions::default(),
+    );
+    mr_scene::install(&mut renderer, &device, format);
+
+    let ctx = egui::Context::default();
+    mr_app::install_theme(&ctx);
+    let mut app = mr_app::AppCore::new();
+
+    let target = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("mr.shot.target"),
+        size: wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+    });
+    let view = target.create_view(&wgpu::TextureViewDescriptor::default());
+
+    // Two warm-up frames build the font atlas / first-use pipelines, then the
+    // capture frame uses the requested splash time.
+    for frame_time in [0.0f64, 1.0 / 60.0, time] {
+        let mut raw = egui::RawInput::default();
+        let rect = egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(width as f32, height as f32),
+        );
+        raw.screen_rect = Some(rect);
+        raw.time = Some(frame_time);
+        if let Some(vp) = raw.viewports.get_mut(&egui::ViewportId::ROOT) {
+            vp.native_pixels_per_point = Some(1.0);
+            vp.inner_rect = Some(rect);
+            vp.focused = Some(true);
+        }
+
+        let full = ctx.run_ui(raw, |ui| app.ui(ui));
+        let egui::FullOutput {
+            shapes,
+            textures_delta,
+            pixels_per_point,
+            ..
+        } = full;
+
+        for (id, delta) in &textures_delta.set {
+            renderer.update_texture(&device, &queue, *id, delta);
+        }
+        let jobs = ctx.tessellate(shapes, pixels_per_point);
+        let screen = egui_wgpu::ScreenDescriptor {
+            size_in_pixels: [width, height],
+            pixels_per_point,
+        };
+
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("mr.shot.frame"),
+        });
+        let user_cmds =
+            renderer.update_buffers(&device, &queue, &mut encoder, &jobs, &screen);
+        {
+            let pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("mr.shot.egui"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            renderer.render(&mut pass.forget_lifetime(), &jobs, &screen);
+        }
+        queue.submit(user_cmds.into_iter().chain(std::iter::once(encoder.finish())));
+
+        for id in &textures_delta.free {
+            renderer.free_texture(id);
+        }
+    }
+
+    device
+        .poll(wgpu::PollType::wait_indefinitely())
+        .context("device poll")?;
+    readback_png(&device, &queue, &target, width, height, &out)?;
+    tracing::info!(path = %out, "wrote screenshot");
+    Ok(())
+}
+
+fn readback_png(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    tex: &wgpu::Texture,
+    width: u32,
+    height: u32,
+    path: &str,
+) -> Result<()> {
+    let unpadded = width * 4;
+    let padded = unpadded.div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT)
+        * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+    let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("mr.shot.readback"),
+        size: (padded as u64) * (height as u64),
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+
+    let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+        label: Some("mr.shot.copy"),
+    });
+    encoder.copy_texture_to_buffer(
+        wgpu::TexelCopyTextureInfo {
+            texture: tex,
+            mip_level: 0,
+            origin: wgpu::Origin3d::ZERO,
+            aspect: wgpu::TextureAspect::All,
+        },
+        wgpu::TexelCopyBufferInfo {
+            buffer: &buffer,
+            layout: wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(padded),
+                rows_per_image: Some(height),
+            },
+        },
+        wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
+    );
+    queue.submit(Some(encoder.finish()));
+
+    let slice = buffer.slice(..);
+    let (tx, rx) = std::sync::mpsc::channel();
+    slice.map_async(wgpu::MapMode::Read, move |result| {
+        let _ = tx.send(result);
+    });
+    device
+        .poll(wgpu::PollType::wait_indefinitely())
+        .context("poll for readback")?;
+    rx.recv().context("map_async callback lost")??;
+
+    let data = slice.get_mapped_range()?;
+    let mut rgba = Vec::with_capacity((unpadded as u64 * height as u64) as usize);
+    for row in data.chunks(padded as usize) {
+        rgba.extend_from_slice(&row[..unpadded as usize]);
+    }
+    drop(data);
+    buffer.unmap();
+
+    let mut min = 255u8;
+    let mut max = 0u8;
+    for px in rgba.chunks_exact(4) {
+        min = min.min(px[0]);
+        max = max.max(px[0]);
+    }
+    ensure!(
+        max.saturating_sub(min) > 8,
+        "screenshot is uniform (min={min}, max={max}); the scene shader likely did not run"
+    );
+
+    if let Some(parent) = Path::new(path).parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent).context("create output dir")?;
+        }
+    }
+    let file = std::fs::File::create(path).context("create png")?;
+    let writer = std::io::BufWriter::new(file);
+    let mut enc = png::Encoder::new(writer, width, height);
+    enc.set_color(png::ColorType::Rgba);
+    enc.set_depth(png::BitDepth::Eight);
+    let mut png_writer = enc.write_header().context("png header")?;
+    png_writer
+        .write_image_data(&rgba)
+        .context("png image data")?;
+    Ok(())
+}

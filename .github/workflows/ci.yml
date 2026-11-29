@@ -1,0 +1,59 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  CARGO_NET_RETRY: "10"
+  RUST_BACKTRACE: "1"
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.100.1
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: ci-linux-x64
+
+      - name: apt deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config libasound2-dev libxkbcommon-dev libwayland-dev \
+            libx11-dev libxcb1-dev libvulkan1 mesa-vulkan-drivers
+
+      - name: fmt (advisory)
+        continue-on-error: true
+        run: cargo fmt --all -- --check
+
+      - name: check
+        run: |
+          LOCK=""
+          [ -f Cargo.lock ] && LOCK="--locked"
+          cargo check --workspace --all-targets $LOCK
+
+      - name: clippy (advisory)
+        continue-on-error: true
+        run: |
+          LOCK=""
+          [ -f Cargo.lock ] && LOCK="--locked"
+          cargo clippy --workspace --all-targets $LOCK

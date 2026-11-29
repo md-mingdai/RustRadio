@@ -1,0 +1,40 @@
+[workspace]
+resolver = "3"
+members = ["crates/mr-scene", "crates/mr-app", "crates/mr-shot"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+license = "GPL-3.0-only"
+repository = "https://github.com/md-mingdai/RustRadio"
+authors = ["RustRadio contributors"]
+
+[workspace.dependencies]
+# UI / windowing / GPU. Keep eframe, egui and egui-wgpu on the same exact
+# version: egui-wgpu's wgpu types are re-exported into the app, so there must
+# be exactly one wgpu crate in the dependency graph.
+eframe = { version = "=0.37.0" }
+egui = { version = "=0.37.0", features = ["default_fonts"] }
+egui-wgpu = { version = "=0.37.0" }
+# egui-wgpu depends on wgpu with default features disabled, so this direct
+# dependency (with its default backends) is what actually enables Vulkan/DX12/GL.
+wgpu = { version = "=30.0.2", features = ["wgsl"] }
+
+bytemuck = { version = "1.25.2", features = ["derive"] }
+pollster = "1.0.3"
+glam = { version = "0.34.3", features = ["bytemuck"] }
+png = "0.18.1"
+image = { version = "0.25.10", default-features = false, features = ["png"] }
+
+tracing = "0.1.44"
+tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
+anyhow = "1.0.105"
+thiserror = "2"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+
+[profile.dev]
+opt-level = 0
