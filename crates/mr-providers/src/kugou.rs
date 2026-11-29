@@ -42,18 +42,26 @@ impl KugouProvider {
         }
     }
 
-    /// Port of `kugouSearch` with the guest parameter set.
+    /// Port of `kugouSearch` with the guest parameter set. Matches the
+    /// original request exactly: `tag=em`, `filter_ver=2`, `appid=1014`, a
+    /// deterministic guest `mid`, and an empty token.
     pub async fn search(&self, keywords: &str, limit: u32) -> Result<Vec<KugouTrack>> {
+        let guest_mid = md5_hex(format!("mineradio-kugou:guest{}", keywords.len()));
         let query = [
             ("keyword", keywords.to_string()),
             ("page", "1".to_string()),
             ("pagesize", limit.clamp(1, 20).to_string()),
-            ("userid", "0".to_string()),
+            ("userid", "-1".to_string()),
             ("clientver", "2000".to_string()),
             ("platform", "WebFilter".to_string()),
+            ("tag", "em".to_string()),
+            ("filter", "2".to_string()),
             ("iscorrection", "1".to_string()),
             ("privilege_filter", "0".to_string()),
-            ("filter", "2".to_string()),
+            ("filter_ver", "2".to_string()),
+            ("appid", "1014".to_string()),
+            ("token", String::new()),
+            ("mid", guest_mid),
         ];
         let resp = self.http.get(KUGOU_SEARCH_URL).query(&query)
             .header(USER_AGENT, KUGOU_UA)
@@ -204,6 +212,10 @@ fn strip_kugou_html(input: &str) -> String {
 
 fn kugou_cloud_key(hash: &str) -> String {
     hex::encode(Md5::digest(format!("{hash}kgcloud").as_bytes()))
+}
+
+fn md5_hex(text: String) -> String {
+    hex::encode(Md5::digest(text.as_bytes()))
 }
 
 /// Port of `pickKugouPlayUrl`, including the nested `data` object.
