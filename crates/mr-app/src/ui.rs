@@ -109,6 +109,8 @@ pub struct UiState {
     pub lyric_index: usize,
     pub lyrics_active: bool,
     pub seek_active: bool,
+    pub lyric_timing_offset: f32,
+    pub lyric_timing_open: bool,
     pub search_submit: bool,
     pub search_loading: bool,
     pub search_tracks: Vec<DemoTrack>,
@@ -189,6 +191,8 @@ impl UiState {
             lyric_index: 0,
             lyrics_active: false,
             seek_active: false,
+            lyric_timing_offset: 0.0,
+            lyric_timing_open: false,
             search_submit: false,
             search_loading: false,
             search_tracks: Vec::new(),
@@ -463,6 +467,9 @@ pub fn draw(ui: &mut egui::Ui, s: &mut UiState) {
     let fx_mix = s.fx_mix.value();
     if s.fx_open || fx_mix > 0.01 {
         draw_fx_panel(ui, &painter, s, full, fx_mix);
+    }
+    if player_mix > 0.5 && s.lyric_timing_open {
+        draw_lyric_timing_popover(ui, &painter, s, full);
     }
     shelf::draw(ui, &painter, &mut s.shelf, full);
     let login_mix = s.login_mix.value();
@@ -1852,7 +1859,7 @@ fn draw_player(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, full
         white_a(160),
     );
     x -= time_w;
-    let buttons = ["fullscreen", "immersive", "hide", "volume", "lyrics"];
+    let buttons = ["lyrics-timing", "fullscreen", "immersive", "hide", "volume", "lyrics"];
     for name in buttons {
         let r = Rect::from_center_size(Pos2::new(x - 18.0, rect.center().y), Vec2::new(30.0, 30.0));
         x -= 36.0;
@@ -1867,6 +1874,32 @@ fn draw_player(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, full
         let c = r.center();
         let col = lerp_color(white_a(180), ink(), h);
         match name {
+            "lyrics-timing" => {
+                // 词 timing offset chip (original per-song 0.1 s steps).
+                let offset = s.lyric_timing_offset;
+                text_c(painter, c, "词", 12.0, col);
+                if offset.abs() >= 0.05 {
+                    let sign = if offset > 0.0 { "+" } else { "-" };
+                    let chip = Rect::from_min_size(
+                        c + Vec2::new(-9.0, -18.0),
+                        Vec2::new(18.0, 10.0),
+                    );
+                    painter.rect_filled(chip, corner(4), white_a(26));
+                    text_c(
+                        painter,
+                        chip.center(),
+                        format!("{sign}{}", (offset.abs() * 10.0).round() as i32),
+                        7.5,
+                        champagne(),
+                    );
+                }
+                if resp.clicked() {
+                    s.lyric_timing_open = !s.lyric_timing_open;
+                }
+                if resp.hovered() {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                }
+            }
             "fullscreen" => {
                 painter.line_segment([c + Vec2::new(-7.0, -2.0), c + Vec2::new(-7.0, -7.0)], Stroke::new(1.3, col));
                 painter.line_segment([c + Vec2::new(-7.0, -7.0), c + Vec2::new(-2.0, -7.0)], Stroke::new(1.3, col));
@@ -2075,6 +2108,47 @@ fn draw_lyrics(painter: &egui::Painter, s: &UiState, full: Rect, now: f64) {
             Color32::from_rgba_unmultiplied(255, 240, 184, (80.0 * pulse * fade) as u8),
         ),
     );
+}
+
+/// Lyric timing popover: ±0.1 s per step, persisted per song by the caller
+/// (original `06-lyric-timing-offset.js`).
+fn draw_lyric_timing_popover(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, full: Rect) {
+    if !s.lyric_timing_open {
+        return;
+    }
+    let anchor = Pos2::new(full.right() - 250.0, full.bottom() - 170.0);
+    let rect = Rect::from_min_size(anchor, Vec2::new(190.0, 74.0));
+    panel(painter, rect, 14, Color32::from_rgba_unmultiplied(10, 12, 17, 242));
+    text_l(painter, Pos2::new(rect.left() + 14.0, rect.top() + 20.0), "歌词提前 / 延后", 10.5, white_a(190));
+    let offset = s.lyric_timing_offset;
+    text_c(
+        painter,
+        Pos2::new(rect.center().x, rect.top() + 40.0),
+        if offset.abs() < 0.05 {
+            "已同步".to_string()
+        } else if offset > 0.0 {
+            format!("提前 {:.1} 秒", offset)
+        } else {
+            format!("延后 {:.1} 秒", -offset)
+        },
+        12.0,
+        if offset.abs() < 0.05 { muted() } else { champagne() },
+    );
+    let minus = Rect::from_min_size(Pos2::new(rect.left() + 14.0, rect.bottom() - 26.0), Vec2::new(28.0, 20.0));
+    let plus = Rect::from_min_size(Pos2::new(rect.right() - 42.0, rect.bottom() - 26.0), Vec2::new(28.0, 20.0));
+    let reset = Rect::from_min_size(Pos2::new(rect.center().x - 24.0, rect.bottom() - 26.0), Vec2::new(48.0, 20.0));
+    if pill(ui, painter, minus, "−0.1", "lyr-minus", false, true).clicked() {
+        s.lyric_timing_offset = (s.lyric_timing_offset - 0.1).clamp(-5.0, 5.0);
+    }
+    if pill(ui, painter, plus, "+0.1", "lyr-plus", false, true).clicked() {
+        s.lyric_timing_offset = (s.lyric_timing_offset + 0.1).clamp(-5.0, 5.0);
+    }
+    if pill(ui, painter, reset, "归零", "lyr-reset", false, true).clicked() {
+        s.lyric_timing_offset = 0.0;
+    }
+    if ui.input(|i| i.pointer.any_click()) && ui.input(|i| i.pointer.interact_pos()).map(|p| !rect.contains(p)).unwrap_or(false) {
+        s.lyric_timing_open = false;
+    }
 }
 
 // ---------------------------------------------------------------------------

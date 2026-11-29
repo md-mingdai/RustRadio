@@ -756,7 +756,8 @@ impl AppCore {
         self.ui.volume = engine.volume();
         if let Some(l) = &self.lyrics {
             self.ui.lyrics = l.lines.iter().map(|line| line.text.clone()).collect();
-            self.ui.lyric_index = l.index_at(engine.position());
+            let adjusted = engine.position() + self.ui.lyric_timing_offset as f64;
+            self.ui.lyric_index = l.index_at(adjusted);
             self.ui.lyrics_active = !l.is_empty();
         } else {
             self.ui.lyrics_active = false;
