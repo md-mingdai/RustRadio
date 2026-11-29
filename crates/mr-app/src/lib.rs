@@ -48,7 +48,7 @@ pub struct AppCore {
     preset_burst: f32,
     last_preset: u32,
     preset_target: Option<(f32, f32, f32)>,
-    desktop_lyrics: Arc<AtomicBool>,
+    pub(crate) desktop_lyrics: Arc<AtomicBool>,
     hotkeys: Option<GlobalHotKeyManager>,
     hotkey_ids: HotkeyIds,
     pub ui: UiState,
@@ -383,7 +383,7 @@ impl AppCore {
         ui.ctx().request_repaint();
     }
 
-    fn poll_provider(&mut self, ctx: &egui::Context) {
+    pub(crate) fn poll_provider(&mut self, ctx: &egui::Context) {
         let events = self
             .provider
             .as_ref()
@@ -879,6 +879,7 @@ pub fn install_theme(ctx: &egui::Context) {
 
 pub struct EframeApp {
     pub core: AppCore,
+    tray: Option<tray_tray::TrayUi>,
 }
 
 impl EframeApp {
@@ -890,19 +891,104 @@ impl EframeApp {
         })?;
         install_theme(&cc.egui_ctx);
         mr_scene::install_in_render_state(rs);
-        Ok(Self {
-            core: AppCore::new(),
-        })
+        let mut core = AppCore::new();
+        core.poll_provider(&cc.egui_ctx);
+        let tray = tray_tray::TrayUi::new();
+        Ok(Self { core, tray })
     }
 }
 
 impl eframe::App for EframeApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.core.ui(ui);
+        if let Some(tray) = &self.tray {
+            tray.handle_events();
+        }
+        // Keep the context repainting while the desktop-lyrics window exists.
+        if self
+            .core
+            .desktop_lyrics
+            .load(std::sync::atomic::Ordering::Relaxed)
+        {
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(120));
+        }
     }
 
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
         [1.0 / 255.0, 3.0 / 255.0, 4.0 / 255.0, 1.0]
+    }
+}
+
+mod tray_tray {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+
+    use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
+    use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
+
+    const ICON_PNG: &[u8] = include_bytes!("../../../assets/icon.png");
+
+    pub struct TrayUi {
+        _tray: TrayIcon,
+        show: Arc<AtomicBool>,
+        quit: Arc<AtomicBool>,
+    }
+
+    impl TrayUi {
+        pub fn new() -> Option<Self> {
+            let img = image::load_from_memory(ICON_PNG).ok()?;
+            let rgba = img.to_rgba8();
+            let icon = Icon::from_rgba(rgba.into_raw(), rgba.width(), rgba.height()).ok()?;
+
+            let menu = Menu::new();
+            let show = MenuItem::new("显示 Mineradio", true, None);
+            let sep = PredefinedMenuItem::separator();
+            let lyrics = MenuItem::new("桌面歌词", true, None);
+            let quit = MenuItem::new("退出", true, None);
+            let _ = menu.append(&show);
+            let _ = menu.append(&sep);
+            let _ = menu.append(&lyrics);
+            let _ = menu.append(&sep);
+            let _ = menu.append(&quit);
+
+            let tray = TrayIconBuilder::new()
+                .with_menu(Box::new(menu))
+                .with_tooltip("Mineradio")
+                .with_icon(icon)
+                .build()
+                .ok()?;
+
+            let show_flag = Arc::new(AtomicBool::new(false));
+            let quit_flag = Arc::new(AtomicBool::new(false));
+            let lyrics_flag = Arc::new(AtomicBool::new(false));
+            std::thread::spawn(move || {
+                loop {
+                    for event in MenuEvent::receiver().try_iter() {
+                        let text = event.id.0.clone();
+                        match text.as_str() {
+                            "显示 Mineradio" => show_flag.store(true, Ordering::Relaxed),
+                            "桌面歌词" => lyrics_flag.store(true, Ordering::Relaxed),
+                            "退出" => quit_flag.store(true, Ordering::Relaxed),
+                            _ => {}
+                        }
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(120));
+                }
+            });
+
+            Some(Self {
+                _tray: tray,
+                show: show_flag,
+                quit: quit_flag,
+            })
+        }
+
+        pub fn handle_events(&self) {
+            if self.quit.swap(false, Ordering::Relaxed) {
+                std::process::exit(0);
+            }
+            let _ = self.show.swap(false, Ordering::Relaxed);
+        }
     }
 }
 
