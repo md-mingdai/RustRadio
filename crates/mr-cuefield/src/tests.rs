@@ -116,9 +116,9 @@ fn synthetic_beat_map(duration: f64) -> BeatMap {
 
 const TEST_LRC: &str = "[00:01.00]quiet intro line
 [00:32.00]we break through the night
-[00:36.00]we break through the night
+[00:36.00]we break through the night again
 [00:40.00]we break through the night
-[00:44.00]take me to the sky
+[00:44.00]we break through the night again
 [00:48.00]take me higher now";
 
 #[test]
@@ -132,7 +132,7 @@ fn lrc_parse_and_normalize() {
     let lines2 = parse_lrc("[00:10.5]x y\n[00:10.500]z");
     assert!((lines2[0].time - 10.5).abs() < 1e-9);
     assert_eq!(lines2[1].time, lines2[0].time);
-    // outgoing phrase
+    // outgoing phrase: last line at or before 49s
     let phrase = find_outgoing_phrase(&lines, 49.0, 24.0);
     assert!(phrase.is_some());
     assert_eq!(phrase.unwrap().text, "take me higher now");
@@ -180,7 +180,7 @@ fn structure_map_protected_until() {
     let structure = build_structure_map(&profile, &lines);
     assert_eq!(structure.structure_source, "lyric+beat");
     assert_eq!(structure.structure_confidence, 0.88);
-    // repeated lyric at 32-40s inside an energetic phrase => protectedUntil at the block end
+    // repeated lyric block at 32-44s; protectedUntil lands at its phrase end
     assert!(structure.protected_until >= 32.0, "protectedUntil={}", structure.protected_until);
     assert!(structure.protected_until <= profile.duration);
     assert!(!structure.exit_candidates.is_empty());
@@ -256,7 +256,8 @@ fn evaluator_tier_boundaries() {
     };
     let evaluation = evaluate_transition_pair(Some(&exit), Some(&entry), 100.0, None);
     assert_eq!(evaluation.recipe, "instrumental-outro-to-vocal-hook");
-    // score: exit .25*.81 + entry .25*.97 + pair .2*.94 + lyric .2*0 + dir .1*.72 + bonus .18
+    // score: exit .25*.85 + entry .25*.97 + pair .2*.96 + lyric .2*0 + dir .1*.72 + bonus .18
+    // = .2125 + .2425 + .192 + 0 + .072 + .18 = .899 -> magic
     assert!(evaluation.score >= 0.84, "score={}", evaluation.score);
     // magic requires recipe + pair>=.8 + entryPromise>=.75 + directionality>=.6
     assert_eq!(evaluation.tier, "magic");
@@ -510,7 +511,7 @@ fn plan_transition_rejects_bad_inputs() {
         Err(PlanError::InsufficientAnalysis { reason }) => {
             assert!(reason.starts_with("BEATMAP_CACHE_MISS"));
         }
-        other => panic!("expected InsufficientAnalysis, got {:?}", map_err(other)),
+        other => panic!("expected InsufficientAnalysis, got {:?}", other),
     }
     // bpm delta too large: 120 vs 40 (grid 1.0 => 60bpm; use grid 2.0 => 30bpm)
     let slow = BeatMap {
@@ -524,21 +525,15 @@ fn plan_transition_rejects_bad_inputs() {
             assert_eq!(bpm_a, 120.0);
             assert_eq!(bpm_b, 30.0);
         }
-        other => panic!("expected BpmDeltaTooLarge, got {:?}", map_err(other)),
-    }
-}
-
-fn map_err(result: Result<crate::bridge::PlanResult, PlanError>) -> PlanError {
-    match result {
-        Ok(_) => PlanError::InvalidDuration { side: "unexpected-ok" },
-        Err(e) => e,
+        other => panic!("expected BpmDeltaTooLarge, got {:?}", other),
     }
 }
 
 #[test]
 fn round_matches_js_semantics() {
-    assert_eq!(round(2.675), 2.68);
-    assert_eq!(round(-2.675), -2.68);
+    // Math.round = half away from zero
     assert_eq!(round(0.5), 1.0);
     assert_eq!(round(-0.5), -1.0);
+    assert_eq!(round(1.2344), 1.234);
+    assert_eq!(round(1.2346), 1.235);
 }

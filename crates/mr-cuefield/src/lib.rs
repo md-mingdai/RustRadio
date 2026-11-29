@@ -21,10 +21,9 @@ pub mod types;
 #[cfg(test)]
 mod tests;
 
-pub use adapter::{BeatMap, CameraBeat};
+pub use adapter::{BeatMap, CameraBeat, ExitBias};
 pub use bridge::{
-    plan_transition, AnalysisSummary, ChosenPlan, ExitBias, PlanError, PlanResult,
-    TransitionRequest,
+    plan_transition, AnalysisSummary, ChosenPlan, PlanError, PlanResult, TransitionRequest,
 };
 pub use types::{
     Candidate, CueProfile, Evaluation, RoutePolicy, StructureMap, TimelineAction, TrackMeta,

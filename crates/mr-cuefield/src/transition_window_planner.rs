@@ -9,9 +9,39 @@ use crate::numeric::{ceil_millisecond, clamp01, floor_millisecond, round};
 use crate::recipe_planner::{plan_recipe_candidates, RecipeCandidate, RecipePlanOptions};
 use crate::section_candidates::{score_candidate_pair, score_exit, score_late_exit, ScoredPair};
 use crate::transition_router::RoutePolicy;
-use crate::types::{Candidate, CueProfile, StructureMap, TimelineAction, TrackMeta, Window};
+use crate::types::{Candidate, CueProfile, Evaluation, StructureMap, TimelineAction, TrackMeta, Window};
 
 pub const MINIMUM_TERMINAL_OVERLAP: f64 = 2.2;
+
+/// Blank candidate for synthesizing structural placeholders.
+pub trait DefaultCandidate {
+    fn default_candidate() -> Self;
+}
+impl DefaultCandidate for Candidate {
+    fn default_candidate() -> Self {
+        Candidate {
+            kind: String::new(),
+            role: String::new(),
+            source: String::new(),
+            time: f64::NAN,
+            confidence: 0.0,
+            text: String::new(),
+            resolves_to: None,
+            energy_before: 0.0,
+            energy_after: 0.0,
+            vocal_density: 0.0,
+            low_density: 0.0,
+            beat_stability: 0.0,
+            play_from: 0.0,
+            landing_at: f64::NAN,
+            landing_type: String::new(),
+            evidence: None,
+            exit_ratio: 0.0,
+            late_penalty: 0.0,
+            repeats: 0,
+        }
+    }
+}
 
 pub fn clamp(value: f64) -> f64 {
     clamp01(value)
@@ -153,12 +183,18 @@ pub fn trusted_structure_hook_entries(structure: &StructureMap) -> Vec<Candidate
                     .map(|r| r.kind.to_lowercase() == "hook" || r.kind.to_lowercase() == "chorus")
                     .unwrap_or(false)
                 && direct_hooks.iter().any(|hook| {
-                    candidate
-                        .resolves_to
-                        .map(|r| Candidate { time: r.time, ..Default::default_candidate() })
-                        .map(|fake| same_landing(&fake, hook))
-                        .unwrap_or(false)
-                        && same_landing(candidate, hook)
+                    let resolves_time = candidate.resolves_to.map(|r| r.time);
+                    let resolves_matches = resolves_time
+                        .map(|time| {
+                            let fake = Candidate {
+                                landing_at: time,
+                                time,
+                                ..DefaultCandidate::default_candidate()
+                            };
+                            same_landing(&fake, hook)
+                        })
+                        .unwrap_or(false);
+                    resolves_matches && same_landing(candidate, hook)
                 })
         })
         .copied()
@@ -403,8 +439,10 @@ pub fn is_anchored_landing(landing_kind_value: &str) -> bool {
     ["hook", "intro", "drop"].contains(&landing_kind_value)
 }
 
-pub struct TransitionStartOffset;
-pub fn transition_start_offset(window_transition_start: Option<f64>, audible_start: Option<f64>) -> Option<f64> {
+pub fn transition_start_offset(
+    window_transition_start: Option<f64>,
+    audible_start: Option<f64>,
+) -> Option<f64> {
     match window_transition_start {
         Some(explicit) if explicit.is_finite() => Some(explicit),
         _ => audible_start,
@@ -1389,6 +1427,7 @@ pub fn choose_transition_window(inputs: &PlanInputs) -> WindowPlan {
                     recent_recipes: &recent_recipes,
                 },
             );
+            let _ = &recipe_entry;
             for candidate in &recipe_plan.candidates {
                 if !recipe_candidate_allowed_by_route(candidate, &policy) {
                     continue;
@@ -1524,32 +1563,3 @@ pub fn exit_bias_score(bias: crate::bridge::ExitBias, candidate: &Candidate, dur
 }
 
 use serde::Serialize;
-
-trait DefaultCandidate {
-    fn default_candidate() -> Self;
-}
-impl DefaultCandidate for Candidate {
-    fn default_candidate() -> Self {
-        Candidate {
-            kind: String::new(),
-            role: String::new(),
-            source: String::new(),
-            time: f64::NAN,
-            confidence: 0.0,
-            text: String::new(),
-            resolves_to: None,
-            energy_before: 0.0,
-            energy_after: 0.0,
-            vocal_density: 0.0,
-            low_density: 0.0,
-            beat_stability: 0.0,
-            play_from: 0.0,
-            landing_at: f64::NAN,
-            landing_type: String::new(),
-            evidence: None,
-            exit_ratio: 0.0,
-            late_penalty: 0.0,
-            repeats: 0,
-        }
-    }
-}

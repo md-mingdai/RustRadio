@@ -97,8 +97,7 @@ fn add_energy_candidates(candidates: &mut Vec<Candidate>, beats: &[Beat], durati
             .iter()
             .filter(|(_, t, _)| *t < rise_time)
             .min_by(|a, b| {
-                (a.2 - b.2)
-                    .partial_cmp(&0.0)
+                a.2.partial_cmp(&b.2)
                     .unwrap_or(std::cmp::Ordering::Equal)
                     .then(a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal))
             });

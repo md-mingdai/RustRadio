@@ -7,10 +7,10 @@
 //! Error codes ported: BEATMAP_CACHE_MISS / INVALID_DURATION /
 //! BPM_DELTA_TOO_LARGE / TERMINAL_RESCUE_* surface as PlanError variants.
 
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use sha1::{Digest, Sha1};
 
-use crate::adapter::{normalize_beat_map, BeatMap};
+use crate::adapter::{normalize_beat_map, BeatMap, ExitBias};
 use crate::contracts::{resolve_listening_floor, LANDING_TOLERANCE_SEC};
 use crate::cue_profile::{build_cue_profile, CueProfileInput};
 use crate::lrc_anchors::{parse_lrc, LrcLine};
@@ -24,17 +24,8 @@ use crate::types::{Candidate, RoutePolicy, TimelineAction, TrackMeta};
 
 pub const MAX_BPM_DELTA_RATIO: f64 = 0.5;
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub enum ExitBias {
-    Late,
-    Neutral,
-}
-
-impl Default for ExitBias {
-    fn default() -> Self {
-        ExitBias::Late
-    }
-}
+// Canonical ExitBias lives in adapter; re-exported here for the request API.
+pub use crate::adapter::ExitBias;
 
 #[derive(Debug, Clone)]
 pub struct TransitionRequest<'a> {
@@ -291,13 +282,10 @@ pub fn plan_transition(req: &TransitionRequest) -> Result<PlanResult, PlanError>
         max_bpm_delta_ratio: MAX_BPM_DELTA_RATIO,
     };
     let mut to_filtered = to.clone();
-    let before = to_filtered.structure_map.entry_candidates.len();
     to_filtered
         .structure_map
         .entry_candidates
         .retain(|candidate| candidate.time <= max_entry_time + LANDING_TOLERANCE_SEC);
-    let _ = before;
-
     let mut window_plan = choose_transition_window(&crate::transition_window_planner::PlanInputs {
         from_analysis: &from,
         to_analysis: &to_filtered,
@@ -452,7 +440,7 @@ pub fn chosen_entry_landing_kind(result: &PlanResult) -> String {
                     kind: point.kind.clone(),
                     source: point.source.clone(),
                     landing_type: point.landing_type.clone(),
-                    ..Default::default()
+                    ..crate::transition_window_planner::DefaultCandidate::default_candidate()
                 })
             }
         }
