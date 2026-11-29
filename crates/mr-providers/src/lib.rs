@@ -15,9 +15,11 @@ use reqwest::header::{REFERER, SET_COOKIE, USER_AGENT};
 use serde_json::{json, Value};
 
 pub mod kugou;
+pub mod qishui;
 pub mod qq;
 
 use kugou::{KugouProvider, KugouTrack};
+use qishui::QishuiProvider;
 use qq::{QqProvider, QqTrack};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -25,6 +27,7 @@ pub enum Source {
     Netease,
     Qq,
     Kugou,
+    Qishui,
 }
 
 impl Source {
@@ -33,6 +36,7 @@ impl Source {
             Source::Netease => "NE",
             Source::Qq => "QQ",
             Source::Kugou => "KG",
+            Source::Qishui => "QS",
         }
     }
 }
@@ -162,6 +166,7 @@ struct Netease {
     events: Option<Sender<ProviderEvent>>,
     qq: QqProvider,
     kugou: KugouProvider,
+    qishui: QishuiProvider,
 }
 
 impl Netease {
@@ -189,6 +194,7 @@ impl Netease {
             events: None,
             qq: QqProvider::new(),
             kugou: KugouProvider::new(),
+            qishui: QishuiProvider::new(),
         }
     }
 
@@ -206,30 +212,57 @@ impl Netease {
                 }
             }
             ProviderCmd::Play { track, quality } => {
-                let (url, referer) = match track.source {
+                let (url, referer, out_track) = match track.source {
                     Source::Netease => (
                         self.song_url(&track.id, &quality).await?,
                         "https://music.163.com/",
+                        track.clone(),
                     ),
                     Source::Qq => {
                         let qt = qq_track_from(&track);
-                        (self.qq.song_url(&qt).await?, "https://y.qq.com/")
+                        (
+                            self.qq.song_url(&qt).await?,
+                            "https://y.qq.com/",
+                            track.clone(),
+                        )
                     }
                     Source::Kugou => {
                         let kt = kugou_track_from(&track);
-                        (self.kugou.song_url(&kt).await?, "https://www.kugou.com/")
+                        (
+                            self.kugou.song_url(&kt).await?,
+                            "https://www.kugou.com/",
+                            track.clone(),
+                        )
+                    }
+                    Source::Qishui => {
+                        // The public catalogue has no stream; match the same
+                        // title/artist on NetEase (original auto fallback).
+                        let query = format!("{} {}", track.title, track.artist);
+                        let candidates = self.search_netease(&query, 5).await?;
+                        let best = candidates
+                            .into_iter()
+                            .find(|c| {
+                                c.title.eq_ignore_ascii_case(&track.title)
+                                    || c.title.contains(&track.title)
+                                    || track.title.contains(&c.title)
+                            })
+                            .ok_or_else(|| {
+                                anyhow!("汽水音乐播放需登录，且未找到可替换的其他音源")
+                            })?;
+                        let url = self.song_url(&best.id, &quality).await?;
+                        (url, "https://music.163.com/", best)
                     }
                 };
-                tracing::info!(url = %url, source = ?track.source, "resolved stream");
+                tracing::info!(url = %url, source = ?out_track.source, "resolved stream");
                 let bytes = self.download_with(&url, referer).await?;
-                let cover = if let Some(cover_url) = &track.cover_url {
+                let cover = if let Some(cover_url) = &out_track.cover_url {
                     self.download_with(cover_url, referer).await.ok()
                 } else {
                     None
                 };
                 if let Some(ev) = ev {
                     let _ = ev.send(ProviderEvent::Audio {
-                        track,
+                        track: out_track,
                         bytes,
                         quality,
                         cover,
@@ -241,6 +274,17 @@ impl Netease {
                     Source::Netease => self.lyric(&track.id).await?,
                     Source::Qq => self.qq.lyric(&track.id).await?,
                     Source::Kugou => self.kugou.lyric(&kugou_track_from(&track)).await?,
+                    Source::Qishui => {
+                        let candidates = self
+                            .search_netease(&format!("{} {}", track.title, track.artist), 5)
+                            .await?;
+                        match candidates.into_iter().find(|c| {
+                            c.title.contains(&track.title) || track.title.contains(&c.title)
+                        }) {
+                            Some(best) => self.lyric(&best.id).await?,
+                            None => anyhow::bail!("汽水音乐暂无歌词"),
+                        }
+                    }
                 };
                 if let Some(ev) = ev {
                     let _ = ev.send(ProviderEvent::Lyric(lrc));
@@ -593,6 +637,22 @@ impl Netease {
                 .map(|t| Track {
                     id: t.hash,
                     source: Source::Kugou,
+                    media_mid: None,
+                    title: t.title,
+                    artist: t.artist,
+                    album: t.album,
+                    duration_secs: t.duration_secs,
+                    cover_url: t.cover_url,
+                })
+                .collect()),
+            Source::Qishui => Ok(self
+                .qishui
+                .search(keywords, limit)
+                .await?
+                .into_iter()
+                .map(|t| Track {
+                    id: t.id,
+                    source: Source::Qishui,
                     media_mid: None,
                     title: t.title,
                     artist: t.artist,

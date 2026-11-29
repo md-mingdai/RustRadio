@@ -5,6 +5,9 @@ use std::sync::Arc;
 use egui::{Align2, Color32, FontId, Pos2, Rect, Sense};
 use global_hotkey::hotkey::{Code, HotKey, Modifiers};
 use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
+use lofty::file::TaggedFileExt;
+use lofty::probe::Probe;
+use lofty::tag::Accessor;
 use mr_scene::camera::OrbitCamera;
 use mr_scene::{AudioLevels, CoverPixels, SceneCallback, SceneFrame, SceneFx, SceneMode};
 
@@ -573,10 +576,7 @@ impl AppCore {
                 let source = match self.ui.search_mode {
                     2 => Some(mr_providers::Source::Qq),
                     3 => Some(mr_providers::Source::Kugou),
-                    4 => {
-                        self.ui.toast("汽水音乐搜索将在后续版本接入");
-                        None
-                    }
+                    4 => Some(mr_providers::Source::Qishui),
                     _ => Some(mr_providers::Source::Netease),
                 };
                 if let (Some(source), Some(p)) = (source, &self.provider) {
@@ -690,10 +690,25 @@ impl AppCore {
         };
         match engine.load_file(path) {
             Ok(duration) => {
-                let title = path
+                let mut title = path
                     .file_stem()
                     .map(|s| s.to_string_lossy().to_string())
                     .unwrap_or_else(|| "本地音乐".to_string());
+                let mut artist = "本地音乐".to_string();
+                if let Ok(tagged) = Probe::open(path).and_then(|probe| probe.read()) {
+                    if let Some(tag) = tagged.primary_tag().or_else(|| tagged.first_tag()) {
+                        if let Some(t) = tag.title() {
+                            if !t.trim().is_empty() {
+                                title = t.to_string();
+                            }
+                        }
+                        if let Some(a) = tag.artist() {
+                            if !a.trim().is_empty() {
+                                artist = a.to_string();
+                            }
+                        }
+                    }
+                }
                 let hue = (path.to_string_lossy().bytes().fold(0u32, |a, b| {
                     a.wrapping_mul(31).wrapping_add(b as u32)
                 }) % 360) as f32
@@ -701,7 +716,7 @@ impl AppCore {
                 let idx = self.ui.active.min(self.ui.queue.len().saturating_sub(1));
                 self.ui.queue[idx] = ui::DemoTrack {
                     title: title.clone(),
-                    artist: "本地音乐".to_string(),
+                    artist,
                     duration: duration.max(1.0) as u32,
                     hue,
                     source: "LOCAL",
