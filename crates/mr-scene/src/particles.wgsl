@@ -142,10 +142,10 @@ fn vs_main(in: VsIn, @builtin(vertex_index) vi: u32) -> VsOut {
         let ta = g.twist * pos.z * 0.6;
         let cs = cos(ta);
         let sn = sin(ta);
-        pos.xy = vec2<f32>(pos.x * cs - pos.y * sn, pos.x * sn + pos.y * cs);
+        pos = vec3<f32>(pos.x * cs - pos.y * sn, pos.x * sn + pos.y * cs, pos.z);
     }
     let jdir = vec2<f32>(cos(in.rand * 6.2831), sin(in.rand * 6.2831));
-    pos.xy += jdir * g.scatter * (0.05 + g.treble * 0.10);
+    pos += vec3<f32>(jdir.x, jdir.y, 0.0) * g.scatter * (0.05 + g.treble * 0.10);
 
     let source_lum = dot(max(color, vec3<f32>(0.0)), vec3<f32>(0.299, 0.587, 0.114));
     let black_guard = 1.0 - smoothstep(0.025, 0.115, source_lum);
@@ -169,7 +169,8 @@ fn vs_main(in: VsIn, @builtin(vertex_index) vi: u32) -> VsOut {
     let audio_boost = 1.0 + edge_boost * 0.55 + g.beat * 0.30;
     let sz_px = clamp(depth_size * audio_boost, 1.05, 4.95) * g.pixel * g.point_scale;
     var out: VsOut;
-    clip.xy += corner * (sz_px * 2.0 / max(g.resolution, vec2<f32>(1.0, 1.0))) * clip.w;
+    let offset = corner * (sz_px * 2.0 / max(g.resolution, vec2<f32>(1.0, 1.0))) * clip.w;
+    clip = vec4<f32>(clip.x + offset.x, clip.y + offset.y, clip.z, clip.w);
     out.clip = clip;
     out.color = color;
     out.bright = bright;
