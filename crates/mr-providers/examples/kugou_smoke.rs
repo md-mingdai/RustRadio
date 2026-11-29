@@ -23,9 +23,10 @@ fn main() {
         let provider = kugou::KugouProvider::new();
 
         // Kugou's guest search intermittently returns `total: 0` for CJK
-        // queries (server-side rate limiting); retry a few times.
+        // queries (server-side rate limiting); retry with spacing until the
+        // server yields a non-empty page.
         let mut tracks = Vec::new();
-        for attempt in 0..4 {
+        for attempt in 0..8u32 {
             match provider.search(&keyword, 10).await {
                 Ok(list) if !list.is_empty() => {
                     tracks = list;
@@ -33,11 +34,11 @@ fn main() {
                 }
                 Ok(_) => {
                     eprintln!("SEARCH_EMPTY attempt={attempt}");
-                    tokio::time::sleep(std::time::Duration::from_millis(700)).await;
+                    tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
                 }
                 Err(err) => {
                     eprintln!("SEARCH_ERROR attempt={attempt} {err:#}");
-                    tokio::time::sleep(std::time::Duration::from_millis(700)).await;
+                    tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
                 }
             }
         }
