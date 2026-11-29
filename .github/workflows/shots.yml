@@ -47,8 +47,11 @@ jobs:
           mkdir -p out
           for t in 0.8 3.2 5.2; do
             cargo run --release --locked -p mr-shot -- \
-              --size 1600x900 --time "$t" --out "out/splash-$t.png"
+              --scenario splash --size 1600x900 --time "$t" \
+              --out "out/splash-$t.png"
           done
+          cargo run --release --locked -p mr-shot -- \
+            --scenario main --size 1600x900 --time 3.2 --out out/main-3.2.png
 
       - uses: actions/upload-artifact@v4
         if: always()

@@ -1,55 +1,242 @@
 //! GPU scene runtime for RustRadio.
 //!
-//! M0 renders the original Mineradio splash shader into an offscreen
-//! `Rgba16Float` target and blits it into egui's render pass. Later milestones
-//! extend this module with the ordered transparent scene (particles, skull,
-//! lyrics, shelf) and the backdrop blur chain used by the glass panels.
+//! M1 draws the splash and the first real scene slice: the album-background
+//! star field plus the "emily / silk" cover-particle stage. Later milestones
+//! add the remaining presets, the skull point cloud, the lyric stage, the
+//! playlist shelf and the glass blur chain.
+
+pub mod camera;
+pub mod cover;
+
+pub use camera::OrbitCamera;
+pub use cover::CoverPixels;
+
+use std::sync::Arc;
 
 use egui_wgpu::wgpu;
 use egui_wgpu::wgpu::util::DeviceExt as _;
 use egui_wgpu::{CallbackResources, CallbackTrait, RenderState, ScreenDescriptor};
 
 pub const SCENE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
+pub const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+
+const COVER_SIZE: u32 = 512;
+const EDGE_SIZE: u32 = 256;
+const DOT_SIZE: u32 = 64;
+const DEFAULT_GRID: u32 = 183;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum SceneMode {
+    Splash,
+    Main,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct AudioLevels {
+    pub bass: f32,
+    pub mid: f32,
+    pub treble: f32,
+    pub beat: f32,
+    pub energy: f32,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct SceneFx {
+    pub intensity: f32,
+    pub point_scale: f32,
+    pub speed: f32,
+    pub twist: f32,
+    pub color_boost: f32,
+    pub scatter: f32,
+    pub depth: f32,
+    pub tint: [f32; 3],
+    pub tint_strength: f32,
+    pub particle_dim: f32,
+    pub backdrop_adapt: f32,
+    pub cover_resolution: f32,
+    pub bg_fade: f32,
+    pub color_mix: f32,
+    pub has_cover: f32,
+}
+
+impl Default for SceneFx {
+    fn default() -> Self {
+        Self {
+            intensity: 0.85,
+            point_scale: 1.0,
+            speed: 1.0,
+            twist: 0.0,
+            color_boost: 1.1,
+            scatter: 0.0,
+            depth: 0.2,
+            tint: [0.62, 0.72, 0.81],
+            tint_strength: 0.0,
+            particle_dim: 1.0,
+            backdrop_adapt: 0.72,
+            cover_resolution: 1.55,
+            bg_fade: 0.2,
+            color_mix: 1.0,
+            has_cover: 1.0,
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct SceneFrame {
+    pub mode: SceneMode,
+    pub time: f32,
+    pub camera: OrbitCamera,
+    pub audio: AudioLevels,
+    pub fx: SceneFx,
+    pub cover: Option<Arc<CoverPixels>>,
+    pub star_opacity: f32,
+    pub preset: u32,
+}
+
+impl Default for SceneFrame {
+    fn default() -> Self {
+        Self {
+            mode: SceneMode::Splash,
+            time: 0.0,
+            camera: OrbitCamera::default(),
+            audio: AudioLevels::default(),
+            fx: SceneFx::default(),
+            cover: None,
+            star_opacity: 0.34,
+            preset: 0,
+        }
+    }
+}
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, bytemuck::Pod, bytemuck::Zeroable)]
-pub struct FrameUniform {
-    pub resolution: [f32; 2],
-    pub time: f32,
-    pub _pad: f32,
+struct FrameUniform {
+    resolution: [f32; 2],
+    time: f32,
+    _pad: f32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, bytemuck::Pod, bytemuck::Zeroable)]
+struct BgUniform {
+    resolution: [f32; 2],
+    time: f32,
+    bass: f32,
+    treble: f32,
+    beat: f32,
+    opacity: f32,
+    _pad0: f32,
+    _pad1: f32,
+    _pad2: f32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, bytemuck::Pod, bytemuck::Zeroable)]
+struct ParticleUniform {
+    view_proj: [[f32; 4]; 4],
+    resolution: [f32; 2],
+    time: f32,
+    pixel: f32,
+    bass: f32,
+    mid: f32,
+    treble: f32,
+    beat: f32,
+    energy: f32,
+    intensity: f32,
+    depth: f32,
+    point_scale: f32,
+    speed: f32,
+    twist: f32,
+    color_boost: f32,
+    scatter: f32,
+    cover_res: f32,
+    bg_fade: f32,
+    color_mix: f32,
+    has_cover: f32,
+    has_depth: f32,
+    edge_enabled: f32,
+    particle_dim: f32,
+    alpha: f32,
+    backdrop_adapt: f32,
+    ripple_count: f32,
+    tint_strength: f32,
+    _pad0: f32,
+    tint: [f32; 4],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, bytemuck::Pod, bytemuck::Zeroable)]
+struct ParticleInstance {
+    pos: [f32; 3],
+    uv: [f32; 2],
+    rand: f32,
 }
 
 pub struct SceneResources {
-    pub size: [u32; 2],
-    pub scene_tex: wgpu::Texture,
-    pub scene_view: wgpu::TextureView,
-    pub blit_bg: wgpu::BindGroup,
-    pub blit_bgl: wgpu::BindGroupLayout,
-    pub blit_pipeline: wgpu::RenderPipeline,
-    pub sampler: wgpu::Sampler,
-    pub splash_pipeline: wgpu::RenderPipeline,
-    pub splash_bg: wgpu::BindGroup,
-    pub uniform_buf: wgpu::Buffer,
+    size: [u32; 2],
+    scene_tex: wgpu::Texture,
+    scene_view: wgpu::TextureView,
+    depth_tex: wgpu::Texture,
+    depth_view: wgpu::TextureView,
+
+    sampler: wgpu::Sampler,
+    blit_bgl: wgpu::BindGroupLayout,
+    blit_pipeline: wgpu::RenderPipeline,
+    blit_bg: wgpu::BindGroup,
+
+    splash_pipeline: wgpu::RenderPipeline,
+    splash_bg: wgpu::BindGroup,
+    splash_uniform: wgpu::Buffer,
+
+    bg_pipeline: wgpu::RenderPipeline,
+    bg_bg: wgpu::BindGroup,
+    bg_uniform: wgpu::Buffer,
+
+    particle_pipeline: wgpu::RenderPipeline,
+    particle_bgl: wgpu::BindGroupLayout,
+    particle_bg: wgpu::BindGroup,
+    particle_uniform: wgpu::Buffer,
+    particle_buffer: wgpu::Buffer,
+    particle_count: u32,
+
+    cover_tex: wgpu::Texture,
+    cover_view: wgpu::TextureView,
+    prev_tex: wgpu::Texture,
+    prev_view: wgpu::TextureView,
+    edge_tex: wgpu::Texture,
+    edge_view: wgpu::TextureView,
+    dot_tex: wgpu::Texture,
+    dot_view: wgpu::TextureView,
+    cover_rev: u64,
 }
 
-/// Register the scene resources inside an `egui_wgpu::Renderer`.
 pub fn install(
     renderer: &mut egui_wgpu::Renderer,
     device: &wgpu::Device,
+    queue: &wgpu::Queue,
     target_format: wgpu::TextureFormat,
 ) {
     renderer
         .callback_resources
-        .insert(SceneResources::new(device, target_format));
+        .insert(SceneResources::new(device, queue, target_format));
 }
 
 pub fn install_in_render_state(rs: &RenderState) {
     let mut renderer = rs.renderer.write();
-    install(&mut renderer, &rs.device, rs.target_format);
+    install(&mut renderer, &rs.device, &rs.queue, rs.target_format);
 }
 
 impl SceneResources {
-    fn new(device: &wgpu::Device, target_format: wgpu::TextureFormat) -> Self {
+    fn new(device: &wgpu::Device, queue: &wgpu::Queue, target_format: wgpu::TextureFormat) -> Self {
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("mr.linear.clamp"),
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::MipmapFilterMode::Linear,
+            ..Default::default()
+        });
+
+        // --- blit pipeline (scene texture -> egui pass) ---
         let blit_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("mr.blit.bgl"),
             entries: &[
@@ -71,35 +258,21 @@ impl SceneResources {
                 },
             ],
         });
-
         let blit_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("mr.blit"),
             source: wgpu::ShaderSource::Wgsl(include_str!("blit.wgsl").into()),
         });
-        let blit_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("mr.blit.layout"),
-            bind_group_layouts: &[Some(&blit_bgl)],
-            immediate_size: 0,
-        });
+        let blit_layout = pipeline_layout(device, "mr.blit.layout", &[Some(&blit_bgl)]);
+        let blit_targets = [Some(wgpu::ColorTargetState {
+            format: target_format,
+            blend: Some(wgpu::BlendState::REPLACE),
+            write_mask: wgpu::ColorWrites::ALL,
+        })];
         let blit_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("mr.blit.pipeline"),
             layout: Some(&blit_layout),
-            vertex: wgpu::VertexState {
-                module: &blit_shader,
-                entry_point: Some("vs_main"),
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-                buffers: &[],
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &blit_shader,
-                entry_point: Some("fs_main"),
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: target_format,
-                    blend: Some(wgpu::BlendState::REPLACE),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
+            vertex: vertex_state(&blit_shader, "vs_main", &[]),
+            fragment: Some(fragment_state(&blit_shader, "fs_main", &blit_targets)),
             primitive: wgpu::PrimitiveState::default(),
             depth_stencil: None,
             multisample: wgpu::MultisampleState::default(),
@@ -107,94 +280,259 @@ impl SceneResources {
             cache: None,
         });
 
+        let (scene_tex, scene_view) = create_scene_target(device, 16, 16);
+        let (depth_tex, depth_view) = create_depth_target(device, 16, 16);
+        let blit_bg = make_blit_bg(device, &blit_bgl, &scene_view, &sampler);
+
+        // --- splash pipeline ---
         let splash_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("mr.splash"),
             source: wgpu::ShaderSource::Wgsl(include_str!("splash.wgsl").into()),
         });
-        let splash_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("mr.splash.bgl"),
-            entries: &[wgpu::BindGroupLayoutEntry {
-                binding: 0,
-                visibility: wgpu::ShaderStages::FRAGMENT,
-                ty: wgpu::BindingType::Buffer {
-                    ty: wgpu::BufferBindingType::Uniform,
-                    has_dynamic_offset: false,
-                    min_binding_size: None,
-                },
-                count: None,
-            }],
-        });
-        let splash_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("mr.splash.layout"),
-            bind_group_layouts: &[Some(&splash_bgl)],
-            immediate_size: 0,
-        });
+        let splash_bgl = uniform_bgl(device, "mr.splash.bgl");
+        let splash_layout = pipeline_layout(device, "mr.splash.layout", &[Some(&splash_bgl)]);
+        let splash_targets = [Some(wgpu::ColorTargetState {
+            format: SCENE_FORMAT,
+            blend: Some(wgpu::BlendState::REPLACE),
+            write_mask: wgpu::ColorWrites::ALL,
+        })];
         let splash_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("mr.splash.pipeline"),
             layout: Some(&splash_layout),
-            vertex: wgpu::VertexState {
-                module: &splash_shader,
-                entry_point: Some("vs_main"),
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-                buffers: &[],
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &splash_shader,
-                entry_point: Some("fs_main"),
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: SCENE_FORMAT,
-                    blend: Some(wgpu::BlendState::REPLACE),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
+            vertex: vertex_state(&splash_shader, "vs_main", &[]),
+            fragment: Some(fragment_state(&splash_shader, "fs_main", &splash_targets)),
             primitive: wgpu::PrimitiveState::default(),
             depth_stencil: None,
             multisample: wgpu::MultisampleState::default(),
             multiview_mask: None,
             cache: None,
         });
-
-        let uniform_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("mr.frame.uniform"),
-            contents: bytemuck::bytes_of(&FrameUniform {
+        let splash_uniform = create_uniform_buffer(
+            device,
+            "mr.splash.uniform",
+            &FrameUniform {
                 resolution: [0.0; 2],
                 time: 0.0,
                 _pad: 0.0,
-            }),
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-        });
+            },
+        );
         let splash_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("mr.splash.bg"),
             layout: &splash_bgl,
             entries: &[wgpu::BindGroupEntry {
                 binding: 0,
-                resource: uniform_buf.as_entire_binding(),
+                resource: splash_uniform.as_entire_binding(),
             }],
         });
 
-        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("mr.linear.clamp"),
-            mag_filter: wgpu::FilterMode::Linear,
-            min_filter: wgpu::FilterMode::Linear,
-            mipmap_filter: wgpu::MipmapFilterMode::Linear,
-            ..Default::default()
+        // --- background pipeline ---
+        let bg_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("mr.background"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("background.wgsl").into()),
+        });
+        let bg_bgl = uniform_bgl(device, "mr.background.bgl");
+        let bg_layout = pipeline_layout(device, "mr.background.layout", &[Some(&bg_bgl)]);
+        let bg_targets = [Some(wgpu::ColorTargetState {
+            format: SCENE_FORMAT,
+            blend: Some(wgpu::BlendState::REPLACE),
+            write_mask: wgpu::ColorWrites::ALL,
+        })];
+        let bg_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("mr.background.pipeline"),
+            layout: Some(&bg_layout),
+            vertex: vertex_state(&bg_shader, "vs_main", &[]),
+            fragment: Some(fragment_state(&bg_shader, "fs_main", &bg_targets)),
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: Some(always_depth()),
+            multisample: wgpu::MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+        let bg_uniform = create_uniform_buffer(
+            device,
+            "mr.background.uniform",
+            &BgUniform {
+                resolution: [0.0; 2],
+                time: 0.0,
+                bass: 0.0,
+                treble: 0.0,
+                beat: 0.0,
+                opacity: 0.34,
+                _pad0: 0.0,
+                _pad1: 0.0,
+                _pad2: 0.0,
+            },
+        );
+        let bg_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("mr.background.bg"),
+            layout: &bg_bgl,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: bg_uniform.as_entire_binding(),
+            }],
         });
 
-        let (scene_tex, scene_view) = create_target(device, 16, 16);
-        let blit_bg = make_blit_bg(device, &blit_bgl, &scene_view, &sampler);
+        // --- cover-particle pipeline ---
+        let particle_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("mr.particles"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("particles.wgsl").into()),
+        });
+        let particle_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("mr.particles.bgl"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+                texture_bgl_entry(1),
+                texture_bgl_entry(2),
+                texture_bgl_entry(3),
+                texture_bgl_entry(4),
+                wgpu::BindGroupLayoutEntry {
+                    binding: 5,
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+            ],
+        });
+        let particle_layout =
+            pipeline_layout(device, "mr.particles.layout", &[Some(&particle_bgl)]);
+        let particle_attrs = [
+            wgpu::VertexAttribute {
+                format: wgpu::VertexFormat::Float32x3,
+                offset: 0,
+                shader_location: 0,
+            },
+            wgpu::VertexAttribute {
+                format: wgpu::VertexFormat::Float32x2,
+                offset: 12,
+                shader_location: 1,
+            },
+            wgpu::VertexAttribute {
+                format: wgpu::VertexFormat::Float32,
+                offset: 20,
+                shader_location: 2,
+            },
+        ];
+        let particle_vb = wgpu::VertexBufferLayout {
+            array_stride: std::mem::size_of::<ParticleInstance>() as u64,
+            step_mode: wgpu::VertexStepMode::Instance,
+            attributes: &particle_attrs,
+        };
+        let particle_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("mr.particles.pipeline"),
+            layout: Some(&particle_layout),
+            vertex: vertex_state(&particle_shader, "vs_main", &[Some(particle_vb)]),
+            fragment: Some(wgpu::FragmentState {
+                module: &particle_shader,
+                entry_point: Some("fs_main"),
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: SCENE_FORMAT,
+                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: Some(always_depth()),
+            multisample: wgpu::MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+
+        let instances = build_particle_instances(DEFAULT_GRID);
+        let particle_count = instances.len() as u32;
+        let particle_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("mr.particles.instances"),
+            contents: bytemuck::cast_slice(&instances),
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+        });
+        let zero_particle: ParticleUniform = bytemuck::Zeroable::zeroed();
+        let particle_uniform =
+            create_uniform_buffer(device, "mr.particles.uniform", &zero_particle);
+
+        // --- textures ---
+        let (cover_tex, cover_view) = create_rgba_texture(device, "mr.cover", COVER_SIZE, COVER_SIZE);
+        let (prev_tex, prev_view) = create_rgba_texture(device, "mr.cover.prev", COVER_SIZE, COVER_SIZE);
+        let (edge_tex, edge_view) = create_rgba_texture(device, "mr.cover.edge", EDGE_SIZE, EDGE_SIZE);
+        let (dot_tex, dot_view) = create_rgba_texture(device, "mr.dot", DOT_SIZE, DOT_SIZE);
+        let dot = cover::dot_texture(DOT_SIZE);
+        write_rgba(queue, &dot_tex, DOT_SIZE, DOT_SIZE, &dot);
+        let zeros = vec![0u8; (COVER_SIZE * COVER_SIZE * 4) as usize];
+        write_rgba(queue, &cover_tex, COVER_SIZE, COVER_SIZE, &zeros);
+        write_rgba(queue, &prev_tex, COVER_SIZE, COVER_SIZE, &zeros);
+        let edge_zeros = vec![0u8; (EDGE_SIZE * EDGE_SIZE * 4) as usize];
+        write_rgba(queue, &edge_tex, EDGE_SIZE, EDGE_SIZE, &edge_zeros);
+
+        let particle_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("mr.particles.bg"),
+            layout: &particle_bgl,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: particle_uniform.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(&cover_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::TextureView(&prev_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: wgpu::BindingResource::TextureView(&edge_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: wgpu::BindingResource::TextureView(&dot_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 5,
+                    resource: wgpu::BindingResource::Sampler(&sampler),
+                },
+            ],
+        });
 
         Self {
             size: [16, 16],
             scene_tex,
             scene_view,
-            blit_bg,
+            depth_tex,
+            depth_view,
+            sampler,
             blit_bgl,
             blit_pipeline,
-            sampler,
+            blit_bg,
             splash_pipeline,
             splash_bg,
-            uniform_buf,
+            splash_uniform,
+            bg_pipeline,
+            bg_bg,
+            bg_uniform,
+            particle_pipeline,
+            particle_bgl,
+            particle_bg,
+            particle_uniform,
+            particle_buffer,
+            particle_count,
+            cover_tex,
+            cover_view,
+            prev_tex,
+            prev_view,
+            edge_tex,
+            edge_view,
+            dot_tex,
+            dot_view,
+            cover_rev: 0,
         }
     }
 
@@ -203,19 +541,222 @@ impl SceneResources {
         if self.size == size {
             return;
         }
-        let (tex, view) = create_target(device, size[0], size[1]);
+        let (tex, view) = create_scene_target(device, size[0], size[1]);
         self.scene_tex = tex;
         self.scene_view = view;
+        let (dtex, dview) = create_depth_target(device, size[0], size[1]);
+        self.depth_tex = dtex;
+        self.depth_view = dview;
         self.size = size;
         self.blit_bg = make_blit_bg(device, &self.blit_bgl, &self.scene_view, &self.sampler);
     }
+
+    fn upload_cover(&mut self, queue: &wgpu::Queue, cover: &CoverPixels) {
+        if cover.rev == self.cover_rev || cover.width != COVER_SIZE || cover.height != COVER_SIZE {
+            return;
+        }
+        write_rgba(queue, &self.cover_tex, COVER_SIZE, COVER_SIZE, &cover.rgba);
+        write_rgba(queue, &self.prev_tex, COVER_SIZE, COVER_SIZE, &cover.rgba);
+        let edge = cover::edge_texture(cover, EDGE_SIZE);
+        write_rgba(queue, &self.edge_tex, EDGE_SIZE, EDGE_SIZE, &edge);
+        self.cover_rev = cover.rev;
+    }
 }
 
-fn create_target(
-    device: &wgpu::Device,
-    width: u32,
-    height: u32,
-) -> (wgpu::Texture, wgpu::TextureView) {
+pub struct SceneCallback {
+    pub frame: Arc<SceneFrame>,
+}
+
+impl SceneCallback {
+    pub fn new(frame: SceneFrame) -> Self {
+        Self {
+            frame: Arc::new(frame),
+        }
+    }
+}
+
+impl CallbackTrait for SceneCallback {
+    fn prepare(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        screen: &ScreenDescriptor,
+        encoder: &mut wgpu::CommandEncoder,
+        resources: &mut CallbackResources,
+    ) -> Vec<wgpu::CommandBuffer> {
+        let res = resources
+            .get_mut::<SceneResources>()
+            .expect("mr_scene::install not called");
+        res.ensure_size(device, screen.size_in_pixels[0], screen.size_in_pixels[1]);
+        if let Some(cover) = &self.frame.cover {
+            res.upload_cover(queue, cover);
+        }
+
+        let width = res.size[0] as f32;
+        let height = res.size[1] as f32;
+        let aspect = width / height.max(1.0);
+
+        match self.frame.mode {
+            SceneMode::Splash => {
+                queue.write_buffer(
+                    &res.splash_uniform,
+                    0,
+                    bytemuck::bytes_of(&FrameUniform {
+                        resolution: [width, height],
+                        time: self.frame.time,
+                        _pad: 0.0,
+                    }),
+                );
+                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("mr.splash.pass"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: &res.scene_view,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    depth_stencil_attachment: None,
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
+                pass.set_pipeline(&res.splash_pipeline);
+                pass.set_bind_group(0, &res.splash_bg, &[]);
+                pass.draw(0..3, 0..1);
+            }
+            SceneMode::Main => {
+                let audio = self.frame.audio;
+                let fx = self.frame.fx;
+                queue.write_buffer(
+                    &res.bg_uniform,
+                    0,
+                    bytemuck::bytes_of(&BgUniform {
+                        resolution: [width, height],
+                        time: self.frame.time,
+                        bass: audio.bass,
+                        treble: audio.treble,
+                        beat: audio.beat,
+                        opacity: self.frame.star_opacity,
+                        _pad0: 0.0,
+                        _pad1: 0.0,
+                        _pad2: 0.0,
+                    }),
+                );
+                let vp = self.frame.camera.view_proj(aspect);
+                queue.write_buffer(
+                    &res.particle_uniform,
+                    0,
+                    bytemuck::bytes_of(&ParticleUniform {
+                        view_proj: vp.to_cols_array_2d(),
+                        resolution: [width, height],
+                        time: self.frame.time,
+                        pixel: 1.0,
+                        bass: audio.bass,
+                        mid: audio.mid,
+                        treble: audio.treble,
+                        beat: audio.beat,
+                        energy: audio.energy,
+                        intensity: fx.intensity,
+                        depth: fx.depth,
+                        point_scale: fx.point_scale,
+                        speed: fx.speed,
+                        twist: fx.twist,
+                        color_boost: fx.color_boost,
+                        scatter: fx.scatter,
+                        cover_res: fx.cover_resolution,
+                        bg_fade: fx.bg_fade,
+                        color_mix: fx.color_mix,
+                        has_cover: fx.has_cover,
+                        has_depth: 1.0,
+                        edge_enabled: 1.0,
+                        particle_dim: fx.particle_dim,
+                        alpha: 0.96,
+                        backdrop_adapt: fx.backdrop_adapt,
+                        ripple_count: 0.0,
+                        tint_strength: fx.tint_strength,
+                        _pad0: 0.0,
+                        tint: [fx.tint[0], fx.tint[1], fx.tint[2], 0.0],
+                    }),
+                );
+                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("mr.scene.pass"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: &res.scene_view,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                        view: &res.depth_view,
+                        depth_ops: Some(wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(1.0),
+                            store: wgpu::StoreOp::Store,
+                        }),
+                        stencil_ops: None,
+                    }),
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
+                pass.set_pipeline(&res.bg_pipeline);
+                pass.set_bind_group(0, &res.bg_bg, &[]);
+                pass.draw(0..3, 0..1);
+                pass.set_pipeline(&res.particle_pipeline);
+                pass.set_bind_group(0, &res.particle_bg, &[]);
+                pass.set_vertex_buffer(0, res.particle_buffer.slice(..));
+                pass.draw(0..6, 0..res.particle_count);
+            }
+        }
+        Vec::new()
+    }
+
+    fn paint(
+        &self,
+        _info: egui::PaintCallbackInfo,
+        render_pass: &mut wgpu::RenderPass<'static>,
+        resources: &CallbackResources,
+    ) {
+        let res = resources
+            .get::<SceneResources>()
+            .expect("mr_scene::install not called");
+        render_pass.set_pipeline(&res.blit_pipeline);
+        render_pass.set_bind_group(0, &res.blit_bg, &[]);
+        render_pass.draw(0..3, 0..1);
+    }
+}
+
+fn build_particle_instances(grid: u32) -> Vec<ParticleInstance> {
+    let grid = grid.max(2);
+    let mut out = Vec::with_capacity((grid * grid) as usize);
+    for y in 0..grid {
+        for x in 0..grid {
+            let u = (x as f32 + 0.5) / grid as f32;
+            let v = (y as f32 + 0.5) / grid as f32;
+            let px = (x as f32 / (grid - 1) as f32 - 0.5) * 4.8;
+            let py = (y as f32 / (grid - 1) as f32 - 0.5) * 4.8;
+            out.push(ParticleInstance {
+                pos: [px, py, 0.0],
+                uv: [u, v],
+                rand: hash11(x, y),
+            });
+        }
+    }
+    out
+}
+
+fn hash11(x: u32, y: u32) -> f32 {
+    let mut h = x.wrapping_mul(374_761_393) ^ y.wrapping_mul(668_265_263);
+    h = (h ^ (h >> 13)).wrapping_mul(1_274_126_177);
+    ((h ^ (h >> 16)) & 0xffff) as f32 / 65535.0
+}
+
+fn create_scene_target(device: &wgpu::Device, width: u32, height: u32) -> (wgpu::Texture, wgpu::TextureView) {
     let tex = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("mr.scene.hdr"),
         size: wgpu::Extent3d {
@@ -232,6 +773,71 @@ fn create_target(
     });
     let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
     (tex, view)
+}
+
+fn create_depth_target(device: &wgpu::Device, width: u32, height: u32) -> (wgpu::Texture, wgpu::TextureView) {
+    let tex = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("mr.scene.depth"),
+        size: wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: DEPTH_FORMAT,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+        view_formats: &[],
+    });
+    let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
+    (tex, view)
+}
+
+fn create_rgba_texture(
+    device: &wgpu::Device,
+    label: &str,
+    width: u32,
+    height: u32,
+) -> (wgpu::Texture, wgpu::TextureView) {
+    let tex = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some(label),
+        size: wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
+    (tex, view)
+}
+
+fn write_rgba(queue: &wgpu::Queue, tex: &wgpu::Texture, width: u32, height: u32, data: &[u8]) {
+    queue.write_texture(
+        wgpu::TexelCopyTextureInfo {
+            texture: tex,
+            mip_level: 0,
+            origin: wgpu::Origin3d::ZERO,
+            aspect: wgpu::TextureAspect::All,
+        },
+        data,
+        wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(width * 4),
+            rows_per_image: Some(height),
+        },
+        wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
+    );
 }
 
 fn make_blit_bg(
@@ -256,67 +862,87 @@ fn make_blit_bg(
     })
 }
 
-pub struct SplashCallback {
-    pub time: f32,
+fn uniform_bgl(device: &wgpu::Device, label: &str) -> wgpu::BindGroupLayout {
+    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some(label),
+        entries: &[wgpu::BindGroupLayoutEntry {
+            binding: 0,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Uniform,
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        }],
+    })
 }
 
-impl CallbackTrait for SplashCallback {
-    fn prepare(
-        &self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        screen: &ScreenDescriptor,
-        encoder: &mut wgpu::CommandEncoder,
-        resources: &mut CallbackResources,
-    ) -> Vec<wgpu::CommandBuffer> {
-        let res = resources
-            .get_mut::<SceneResources>()
-            .expect("mr_scene::install not called");
-        res.ensure_size(device, screen.size_in_pixels[0], screen.size_in_pixels[1]);
-        queue.write_buffer(
-            &res.uniform_buf,
-            0,
-            bytemuck::bytes_of(&FrameUniform {
-                resolution: [res.size[0] as f32, res.size[1] as f32],
-                time: self.time,
-                _pad: 0.0,
-            }),
-        );
-        {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("mr.scene.pass"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &res.scene_view,
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: None,
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
-            pass.set_pipeline(&res.splash_pipeline);
-            pass.set_bind_group(0, &res.splash_bg, &[]);
-            pass.draw(0..3, 0..1);
-        }
-        Vec::new()
+fn texture_bgl_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
+    wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+        ty: wgpu::BindingType::Texture {
+            sample_type: wgpu::TextureSampleType::Float { filterable: true },
+            view_dimension: wgpu::TextureViewDimension::D2,
+            multisampled: false,
+        },
+        count: None,
     }
+}
 
-    fn paint(
-        &self,
-        _info: egui::PaintCallbackInfo,
-        render_pass: &mut wgpu::RenderPass<'static>,
-        resources: &CallbackResources,
-    ) {
-        let res = resources
-            .get::<SceneResources>()
-            .expect("mr_scene::install not called");
-        render_pass.set_pipeline(&res.blit_pipeline);
-        render_pass.set_bind_group(0, &res.blit_bg, &[]);
-        render_pass.draw(0..3, 0..1);
+fn pipeline_layout<'a>(
+    device: &wgpu::Device,
+    label: &str,
+    bind_group_layouts: &'a [Option<&'a wgpu::BindGroupLayout>],
+) -> wgpu::PipelineLayout {
+    device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some(label),
+        bind_group_layouts,
+        immediate_size: 0,
+    })
+}
+
+fn vertex_state<'a>(
+    module: &'a wgpu::ShaderModule,
+    entry: &'a str,
+    buffers: &'a [Option<wgpu::VertexBufferLayout<'a>>],
+) -> wgpu::VertexState<'a> {
+    wgpu::VertexState {
+        module,
+        entry_point: Some(entry),
+        compilation_options: wgpu::PipelineCompilationOptions::default(),
+        buffers,
     }
+}
+
+fn fragment_state<'a>(
+    module: &'a wgpu::ShaderModule,
+    entry: &'a str,
+    targets: &'a [Option<wgpu::ColorTargetState>],
+) -> wgpu::FragmentState<'a> {
+    wgpu::FragmentState {
+        module,
+        entry_point: Some(entry),
+        compilation_options: wgpu::PipelineCompilationOptions::default(),
+        targets,
+    }
+}
+
+fn always_depth() -> wgpu::DepthStencilState {
+    wgpu::DepthStencilState {
+        format: DEPTH_FORMAT,
+        depth_write_enabled: false,
+        depth_compare: wgpu::CompareFunction::Always,
+        stencil: wgpu::StencilState::default(),
+        bias: wgpu::DepthBiasState::default(),
+    }
+}
+
+fn create_uniform_buffer<T: bytemuck::Pod>(device: &wgpu::Device, label: &str, value: &T) -> wgpu::Buffer {
+    device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        label: Some(label),
+        contents: bytemuck::bytes_of(value),
+        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+    })
 }

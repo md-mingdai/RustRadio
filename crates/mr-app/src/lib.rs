@@ -1,8 +1,17 @@
-use egui::{Align2, Color32, FontId, Pos2};
+use std::sync::Arc;
+
+use egui::{Align2, Color32, FontId, Pos2, Sense};
+use mr_scene::camera::OrbitCamera;
+use mr_scene::{AudioLevels, CoverPixels, SceneCallback, SceneFrame, SceneFx, SceneMode};
 
 /// UI/state root shared by the windowed app and the headless screenshot tool.
 pub struct AppCore {
     start_time: Option<f64>,
+    main_start: Option<f64>,
+    entered: bool,
+    forced_main: bool,
+    cover: Option<Arc<CoverPixels>>,
+    camera: OrbitCamera,
 }
 
 impl Default for AppCore {
@@ -13,7 +22,20 @@ impl Default for AppCore {
 
 impl AppCore {
     pub fn new() -> Self {
-        Self { start_time: None }
+        Self {
+            start_time: None,
+            main_start: None,
+            entered: false,
+            forced_main: false,
+            cover: Some(Arc::new(mr_scene::cover::demo_cover(512))),
+            camera: OrbitCamera::default(),
+        }
+    }
+
+    /// Used by the headless screenshot tool to skip the splash.
+    pub fn force_main(&mut self) {
+        self.forced_main = true;
+        self.entered = true;
     }
 
     pub fn ui(&mut self, ui: &mut egui::Ui) {
@@ -32,31 +54,101 @@ impl AppCore {
     fn draw(&mut self, ui: &mut egui::Ui) {
         let now = ui.input(|i| i.time);
         let start = *self.start_time.get_or_insert(now);
-        let t = (now - start) as f32;
-
+        let elapsed = (now - start) as f32;
         let full = ui.max_rect();
-        ui.painter().add(egui_wgpu::Callback::new_paint_callback(
-            full,
-            mr_scene::SplashCallback { time: t },
-        ));
 
+        if self.entered {
+            let main_start = *self.main_start.get_or_insert(now);
+            let t = (now - main_start) as f32;
+            let frame = SceneFrame {
+                mode: SceneMode::Main,
+                time: t,
+                camera: self.animated_camera(t),
+                audio: simulated_audio(t),
+                fx: SceneFx {
+                    has_cover: if self.cover.is_some() { 1.0 } else { 0.0 },
+                    ..Default::default()
+                },
+                cover: self.cover.clone(),
+                star_opacity: 0.34,
+                preset: 0,
+            };
+            ui.painter()
+                .add(egui_wgpu::Callback::new_paint_callback(
+                    full,
+                    SceneCallback::new(frame),
+                ));
+        } else {
+            let frame = SceneFrame {
+                mode: SceneMode::Splash,
+                time: elapsed,
+                ..Default::default()
+            };
+            ui.painter()
+                .add(egui_wgpu::Callback::new_paint_callback(
+                    full,
+                    SceneCallback::new(frame),
+                ));
+            self.draw_splash(ui, full, elapsed);
+            let response = ui.interact(full, egui::Id::new("mineradio-splash-enter"), Sense::click());
+            if response.clicked() || self.forced_main {
+                self.enter_main(now);
+            }
+        }
+
+        ui.ctx().request_repaint();
+    }
+
+    fn enter_main(&mut self, now: f64) {
+        if !self.entered {
+            self.entered = true;
+            self.main_start = Some(now);
+        }
+    }
+
+    fn draw_splash(&self, ui: &mut egui::Ui, full: egui::Rect, elapsed: f32) {
         let center = full.center();
+        // The original wordmark fades/settles with the shader.
+        let intro = ((elapsed - 0.35) / 0.9).clamp(0.0, 1.0);
+        let alpha = (intro * 255.0) as u8;
         ui.painter().text(
             Pos2::new(center.x, center.y - 12.0),
             Align2::CENTER_CENTER,
             "Mineradio",
             FontId::proportional(96.0),
-            Color32::from_rgb(0xf2, 0xf3, 0xef),
+            Color32::from_rgba_unmultiplied(242, 243, 239, alpha),
         );
-        ui.painter().text(
-            Pos2::new(center.x, center.y + 58.0),
-            Align2::CENTER_CENTER,
-            "PRIVATE VISUAL RADIO",
-            FontId::proportional(11.0),
-            Color32::from_rgba_unmultiplied(255, 255, 255, 92),
-        );
+        if elapsed > 1.35 {
+            let enter_alpha = (((elapsed - 1.35) / 0.4).clamp(0.0, 1.0) * 150.0) as u8;
+            ui.painter().text(
+                Pos2::new(center.x, center.y + 58.0),
+                Align2::CENTER_CENTER,
+                "PRIVATE VISUAL RADIO",
+                FontId::proportional(11.0),
+                Color32::from_rgba_unmultiplied(255, 255, 255, enter_alpha),
+            );
+        }
+    }
 
-        ui.ctx().request_repaint();
+    fn animated_camera(&self, t: f32) -> OrbitCamera {
+        let mut cam = self.camera;
+        cam.theta += (t * 0.08).sin() * 0.012;
+        cam.phi = (cam.phi + (t * 0.06 + 1.0).sin() * 0.010).clamp(-1.41, 1.41);
+        cam.radius += (t * 0.04 + 2.0).sin() * 0.080;
+        cam
+    }
+}
+
+fn simulated_audio(t: f32) -> AudioLevels {
+    // Until the real analyser is wired in M2, keep the stage alive with a
+    // deterministic, music-like envelope (also gives stable CI screenshots).
+    let pulse = ((t * 2.2).sin().max(0.0)).powf(8.0);
+    AudioLevels {
+        bass: 0.26 + 0.08 * (t * 1.7).sin().abs() + pulse * 0.20,
+        mid: 0.18 + 0.05 * (t * 1.1 + 1.0).sin().abs(),
+        treble: 0.10 + 0.03 * (t * 2.3).sin().abs(),
+        beat: pulse * 0.35,
+        energy: 0.35 + 0.10 * (t * 0.9).sin().abs(),
     }
 }
 

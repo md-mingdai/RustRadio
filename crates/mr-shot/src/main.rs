@@ -15,6 +15,7 @@ async fn run() -> Result<()> {
     let mut width: u32 = 1600;
     let mut height: u32 = 900;
     let mut time: f64 = 3.2;
+    let mut scenario = String::from("splash");
 
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut i = 0;
@@ -41,6 +42,13 @@ async fn run() -> Result<()> {
                     .context("--time requires seconds")?
                     .parse()
                     .context("bad time")?;
+            }
+            "--scenario" => {
+                i += 1;
+                scenario = args
+                    .get(i)
+                    .context("--scenario requires splash|main")?
+                    .to_string();
             }
             other => anyhow::bail!("unknown argument: {other}"),
         }
@@ -96,11 +104,16 @@ async fn run() -> Result<()> {
         format,
         egui_wgpu::RendererOptions::default(),
     );
-    mr_scene::install(&mut renderer, &device, format);
+    mr_scene::install(&mut renderer, &device, &queue, format);
 
     let ctx = egui::Context::default();
     mr_app::install_theme(&ctx);
     let mut app = mr_app::AppCore::new();
+    if scenario == "main" {
+        app.force_main();
+    } else if scenario != "splash" {
+        anyhow::bail!("unknown scenario: {scenario}");
+    }
 
     let target = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("mr.shot.target"),
