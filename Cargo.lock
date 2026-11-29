@@ -2538,6 +2538,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "mr-cuefield"
+version = "0.1.0"
+dependencies = [
+ "hex",
+ "serde",
+ "serde_json",
+ "sha1",
+]
+
+[[package]]
 name = "mr-providers"
 version = "0.1.0"
 dependencies = [
