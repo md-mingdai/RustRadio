@@ -39,6 +39,11 @@ pub struct AppCore {
     local_paths: Vec<Option<PathBuf>>,
     last_active: usize,
     cam_punch: f32,
+    enter_time: Option<f64>,
+    cover_changed_at: Option<f64>,
+    preset_burst: f32,
+    last_preset: u32,
+    preset_target: Option<(f32, f32, f32)>,
     desktop_lyrics: Arc<AtomicBool>,
     hotkeys: Option<GlobalHotKeyManager>,
     hotkey_ids: HotkeyIds,
@@ -73,6 +78,11 @@ impl AppCore {
             local_paths: vec![None; 5],
             last_active: 0,
             cam_punch: 0.0,
+            enter_time: None,
+            cover_changed_at: None,
+            preset_burst: 0.0,
+            last_preset: 0,
+            preset_target: None,
             desktop_lyrics: Arc::new(AtomicBool::new(false)),
             hotkeys: hotkeys.0,
             hotkey_ids: hotkeys.1,
@@ -245,6 +255,7 @@ impl AppCore {
                 Sense::drag(),
             );
             if drag.dragged() {
+                self.preset_target = None;
                 let d = drag.drag_delta();
                 self.user_theta -= d.x * 0.0032;
                 self.user_phi = (self.user_phi + d.y * 0.0034)
@@ -262,6 +273,26 @@ impl AppCore {
 
             self.handle_dropped_files(ui);
             self.sync_ui_from_audio();
+
+            let preset = self.ui.selected_preset.min(12);
+            if preset != self.last_preset {
+                self.last_preset = preset;
+                self.preset_burst = 1.0;
+                self.preset_target = mr_scene::camera::preset_orbit_baseline(preset);
+            }
+            self.preset_burst *= 0.90;
+            if let Some((theta, phi, radius)) = self.preset_target {
+                let ease = 0.075;
+                self.user_theta += (theta - self.user_theta) * ease;
+                self.user_phi += (phi - self.user_phi) * ease;
+                self.user_radius += (radius - self.user_radius) * ease;
+                if (theta - self.user_theta).abs() < 0.002
+                    && (phi - self.user_phi).abs() < 0.002
+                    && (radius - self.user_radius).abs() < 0.01
+                {
+                    self.preset_target = None;
+                }
+            }
 
             let audio_levels = if let Some(engine) = self.audio.as_mut() {
                 if engine.has_track() {
@@ -292,6 +323,11 @@ impl AppCore {
                 audio: audio_levels,
                 fx: SceneFx {
                     has_cover: if self.cover.is_some() { 1.0 } else { 0.0 },
+                    burst: self.preset_burst,
+                    color_mix: self
+                        .cover_changed_at
+                        .map(|t| (((now - t) / 0.6) as f32).clamp(0.0, 1.0))
+                        .unwrap_or(1.0),
                     ..Default::default()
                 },
                 cover: self.cover.clone(),
@@ -307,6 +343,18 @@ impl AppCore {
             self.apply_ui_to_audio();
             self.handle_ui_actions();
             self.poll_hotkeys();
+            if let Some(enter_at) = self.enter_time {
+                let k = ((now - enter_at) / 0.62).clamp(0.0, 1.0) as f32;
+                if k < 1.0 {
+                    ui.painter().rect_filled(
+                        full,
+                        egui::CornerRadius::ZERO,
+                        Color32::from_rgba_unmultiplied(2, 4, 6, ((1.0 - k) * 255.0) as u8),
+                    );
+                } else {
+                    self.enter_time = None;
+                }
+            }
         } else {
             let frame = SceneFrame {
                 mode: SceneMode::Splash,
@@ -514,6 +562,7 @@ impl AppCore {
             color,
             egui::TextureOptions::LINEAR,
         ));
+        self.cover_changed_at = Some(ctx.input(|i| i.time));
     }
 
     fn handle_ui_actions(&mut self) {
@@ -724,6 +773,7 @@ impl AppCore {
         if !self.entered {
             self.entered = true;
             self.main_start = Some(now);
+            self.enter_time = Some(now);
         }
     }
 

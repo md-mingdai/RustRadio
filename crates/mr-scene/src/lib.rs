@@ -277,6 +277,7 @@ pub struct SceneResources {
     dot_tex: wgpu::Texture,
     dot_view: wgpu::TextureView,
     cover_rev: u64,
+    last_cover: Vec<u8>,
 }
 
 pub fn install(
@@ -707,6 +708,7 @@ impl SceneResources {
             dot_tex,
             dot_view,
             cover_rev: 0,
+            last_cover: vec![0u8; (COVER_SIZE * COVER_SIZE * 4) as usize],
         }
     }
 
@@ -729,8 +731,16 @@ impl SceneResources {
         if cover.rev == self.cover_rev || cover.width != COVER_SIZE || cover.height != COVER_SIZE {
             return;
         }
+        let first = self.cover_rev == 0;
+        if !first && self.last_cover.len() == cover.rgba.len() {
+            write_rgba(queue, &self.prev_tex, COVER_SIZE, COVER_SIZE, &self.last_cover);
+        }
         write_rgba(queue, &self.cover_tex, COVER_SIZE, COVER_SIZE, &cover.rgba);
-        write_rgba(queue, &self.prev_tex, COVER_SIZE, COVER_SIZE, &cover.rgba);
+        if first {
+            write_rgba(queue, &self.prev_tex, COVER_SIZE, COVER_SIZE, &cover.rgba);
+        }
+        self.last_cover.clear();
+        self.last_cover.extend_from_slice(&cover.rgba);
         let edge = cover::edge_texture(cover, EDGE_SIZE);
         write_rgba(queue, &self.edge_tex, EDGE_SIZE, EDGE_SIZE, &edge);
         self.cover_rev = cover.rev;

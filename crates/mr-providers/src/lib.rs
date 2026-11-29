@@ -281,24 +281,49 @@ impl Netease {
                 let _ = tx.send(event);
             }
         };
-        let ts = now_ms().to_string();
-        let key_json = self
-            .weapi_post(
-                "/api/login/qrcode/unikey",
-                json!({ "type": 3 }),
-                &[("timestamp", ts.clone())],
-            )
-            .await
-            .map_err(|e| {
-                send(ProviderEvent::QrStatus(format!("二维码接口失败：{e}")));
-                e
-            })?;
-        let key = key_json
-            .pointer("/data/unikey")
-            .or_else(|| key_json.get("unikey"))
-            .and_then(Value::as_str)
-            .ok_or_else(|| anyhow!("二维码 key 获取失败：{}", compact(&key_json)))?
-            .to_string();
+        let mut key: Option<String> = None;
+        let mut key_host = "music.163.com".to_string();
+        let mut key_type = 3i64;
+        let candidates: [(&str, i64); 3] = [
+            ("interface.music.163.com", 3),
+            ("music.163.com", 1),
+            ("music.163.com", 3),
+        ];
+        let mut last_error = String::new();
+        for (host, ty) in candidates {
+            let ts = now_ms().to_string();
+            let body = json!({ "type": ty, "csrf_token": "" });
+            match self
+                .weapi_post_host(
+                    host,
+                    "/api/login/qrcode/unikey",
+                    body,
+                    &[("timestamp", ts)],
+                )
+                .await
+            {
+                Ok(v) => {
+                    if let Some(k) = v
+                        .pointer("/data/unikey")
+                        .or_else(|| v.get("unikey"))
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty())
+                    {
+                        key = Some(k.to_string());
+                        key_host = host.to_string();
+                        key_type = ty;
+                        break;
+                    }
+                    last_error = compact(&v);
+                }
+                Err(e) => last_error = format!("{e}"),
+            }
+        }
+        let key = key.ok_or_else(|| {
+            let msg = format!("二维码 key 获取失败：{last_error}");
+            send(ProviderEvent::QrStatus(msg.clone()));
+            anyhow!(msg)
+        })?;
         let qr_url = format!("https://music.163.com/login?codekey={key}");
         match render_qr_png(&qr_url) {
             Ok(png) => send(ProviderEvent::QrCode(png)),
@@ -311,9 +336,10 @@ impl Netease {
             tokio::time::sleep(Duration::from_secs(2)).await;
             let ts3 = now_ms().to_string();
             let check = match self
-                .weapi_post(
+                .weapi_post_host(
+                    &key_host,
                     "/api/login/qrcode/client/login",
-                    json!({ "key": key, "type": 3 }),
+                    json!({ "key": key, "type": key_type, "csrf_token": "" }),
                     &[("timestamp", ts3)],
                 )
                 .await
@@ -373,8 +399,18 @@ impl Netease {
         body: Value,
         query: &[(&str, String)],
     ) -> Result<Value> {
+        self.weapi_post_host("music.163.com", path, body, query).await
+    }
+
+    async fn weapi_post_host(
+        &mut self,
+        host: &str,
+        path: &str,
+        body: Value,
+        query: &[(&str, String)],
+    ) -> Result<Value> {
         let form = ncm_api_rs::crypto::weapi(&body);
-        let url = format!("https://music.163.com{path}");
+        let url = format!("https://{host}{path}");
         let mut req = self
             .http
             .post(url)
