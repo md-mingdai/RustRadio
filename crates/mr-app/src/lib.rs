@@ -11,6 +11,7 @@ use lofty::tag::Accessor;
 use mr_scene::camera::OrbitCamera;
 use mr_scene::{AudioLevels, CoverPixels, SceneCallback, SceneFrame, SceneFx, SceneMode};
 
+mod anim;
 mod lyrics;
 pub mod shelf;
 mod ui;
@@ -114,6 +115,7 @@ impl AppCore {
         if ui.input(|i| i.key_pressed(egui::Key::L) && i.modifiers.alt) {
             let on = !self.desktop_lyrics.load(Ordering::Relaxed);
             self.desktop_lyrics.store(on, Ordering::Relaxed);
+            self.ui.desktop_lyrics = on;
             self.ui.toast(if on { "桌面歌词已开启" } else { "桌面歌词已关闭" });
         }
         self.draw_desktop_lyrics(ui.ctx());
@@ -343,6 +345,8 @@ impl AppCore {
                     SceneCallback::new(frame),
                 ));
             crate::ui::draw(ui, &mut self.ui);
+            self.desktop_lyrics
+                .store(self.ui.desktop_lyrics, Ordering::Relaxed);
             self.apply_ui_to_audio();
             self.handle_ui_actions();
             self.poll_hotkeys();
@@ -524,6 +528,7 @@ impl AppCore {
             } else if event.id == self.hotkey_ids.lyrics {
                 let on = !self.desktop_lyrics.load(Ordering::Relaxed);
                 self.desktop_lyrics.store(on, Ordering::Relaxed);
+                self.ui.desktop_lyrics = on;
                 self.ui.toast(if on { "桌面歌词已开启" } else { "桌面歌词已关闭" });
             }
             if let Some(engine) = self.audio.as_ref() {
@@ -789,6 +794,7 @@ impl AppCore {
             self.entered = true;
             self.main_start = Some(now);
             self.enter_time = Some(now);
+            self.ui.play_entrance();
         }
     }
 

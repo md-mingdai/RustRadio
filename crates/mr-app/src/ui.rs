@@ -10,6 +10,7 @@ use egui::{
     Align2, Color32, CornerRadius, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2,
 };
 
+use crate::anim::{self, Animated, Easing};
 use crate::shelf::{self, ShelfState};
 
 const TITLEBAR_H: f32 = 44.0;
@@ -18,6 +19,46 @@ const SEARCH_H: f32 = 58.0;
 const PLAYER_H: f32 = 86.0;
 const HOME_TOP: f32 = 150.0;
 const HOME_BOTTOM: f32 = 118.0;
+
+// ---------------------------------------------------------------------------
+// motion timings (mirrors the original CSS / GSAP values)
+// ---------------------------------------------------------------------------
+
+/// Home dashboard reveal — original `#empty-home` 720ms.
+const HOME_OPEN_S: f32 = 0.72;
+/// Home dashboard dismissal when playback starts (same curve, a touch snappier).
+const HOME_CLOSE_S: f32 = 0.62;
+/// Player bar rises in over ~800ms (`#bottom-bar` / controls reveal).
+const PLAYER_OPEN_S: f32 = 0.80;
+/// Playlist panel: `--playlist-panel-open-ms` 280ms / close 180ms in the
+/// original; the native shell uses slightly softer 320/240ms.
+const PLAYLIST_OPEN_S: f32 = 0.32;
+const PLAYLIST_CLOSE_S: f32 = 0.24;
+/// FX console: `fx-panel-in .56s` / `fx-panel-out .26s` in the original.
+const FX_OPEN_S: f32 = 0.56;
+const FX_CLOSE_S: f32 = 0.28;
+/// Login modal: mask `.38s power2.out`, panel `.68s expo.out`,
+/// close `.28s power2.in` (mask `.34s power2.inOut`).
+const LOGIN_MASK_OPEN_S: f32 = 0.38;
+const LOGIN_PANEL_OPEN_S: f32 = 0.68;
+const LOGIN_CLOSE_S: f32 = 0.30;
+/// Search / chrome fade.
+const SEARCH_OPEN_S: f32 = 0.24;
+const SEARCH_CLOSE_S: f32 = 0.18;
+/// Lyric stage and active-line crossfade.
+const LYRIC_STAGE_OPEN_S: f32 = 0.32;
+const LYRIC_STAGE_CLOSE_S: f32 = 0.24;
+const LYRIC_LINE_S: f32 = 0.22;
+/// Toast: `.18s` fade/slide in, `.30s` fade out at the end of its lifetime.
+const TOAST_IN_S: f64 = 0.18;
+const TOAST_OUT_S: f64 = 0.30;
+/// Hover / press smoothing (original list rows & buttons `.14–.18s`).
+const HOVER_S: f32 = 0.14;
+const HOVER_FAST_S: f32 = 0.12;
+const HOVER_CARD_S: f32 = 0.16;
+/// Original list/queue rows settle at `.18s` (CSS `transition: ... .18s`).
+const HOVER_ROW_S: f32 = 0.18;
+const PRESS_S: f32 = 0.08;
 
 #[derive(Clone)]
 pub struct DemoTrack {
@@ -63,6 +104,7 @@ pub struct UiState {
     pub volume_open: bool,
     pub immersive: bool,
     pub fullscreen: bool,
+    pub desktop_lyrics: bool,
     pub lyrics: Vec<String>,
     pub lyric_index: usize,
     pub lyrics_active: bool,
@@ -80,6 +122,28 @@ pub struct UiState {
     pub cookie_submit: bool,
     pub cover_texture: Option<egui::TextureHandle>,
     pub shelf: ShelfState,
+    // -- animation state ----------------------------------------------------
+    /// Home dashboard fade / slide / scale (0 = hidden, 1 = settled).
+    pub home_mix: Animated,
+    /// Player bar reveal, rising from the bottom edge.
+    pub player_mix: Animated,
+    pub playlist_mix: Animated,
+    pub fx_mix: Animated,
+    /// Login panel (and backdrop) mixes; the mask opens a little faster than
+    /// the panel, matching the GSAP modal timeline.
+    pub login_mix: Animated,
+    pub login_mask_mix: Animated,
+    /// Top chrome fade (search bar + mode tabs) when entering immersive mode.
+    pub search_mix: Animated,
+    /// Active lyric line crossfade.
+    pub lyric_mix: Animated,
+    /// Lyric stage fade-in/out.
+    pub lyric_stage_mix: Animated,
+    pub lyric_prev: Option<usize>,
+    /// Wall clock when the current toast appeared (drives its fade in/out).
+    pub toast_start: f64,
+    lyric_seen: usize,
+    first_frame: bool,
     now: f64,
 }
 
@@ -120,6 +184,7 @@ impl UiState {
             volume_open: false,
             immersive: false,
             fullscreen: false,
+            desktop_lyrics: false,
             lyrics: Vec::new(),
             lyric_index: 0,
             lyrics_active: false,
@@ -137,6 +202,19 @@ impl UiState {
             cookie_submit: false,
             cover_texture: None,
             shelf: ShelfState::new(),
+            home_mix: Animated::new(1.0),
+            player_mix: Animated::new(1.0),
+            playlist_mix: Animated::new(0.0),
+            fx_mix: Animated::new(0.0),
+            login_mix: Animated::new(0.0),
+            login_mask_mix: Animated::new(0.0),
+            search_mix: Animated::new(1.0),
+            lyric_mix: Animated::new(1.0),
+            lyric_stage_mix: Animated::new(0.0),
+            lyric_prev: None,
+            toast_start: 0.0,
+            lyric_seen: 0,
+            first_frame: true,
             now: 0.0,
         }
     }
@@ -146,7 +224,162 @@ impl UiState {
     }
 
     pub fn toast(&mut self, msg: impl Into<String>) {
+        // Keep the fade-in clock when a toast is already fully visible so a
+        // rapid sequence of messages doesn't flicker; restart it when the old
+        // toast is fading out (or there is none).
+        let keep_visible = self
+            .toast
+            .as_ref()
+            .map(|(_, until)| (until - self.now) > TOAST_OUT_S)
+            .unwrap_or(false);
+        if !keep_visible {
+            self.toast_start = self.now;
+        }
         self.toast = Some((msg.into(), self.now + 2.6));
+    }
+
+    /// Replay the shell entrance: the home dashboard settles in and the
+    /// player bar rises from the bottom. The host (splash hand-off) may call
+    /// this once after the scene splash ends. Headless captures never call
+    /// this, so their first frame snaps straight to the settled state.
+    pub fn play_entrance(&mut self) {
+        self.first_frame = false;
+        self.home_mix.snap(0.0);
+        self.home_mix.set(if self.home { 1.0 } else { 0.0 }, HOME_OPEN_S);
+        self.player_mix.snap(0.0);
+        self.player_mix.set(1.0, PLAYER_OPEN_S);
+    }
+
+    /// Drive every global transition once per frame.
+    fn advance_animations(&mut self, dt: f32, first: bool) {
+        let dt = dt.clamp(0.0, 0.05);
+
+        // Home dashboard: 720ms cubic-bezier(.16, 1, .3, 1) in the original.
+        let home_target = if self.home { 1.0 } else { 0.0 };
+        let home_dur = if self.home { HOME_OPEN_S } else { HOME_CLOSE_S };
+        self.home_mix.set(home_target, home_dur);
+        if first {
+            self.home_mix.snap(home_target);
+        } else {
+            self.home_mix.update(dt, Easing::Bezier16_1_3_1);
+        }
+
+        // Player bar stays visible across home and the player stage; the mix
+        // is the entrance/exit that rises it from the bottom edge.
+        self.player_mix.set(1.0, PLAYER_OPEN_S);
+        if first {
+            self.player_mix.snap(1.0);
+        } else {
+            self.player_mix.update(dt, Easing::Bezier16_1_3_1);
+        }
+
+        // Playlist panel.
+        let playlist_target = if self.playlist_open { 1.0 } else { 0.0 };
+        let playlist_dur = if self.playlist_open {
+            PLAYLIST_OPEN_S
+        } else {
+            PLAYLIST_CLOSE_S
+        };
+        self.playlist_mix.set(playlist_target, playlist_dur);
+        if first {
+            self.playlist_mix.snap(playlist_target);
+        } else {
+            self.playlist_mix.update(dt, Easing::Bezier16_1_3_1);
+        }
+
+        // FX console.
+        let fx_target = if self.fx_open { 1.0 } else { 0.0 };
+        let fx_dur = if self.fx_open { FX_OPEN_S } else { FX_CLOSE_S };
+        self.fx_mix.set(fx_target, fx_dur);
+        if first {
+            self.fx_mix.snap(fx_target);
+        } else {
+            let curve = if self.fx_open {
+                Easing::Bezier16_1_3_1
+            } else {
+                Easing::Bezier5_0_7_1
+            };
+            self.fx_mix.update(dt, curve);
+        }
+
+        // Login modal: mask and panel run on slightly different timings.
+        let login_target = if self.login_open { 1.0 } else { 0.0 };
+        let mask_dur = if self.login_open {
+            LOGIN_MASK_OPEN_S
+        } else {
+            LOGIN_CLOSE_S
+        };
+        let panel_dur = if self.login_open {
+            LOGIN_PANEL_OPEN_S
+        } else {
+            LOGIN_CLOSE_S
+        };
+        self.login_mask_mix.set(login_target, mask_dur);
+        self.login_mix.set(login_target, panel_dur);
+        if first {
+            self.login_mask_mix.snap(login_target);
+            self.login_mix.snap(login_target);
+        } else {
+            let mask_curve = if self.login_open {
+                Easing::OutCubic
+            } else {
+                Easing::InOutCubic
+            };
+            let panel_curve = if self.login_open {
+                Easing::OutExpo
+            } else {
+                Easing::InCubic
+            };
+            self.login_mask_mix.update(dt, mask_curve);
+            self.login_mix.update(dt, panel_curve);
+        }
+
+        // Search chrome.
+        let search_target = if self.immersive { 0.0 } else { 1.0 };
+        let search_dur = if self.immersive {
+            SEARCH_CLOSE_S
+        } else {
+            SEARCH_OPEN_S
+        };
+        self.search_mix.set(search_target, search_dur);
+        if first {
+            self.search_mix.snap(search_target);
+        } else {
+            self.search_mix.update(dt, Easing::OutCubic);
+        }
+
+        // Lyric stage fade.
+        let stage_target = if !self.home && self.lyrics_active && !self.lyrics.is_empty() {
+            1.0
+        } else {
+            0.0
+        };
+        let stage_dur = if stage_target > 0.5 {
+            LYRIC_STAGE_OPEN_S
+        } else {
+            LYRIC_STAGE_CLOSE_S
+        };
+        self.lyric_stage_mix.set(stage_target, stage_dur);
+        if first {
+            self.lyric_stage_mix.snap(stage_target);
+        } else {
+            self.lyric_stage_mix.update(dt, Easing::OutCubic);
+        }
+
+        // Active lyric line: 0.22s crossfade whenever the index advances.
+        if first {
+            self.lyric_seen = self.lyric_index;
+            self.lyric_prev = None;
+            self.lyric_mix.snap(1.0);
+        } else {
+            if self.lyric_index != self.lyric_seen {
+                self.lyric_prev = Some(self.lyric_seen);
+                self.lyric_seen = self.lyric_index;
+                self.lyric_mix.snap(0.0);
+                self.lyric_mix.set(1.0, LYRIC_LINE_S);
+            }
+            self.lyric_mix.update(dt, Easing::OutCubic);
+        }
     }
 
     fn active_track(&self) -> &DemoTrack {
@@ -174,8 +407,17 @@ impl UiState {
 
 pub fn draw(ui: &mut egui::Ui, s: &mut UiState) {
     s.set_now(ui.input(|i| i.time));
+    let dt = anim::frame_dt(ui);
+    let first = std::mem::replace(&mut s.first_frame, false);
+    // The first frame snaps every mix to its current target so the headless
+    // screenshot tool (three warm-up frames at large time jumps) captures the
+    // settled state; from then on every change eases with the original
+    // durations.
+    s.advance_animations(dt, first);
+
     let full = ui.max_rect();
     let painter = ui.painter().clone();
+    let now = s.now;
 
     // Right-click on the empty canvas toggles the playlist shelf. Registered
     // before every other widget so controls keep priority for the click.
@@ -183,26 +425,50 @@ pub fn draw(ui: &mut egui::Ui, s: &mut UiState) {
         s.shelf.toggle();
     }
 
-    if s.home {
-        draw_home(ui, &painter, s, full);
-    } else if s.lyrics_active {
-        draw_lyrics(&painter, s, full);
+    // Home dashboard: fade + translateY(18px -> 0) + scale(.985 -> 1).
+    let home_mix = s.home_mix.value();
+    if home_mix > 0.01 {
+        let scale = 0.985 + 0.015 * home_mix;
+        let home_full = Rect::from_center_size(
+            full.center() + Vec2::new(0.0, 18.0 * (1.0 - home_mix)),
+            full.size() * scale,
+        );
+        let p = painter_alpha(&painter, home_mix);
+        let home_enabled = s.home && home_mix > 0.6;
+        draw_home(ui, &p, s, home_full, home_enabled);
     }
 
-    draw_search(ui, &painter, s, full);
+    let lyrics_stage = s.lyric_stage_mix.value();
+    if !s.lyrics.is_empty() && lyrics_stage > 0.01 {
+        let p = painter_alpha(&painter, lyrics_stage);
+        draw_lyrics(&p, s, full, now);
+    }
+
+    if s.search_mix.value() > 0.01 {
+        draw_search(ui, &painter, s, full);
+    }
     draw_top_right(ui, &painter, s, full);
     draw_titlebar(ui, &painter, s, full);
-    draw_player(ui, &painter, s, full);
 
-    if s.playlist_open {
-        draw_playlist_panel(ui, &painter, s, full);
+    let player_mix = s.player_mix.value();
+    if player_mix > 0.01 {
+        let p = painter_alpha(&painter, player_mix);
+        draw_player(ui, &p, s, full, player_mix);
     }
-    if s.fx_open {
-        draw_fx_panel(ui, &painter, s, full);
+
+    let playlist_mix = s.playlist_mix.value();
+    if s.playlist_open || playlist_mix > 0.01 {
+        draw_playlist_panel(ui, &painter, s, full, playlist_mix);
+    }
+    let fx_mix = s.fx_mix.value();
+    if s.fx_open || fx_mix > 0.01 {
+        draw_fx_panel(ui, &painter, s, full, fx_mix);
     }
     shelf::draw(ui, &painter, &mut s.shelf, full);
-    if s.login_open {
-        draw_login_modal(ui, &painter, s, full);
+    let login_mix = s.login_mix.value();
+    let login_mask = s.login_mask_mix.value();
+    if s.login_open || login_mix > 0.01 || login_mask > 0.01 {
+        draw_login_modal(ui, &painter, s, full, login_mix, login_mask);
     }
 
     draw_toast(ui, &painter, s, full);
@@ -308,9 +574,78 @@ fn interact(ui: &mut egui::Ui, rect: Rect, id: &str, sense: Sense) -> egui::Resp
     ui.interact(rect, egui::Id::new(("mineradio", id)), sense)
 }
 
+/// Like [`interact`], but a disabled widget only senses hover so it cannot
+/// steal clicks while it is fading away.
+fn interact_enabled(
+    ui: &mut egui::Ui,
+    rect: Rect,
+    id: &str,
+    sense: Sense,
+    enabled: bool,
+) -> egui::Response {
+    let sense = if enabled { sense } else { Sense::hover() };
+    interact(ui, rect, id, sense)
+}
+
+/// Smoothed hover amount in `0..=1` for a widget. Uses egui's own animation
+/// manager (per-widget id) with the original `.14s` hover fade.
+fn hover_anim(ui: &egui::Ui, resp: &egui::Response, secs: f32) -> f32 {
+    ui.ctx().animate_bool_with_time_and_easing(
+        resp.id.with("hover"),
+        resp.hovered(),
+        secs,
+        anim::ease_out_cubic,
+    )
+}
+
+fn hover_amount(ui: &egui::Ui, resp: &egui::Response) -> f32 {
+    hover_anim(ui, resp, HOVER_S)
+}
+
+/// Smoothed pressed amount (`1` while held, `0` otherwise).
+fn press_amount(ui: &egui::Ui, resp: &egui::Response) -> f32 {
+    ui.ctx().animate_bool_with_time_and_easing(
+        resp.id.with("press"),
+        resp.is_pointer_button_down_on(),
+        PRESS_S,
+        anim::ease_out_cubic,
+    )
+}
+
+/// Blend two colours (including alpha) in `0..=1` space.
+fn lerp_color(a: Color32, b: Color32, t: f32) -> Color32 {
+    let t = t.clamp(0.0, 1.0);
+    let f = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round() as u8;
+    Color32::from_rgba_unmultiplied(
+        f(a.r(), b.r()),
+        f(a.g(), b.g()),
+        f(a.b(), b.b()),
+        f(a.a(), b.a()),
+    )
+}
+
+/// Clone a painter with a global alpha multiplier. Used to fade whole panels
+/// and the home dashboard without touching every individual colour.
+fn painter_alpha(painter: &egui::Painter, opacity: f32) -> egui::Painter {
+    let mut p = painter.clone();
+    p.multiply_opacity(opacity.clamp(0.0, 1.0));
+    p
+}
+
+/// Lift a rect by `lift` pixels and scale it around its (lifted) centre.
+fn lift_scale(rect: Rect, lift: f32, scale: f32) -> Rect {
+    Rect::from_center_size(
+        rect.center() - Vec2::new(0.0, lift),
+        rect.size() * scale,
+    )
+}
+
 fn hover_bg(ui: &egui::Ui, painter: &egui::Painter, rect: Rect, radius: u8, resp: &egui::Response) {
+    let h = hover_amount(ui, resp);
+    if h > 0.005 {
+        painter.rect_filled(rect, corner(radius), white_a((16.0 * h).round() as u8));
+    }
     if resp.hovered() {
-        painter.rect_filled(rect, corner(radius), white_a(16));
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
 }
@@ -373,14 +708,14 @@ fn pill(
     label: &str,
     id: &str,
     active: bool,
+    enabled: bool,
 ) -> egui::Response {
-    let resp = interact(ui, rect, id, Sense::click());
+    let resp = interact_enabled(ui, rect, id, Sense::click(), enabled);
+    let h = hover_amount(ui, &resp);
     let fill = if active {
         Color32::from_rgba_unmultiplied(255, 255, 255, 30)
-    } else if resp.hovered() {
-        white_a(16)
     } else {
-        white_a(9)
+        white_a((9.0 + 7.0 * h).round() as u8)
     };
     painter.rect_filled(rect, corner(9), fill);
     if active {
@@ -390,8 +725,23 @@ fn pill(
             Stroke::new(1.0, white_a(40)),
             StrokeKind::Inside,
         );
+    } else if h > 0.01 {
+        painter.rect_stroke(
+            rect,
+            corner(9),
+            Stroke::new(1.0, white_a((20.0 * h) as u8)),
+            StrokeKind::Inside,
+        );
     }
-    text_c(painter, rect.center(), label, 11.0, if active { ink() } else { muted() });
+    let col = if active {
+        ink()
+    } else {
+        lerp_color(muted(), ink(), h)
+    };
+    text_c(painter, rect.center(), label, 11.0, col);
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
     resp
 }
 
@@ -424,17 +774,22 @@ fn window_button(
     danger: bool,
 ) -> egui::Response {
     let resp = interact(ui, rect, id, Sense::click());
-    if resp.hovered() {
+    let h = hover_amount(ui, &resp);
+    if h > 0.005 {
         let fill = if danger {
-            Color32::from_rgb(220, 70, 84)
+            Color32::from_rgba_unmultiplied(220, 70, 84, (235.0 * h) as u8)
         } else {
-            white_a(20)
+            white_a((20.0 * h) as u8)
         };
         painter.rect_filled(rect, corner(9), fill);
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
     let c = rect.center();
-    let col = if danger && resp.hovered() { Color32::WHITE } else { white_a(150) };
+    let col = if danger {
+        lerp_color(white_a(150), Color32::WHITE, h)
+    } else {
+        white_a((150.0 + 40.0 * h) as u8)
+    };
     match kind {
         0 => {
             painter.line_segment([c + Vec2::new(-4.0, 0.0), c + Vec2::new(4.0, 0.0)], Stroke::new(1.2, col));
@@ -511,26 +866,38 @@ fn draw_titlebar(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, fu
     }
 
     let upd_resp = interact(ui, update, "update", Sense::click());
-    painter.circle_stroke(update.center(), 9.0, Stroke::new(1.3, white_a(120)));
+    let upd_h = hover_amount(ui, &upd_resp);
+    if upd_h > 0.005 {
+        painter.circle_filled(update.center(), 15.0, white_a((14.0 * upd_h) as u8));
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    let upd_col = white_a((120.0 + 60.0 * upd_h) as u8);
+    painter.circle_stroke(update.center(), 9.0, Stroke::new(1.3, upd_col));
     painter.line_segment(
         [update.center() + Vec2::new(0.0, 5.0), update.center() + Vec2::new(0.0, -4.0)],
-        Stroke::new(1.3, white_a(120)),
+        Stroke::new(1.3, upd_col),
     );
     painter.line_segment(
         [update.center() + Vec2::new(-3.0, -1.0), update.center() + Vec2::new(0.0, -4.0)],
-        Stroke::new(1.3, white_a(120)),
+        Stroke::new(1.3, upd_col),
     );
     painter.line_segment(
         [update.center() + Vec2::new(3.0, -1.0), update.center() + Vec2::new(0.0, -4.0)],
-        Stroke::new(1.3, white_a(120)),
+        Stroke::new(1.3, upd_col),
     );
     if upd_resp.clicked() {
         s.toast("已是最新版本");
     }
 
     let help_resp = interact(ui, help, "help", Sense::click());
-    painter.circle_stroke(help.center(), 9.0, Stroke::new(1.1, white_a(110)));
-    text_c(painter, help.center(), "?", 11.0, white_a(150));
+    let help_h = hover_amount(ui, &help_resp);
+    if help_h > 0.005 {
+        painter.circle_filled(help.center(), 15.0, white_a((14.0 * help_h) as u8));
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    let help_col = white_a((110.0 + 70.0 * help_h) as u8);
+    painter.circle_stroke(help.center(), 9.0, Stroke::new(1.1, help_col));
+    text_c(painter, help.center(), "?", 11.0, help_col);
     if help_resp.clicked() {
         s.toast("引导将在后续版本接入");
     }
@@ -545,14 +912,19 @@ fn search_modes() -> [&'static str; 6] {
 }
 
 fn draw_search(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, full: Rect) {
-    if s.immersive {
+    let mix = s.search_mix.value();
+    if mix <= 0.01 {
         return;
     }
+    // The search cluster fades and slides down from -12px while appearing.
+    let painter = &painter_alpha(painter, mix);
+    let offset = Vec2::new(0.0, -12.0 * (1.0 - mix));
     let w = SEARCH_W.min(full.width() - 56.0);
     let rect = Rect::from_min_size(
         Pos2::new(full.center().x - w * 0.5, full.top() + 24.0),
         Vec2::new(w, SEARCH_H),
-    );
+    )
+    .translate(offset);
     for i in 0..5 {
         painter.rect_filled(rect.expand(i as f32 * 2.5), corner(22), black_a(8));
     }
@@ -570,26 +942,33 @@ fn draw_search(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, full
         Pos2::new(rect.left() + 46.0, rect.top() + 10.0),
         Pos2::new(rect.right() - 16.0, rect.bottom() - 10.0),
     );
-    let edit = egui::TextEdit::singleline(&mut s.search)
-        .frame(
-            egui::Frame::default()
-                .fill(Color32::TRANSPARENT)
-                .inner_margin(egui::Margin::ZERO),
-        )
-        .hint_text("搜索歌曲、歌手...")
-        .text_color(ink())
-        .font(FontId::proportional(15.0))
-        .desired_width(edit_rect.width());
-    let resp = ui.put(edit_rect, edit);
-    s.search_focus = resp.has_focus();
-    if resp.changed() {
-        s.search_results = !s.search.trim().is_empty();
-    }
-    if resp.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-        if !s.search.trim().is_empty() {
-            s.search_results = true;
-            s.search_submit = true;
+    // egui draws the TextEdit itself, so a painter-wide opacity does not
+    // reach it. Hide it only once the surrounding bar is nearly gone; while
+    // fading it stays live so typing is never interrupted.
+    if mix > 0.35 {
+        let edit = egui::TextEdit::singleline(&mut s.search)
+            .frame(
+                egui::Frame::default()
+                    .fill(Color32::TRANSPARENT)
+                    .inner_margin(egui::Margin::ZERO),
+            )
+            .hint_text("搜索歌曲、歌手...")
+            .text_color(ink())
+            .font(FontId::proportional(15.0))
+            .desired_width(edit_rect.width());
+        let resp = ui.put(edit_rect, edit);
+        s.search_focus = resp.has_focus();
+        if resp.changed() {
+            s.search_results = !s.search.trim().is_empty();
         }
+        if resp.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+            if !s.search.trim().is_empty() {
+                s.search_results = true;
+                s.search_submit = true;
+            }
+        }
+    } else {
+        s.search_focus = false;
     }
 
     // upload button
@@ -598,10 +977,14 @@ fn draw_search(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, full
         Vec2::new(SEARCH_H, SEARCH_H),
     );
     let up_resp = interact(ui, up, "upload", Sense::click());
+    let up_h = hover_amount(ui, &up_resp);
     painter.rect_filled(up, corner(22), Color32::from_rgba_unmultiplied(4, 6, 9, 190));
     painter.rect_stroke(up, corner(22), Stroke::new(1.0, white_a(30)), StrokeKind::Inside);
+    if up_h > 0.005 {
+        painter.rect_filled(up, corner(22), white_a((10.0 * up_h) as u8));
+    }
     if up_resp.hovered() {
-        painter.rect_filled(up, corner(22), white_a(10));
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
     let uc = up.center();
     painter.line_segment([uc + Vec2::new(0.0, 7.0), uc + Vec2::new(0.0, -6.0)], Stroke::new(1.4, white_a(160)));
@@ -621,24 +1004,39 @@ fn draw_search(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, full
         let y = rect.bottom() + 9.0;
         for (i, mode) in modes.iter().enumerate() {
             let r = Rect::from_min_size(Pos2::new(x, y), Vec2::new(tab_w, 24.0));
-            if pill(ui, painter, r, mode, &format!("search-mode-{i}"), s.search_mode == i).clicked() {
+            if pill(ui, painter, r, mode, &format!("search-mode-{i}"), s.search_mode == i, true).clicked() {
                 s.search_mode = i;
             }
             x += tab_w + gap;
         }
     }
 
-    if s.search_results {
-        draw_search_results(ui, painter, s, rect);
+    // Results sheet: 0.16s fade/slide instead of popping in.
+    let results_anim = ui.ctx().animate_bool_with_time_and_easing(
+        egui::Id::new(("mineradio", "search-results-anim")),
+        s.search_results,
+        0.16,
+        anim::ease_out_cubic,
+    );
+    if s.search_results || results_anim > 0.01 {
+        let rp = painter_alpha(painter, results_anim);
+        draw_search_results(ui, &rp, s, rect, results_anim);
     }
 }
 
-fn draw_search_results(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, search: Rect) {
+fn draw_search_results(
+    ui: &mut egui::Ui,
+    painter: &egui::Painter,
+    s: &mut UiState,
+    search: Rect,
+    anim_mix: f32,
+) {
     if s.search_loading {
         let rect = Rect::from_min_size(
             Pos2::new(search.left(), search.bottom() + 42.0),
             Vec2::new(search.width(), 58.0),
-        );
+        )
+        .translate(Vec2::new(0.0, 6.0 * (1.0 - anim_mix)));
         panel(painter, rect, 18, Color32::from_rgba_unmultiplied(10, 12, 17, 238));
         text_c(painter, rect.center(), "正在搜索…", 12.0, muted());
         return;
@@ -663,7 +1061,8 @@ fn draw_search_results(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiSta
     let rect = Rect::from_min_size(
         Pos2::new(search.left(), search.bottom() + 42.0),
         Vec2::new(search.width(), 18.0 + rows as f32 * 54.0),
-    );
+    )
+    .translate(Vec2::new(0.0, 6.0 * (1.0 - anim_mix)));
     panel(painter, rect, 18, Color32::from_rgba_unmultiplied(10, 12, 17, 238));
     if matches.is_empty() {
         text_c(painter, rect.center(), "没有找到相关歌曲", 12.0, muted());
@@ -673,8 +1072,12 @@ fn draw_search_results(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiSta
     for idx in matches {
         let row = Rect::from_min_size(Pos2::new(rect.left() + 8.0, y), Vec2::new(rect.width() - 16.0, 50.0));
         let resp = interact(ui, row, &format!("search-row-{idx}"), Sense::click());
+        let rh = hover_anim(ui, &resp, HOVER_ROW_S);
+        if rh > 0.005 {
+            painter.rect_filled(row, corner(12), white_a((12.0 * rh) as u8));
+        }
         if resp.hovered() {
-            painter.rect_filled(row, corner(12), white_a(12));
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         }
         let track = if provider_results {
             s.search_tracks[idx].clone()
@@ -732,10 +1135,14 @@ fn draw_top_right(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, f
     let home = Rect::from_min_size(Pos2::new(user.left() - 48.0, top), Vec2::new(38.0, 38.0));
 
     let home_resp = interact(ui, home, "go-home", Sense::click());
+    let home_h = hover_amount(ui, &home_resp);
     painter.circle_filled(home.center(), 19.0, Color32::from_rgba_unmultiplied(8, 10, 13, 180));
     painter.circle_stroke(home.center(), 19.0, Stroke::new(1.0, white_a(28)));
+    if home_h > 0.005 {
+        painter.circle_filled(home.center(), 19.0, white_a((16.0 * home_h) as u8));
+    }
     if home_resp.hovered() {
-        painter.circle_filled(home.center(), 19.0, white_a(16));
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
     let c = home.center();
     painter.line_segment([c + Vec2::new(-7.0, -1.0), c + Vec2::new(0.0, -8.0)], Stroke::new(1.3, white_a(170)));
@@ -749,10 +1156,14 @@ fn draw_top_right(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, f
     }
 
     let user_resp = interact(ui, user, "user", Sense::click());
+    let user_h = hover_amount(ui, &user_resp);
     painter.rect_filled(user, corner(19), Color32::from_rgba_unmultiplied(8, 10, 13, 180));
     painter.rect_stroke(user, corner(19), Stroke::new(1.0, white_a(26)), StrokeKind::Inside);
+    if user_h > 0.005 {
+        painter.rect_filled(user, corner(19), white_a((12.0 * user_h) as u8));
+    }
     if user_resp.hovered() {
-        painter.rect_filled(user, corner(19), white_a(12));
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
     let av = Pos2::new(user.left() + 20.0, user.center().y);
     painter.circle_filled(av, 13.0, hsv(0.55, 0.55, 0.55));
@@ -793,7 +1204,13 @@ fn home_now() -> (String, String, String, usize) {
     (date, time, format!("{day}"), day % QUOTES.len())
 }
 
-fn draw_home(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, full: Rect) {
+fn draw_home(
+    ui: &mut egui::Ui,
+    painter: &egui::Painter,
+    s: &mut UiState,
+    full: Rect,
+    enabled: bool,
+) {
     let cw = (full.width() - 72.0).min(1240.0);
     let top = full.top() + HOME_TOP;
     let bottom = full.bottom() - HOME_BOTTOM;
@@ -807,7 +1224,7 @@ fn draw_home(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, full: 
     let right_x = hero.right() + gap;
     let right_w = container.right() - right_x;
 
-    draw_home_hero(ui, painter, s, hero);
+    draw_home_hero(ui, painter, s, hero, enabled);
     let row_h = (container.height() - gap * 3.0) / 4.0;
     let card_w = (right_w - gap * 3.0) / 4.0;
     let labels = ["CONTINUE", "LIBRARY", "DAILY MIX", "RECENT"];
@@ -824,8 +1241,24 @@ fn draw_home(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, full: 
             Pos2::new(right_x + i as f32 * (card_w + gap), container.top()),
             Vec2::new(card_w, row_h),
         );
-        draw_home_card(painter, r, labels[i], titles[i], subs[i], hues[i], i);
-        if interact(ui, r, &format!("home-card-{i}"), Sense::click()).clicked() {
+        let resp = interact_enabled(ui, r, &format!("home-card-{i}"), Sense::click(), enabled);
+        let hover = hover_anim(ui, &resp, HOVER_CARD_S);
+        if resp.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        // Cards lift 2.5px and scale 1.009 on hover (original .22s settle).
+        let draw_rect = lift_scale(r, 2.5 * hover, 1.0 + 0.009 * hover);
+        draw_home_card(
+            painter,
+            draw_rect,
+            labels[i],
+            titles[i],
+            subs[i],
+            hues[i],
+            i,
+            hover,
+        );
+        if enabled && resp.clicked() {
             match i {
                 0 | 2 => {
                     s.playing = true;
@@ -847,26 +1280,32 @@ fn draw_home(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, full: 
     let y2 = container.top() + row_h + gap;
     let listen_w = right_w * 0.62 - gap * 0.5;
     let listen = Rect::from_min_size(Pos2::new(right_x, y2), Vec2::new(listen_w, row_h));
-    draw_listening_card(ui, painter, s, listen);
+    draw_listening_card(ui, painter, s, listen, enabled);
     let next = Rect::from_min_size(
         Pos2::new(right_x + listen_w + gap, y2),
         Vec2::new(right_w - listen_w - gap, row_h),
     );
-    draw_next_card(ui, painter, s, next);
+    draw_next_card(ui, painter, s, next, enabled);
 
     let y3 = y2 + row_h + gap;
     let foryou = Rect::from_min_size(Pos2::new(right_x, y3), Vec2::new(right_w, row_h));
-    draw_for_you(ui, painter, s, foryou);
+    draw_for_you(ui, painter, s, foryou, enabled);
 
     let y4 = y3 + row_h + gap;
     let half = (right_w - gap) * 0.5;
     let discover = Rect::from_min_size(Pos2::new(right_x, y4), Vec2::new(half, row_h));
     let picks = Rect::from_min_size(Pos2::new(right_x + half + gap, y4), Vec2::new(half, row_h));
-    draw_entry_card(ui, painter, s, discover, "DISCOVER · 音乐发现", "平台热歌与个人偏好", "打开平台推荐中心", 81);
-    draw_entry_card(ui, painter, s, picks, "PLATFORM PICKS · 平台推荐", "推荐电台 / 歌单", "读取每日歌曲、推荐歌单", 98);
+    draw_entry_card(ui, painter, s, discover, "DISCOVER · 音乐发现", "平台热歌与个人偏好", "打开平台推荐中心", 81, enabled);
+    draw_entry_card(ui, painter, s, picks, "PLATFORM PICKS · 平台推荐", "推荐电台 / 歌单", "读取每日歌曲、推荐歌单", 98, enabled);
 }
 
-fn draw_home_hero(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, rect: Rect) {
+fn draw_home_hero(
+    ui: &mut egui::Ui,
+    painter: &egui::Painter,
+    s: &mut UiState,
+    rect: Rect,
+    enabled: bool,
+) {
     panel(painter, rect, 28, Color32::from_rgba_unmultiplied(12, 14, 19, 230));
     // subtle vertical light + grid lines
     for i in 0..10 {
@@ -925,13 +1364,13 @@ fn draw_home_hero(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, r
     let b1 = Rect::from_min_size(Pos2::new(rect.left() + 28.0, by), Vec2::new(64.0, 30.0));
     let b2 = Rect::from_min_size(Pos2::new(b1.right() + 8.0, by), Vec2::new(82.0, 30.0));
     let b3 = Rect::from_min_size(Pos2::new(b2.right() + 8.0, by), Vec2::new(126.0, 30.0));
-    if pill(ui, painter, b1, "换一条", "quote-next", false).clicked() {
+    if pill(ui, painter, b1, "换一条", "quote-next", false, enabled).clicked() {
         s.quote_index = (s.quote_index + 1) % QUOTES.len();
     }
-    if pill(ui, painter, b2, "选择 MP4", "hero-mp4", false).clicked() {
+    if pill(ui, painter, b2, "选择 MP4", "hero-mp4", false, enabled).clicked() {
         s.toast("背景视频将在后续版本接入");
     }
-    if pill(ui, painter, b3, "展开播放器控制台", "hero-console", false).clicked() {
+    if pill(ui, painter, b3, "展开播放器控制台", "hero-console", false, enabled).clicked() {
         s.home = false;
         s.toast("播放器控制台已展开");
     }
@@ -945,9 +1384,21 @@ fn draw_home_card(
     sub: &str,
     hue: f32,
     variant: usize,
+    hover: f32,
 ) {
-    painter.rect_filled(rect, corner(20), Color32::from_rgba_unmultiplied(12, 14, 19, 216));
-    painter.rect_stroke(rect, corner(20), Stroke::new(1.0, white_a(18)), StrokeKind::Inside);
+    let hover = hover.clamp(0.0, 1.0);
+    let fill = lerp_color(
+        Color32::from_rgba_unmultiplied(12, 14, 19, 216),
+        Color32::from_rgba_unmultiplied(18, 21, 27, 228),
+        hover,
+    );
+    painter.rect_filled(rect, corner(20), fill);
+    painter.rect_stroke(
+        rect,
+        corner(20),
+        Stroke::new(1.0, white_a((18.0 + 22.0 * hover) as u8)),
+        StrokeKind::Inside,
+    );
     let art_sz = (rect.height() * 0.50).clamp(54.0, 74.0);
     let art = Rect::from_min_size(
         Pos2::new(rect.right() - art_sz - 10.0, rect.top() + 14.0),
@@ -976,8 +1427,28 @@ fn draw_home_card(
     painter.rect_stroke(rect, corner(20), Stroke::new(1.0, white_a(8)), StrokeKind::Inside);
 }
 
-fn draw_listening_card(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, rect: Rect) {
+fn draw_listening_card(
+    ui: &mut egui::Ui,
+    painter: &egui::Painter,
+    s: &mut UiState,
+    rect: Rect,
+    enabled: bool,
+) {
+    let resp = interact_enabled(ui, rect, "listening-card", Sense::click(), enabled);
+    let hover = hover_anim(ui, &resp, HOVER_CARD_S);
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    let rect = lift_scale(rect, 2.0 * hover, 1.0 + 0.006 * hover);
     panel(painter, rect, 20, Color32::from_rgba_unmultiplied(12, 14, 19, 216));
+    if hover > 0.005 {
+        painter.rect_stroke(
+            rect,
+            corner(20),
+            Stroke::new(1.0, white_a((14.0 * hover) as u8)),
+            StrokeKind::Inside,
+        );
+    }
     text_l(
         painter,
         Pos2::new(rect.left() + 16.0, rect.top() + 20.0),
@@ -990,7 +1461,7 @@ fn draw_listening_card(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiSta
         Pos2::new(rect.right() - 16.0, rect.top() + 20.0),
         "查看偏好",
         10.0,
-        muted(),
+        lerp_color(muted(), ink(), hover),
     );
     let metrics = [("0 分钟", "聆听时长"), ("0 首", "今日歌曲"), ("等待记录", "开始播放后生成")];
     let col_w = (rect.width() - 32.0) / 3.0;
@@ -1005,12 +1476,24 @@ fn draw_listening_card(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiSta
         );
         text_l(painter, Pos2::new(x, rect.top() + 78.0), *l, 9.5, muted());
     }
-    if interact(ui, rect, "listening-card", Sense::click()).clicked() {
+    if enabled && resp.clicked() {
         s.toast("听歌画像将在播放后生成");
     }
 }
 
-fn draw_next_card(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, rect: Rect) {
+fn draw_next_card(
+    ui: &mut egui::Ui,
+    painter: &egui::Painter,
+    s: &mut UiState,
+    rect: Rect,
+    enabled: bool,
+) {
+    let resp = interact_enabled(ui, rect, "next-card", Sense::click(), enabled);
+    let hover = hover_anim(ui, &resp, HOVER_CARD_S);
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    let rect = lift_scale(rect, 2.5 * hover, 1.0 + 0.006 * hover);
     panel(painter, rect, 20, Color32::from_rgba_unmultiplied(12, 14, 19, 216));
     let art = Rect::from_min_size(
         Pos2::new(rect.left() + 16.0, rect.center().y - 30.0),
@@ -1021,15 +1504,21 @@ fn draw_next_card(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, r
     text_l(painter, Pos2::new(art.right() + 12.0, rect.top() + 44.0), "队列里还没有歌曲", 14.0, ink());
     text_l(painter, Pos2::new(art.right() + 12.0, rect.top() + 64.0), "点击打开音乐库", 10.0, muted());
     let c = Pos2::new(rect.right() - 22.0, rect.center().y);
-    painter.circle_stroke(c, 14.0, Stroke::new(1.0, white_a(40)));
-    text_c(painter, c, "›", 16.0, white_a(130));
-    if interact(ui, rect, "next-card", Sense::click()).clicked() {
+    painter.circle_stroke(c, 14.0, Stroke::new(1.0, white_a((40.0 + 60.0 * hover) as u8)));
+    text_c(painter, c, "›", 16.0, lerp_color(white_a(130), ink(), hover));
+    if enabled && resp.clicked() {
         s.playlist_open = true;
         s.playlist_tab = 0;
     }
 }
 
-fn draw_for_you(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, rect: Rect) {
+fn draw_for_you(
+    ui: &mut egui::Ui,
+    painter: &egui::Painter,
+    s: &mut UiState,
+    rect: Rect,
+    enabled: bool,
+) {
     panel(painter, rect, 20, Color32::from_rgba_unmultiplied(12, 14, 19, 216));
     text_l(painter, Pos2::new(rect.left() + 16.0, rect.top() + 20.0), "FOR YOU · 为你挑选", 9.5, white_a(150));
     painter.text(
@@ -1056,6 +1545,13 @@ fn draw_for_you(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, rec
         if r.width() < 70.0 {
             break;
         }
+        let resp = interact_enabled(ui, r, &format!("foryou-{i}"), Sense::click(), enabled);
+        let hover = hover_anim(ui, &resp, HOVER_CARD_S);
+        if resp.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        // Covers lift 2px and scale 1.010 on hover.
+        let r = lift_scale(r, 2.0 * hover, 1.0 + 0.010 * hover);
         cover_art(painter, r, *hue, 12);
         painter.rect_filled(
             Rect::from_min_size(Pos2::new(r.left(), r.bottom() - 30.0), Vec2::new(r.width(), 30.0)),
@@ -1064,7 +1560,15 @@ fn draw_for_you(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, rec
         );
         text_l(painter, Pos2::new(r.left() + 6.0, r.bottom() - 20.0), truncate(title, r.width() - 12.0, 9.5), 9.5, ink());
         text_l(painter, Pos2::new(r.left() + 6.0, r.bottom() - 9.0), truncate(artist, r.width() - 12.0, 8.0), 8.0, muted());
-        if interact(ui, r, &format!("foryou-{i}"), Sense::click()).clicked() {
+        if hover > 0.005 {
+            painter.rect_stroke(
+                r,
+                corner(12),
+                Stroke::new(1.0, white_a((34.0 * hover) as u8)),
+                StrokeKind::Inside,
+            );
+        }
+        if enabled && resp.clicked() {
             s.active = i % s.queue.len();
             s.playing = true;
             s.home = false;
@@ -1081,9 +1585,16 @@ fn draw_entry_card(
     title: &str,
     sub: &str,
     icon: u8,
+    enabled: bool,
 ) {
+    let resp = interact_enabled(ui, rect, label, Sense::click(), enabled);
+    let hover = hover_anim(ui, &resp, HOVER_CARD_S);
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    let rect = lift_scale(rect, 2.5 * hover, 1.0 + 0.006 * hover);
     panel(painter, rect, 20, Color32::from_rgba_unmultiplied(12, 14, 19, 216));
-    text_l(painter, Pos2::new(rect.left() + 16.0, rect.top() + 20.0), label, 9.5, white_a(150));
+    text_l(painter, Pos2::new(rect.left() + 16.0, rect.top() + 20.0), label, 9.5, white_a((150.0 + 60.0 * hover) as u8));
     painter.text(
         Pos2::new(rect.left() + 16.0, rect.top() + 38.0),
         Align2::LEFT_TOP,
@@ -1103,9 +1614,9 @@ fn draw_entry_card(
         );
     }
     let c = Pos2::new(rect.right() - 22.0, rect.center().y);
-    painter.circle_stroke(c, 14.0, Stroke::new(1.0, white_a(40)));
-    text_c(painter, c, "›", 16.0, white_a(130));
-    if interact(ui, rect, label, Sense::click()).clicked() {
+    painter.circle_stroke(c, 14.0, Stroke::new(1.0, white_a((40.0 + 60.0 * hover) as u8)));
+    text_c(painter, c, "›", 16.0, lerp_color(white_a(130), ink(), hover));
+    if enabled && resp.clicked() {
         s.toast("平台推荐将在 M4 接入");
     }
 }
@@ -1119,7 +1630,9 @@ fn fmt_time(secs: f32) -> String {
     format!("{}:{:02}", secs / 60, secs % 60)
 }
 
-fn draw_player(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, full: Rect) {
+fn draw_player(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, full: Rect, mix: f32) {
+    // Rise 28px while the bar fades in (opacity applied by the caller).
+    let full = full.translate(Vec2::new(0.0, 28.0 * (1.0 - mix)));
     let w = if s.immersive {
         620.0
     } else {
@@ -1152,11 +1665,13 @@ fn draw_player(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, full
     }
     painter.rect_filled(pg, corner(2), white_a(28));
     let fill = Rect::from_min_max(pg.min, Pos2::new(pg.left() + pg.width() * s.progress, pg.bottom()));
-    painter.rect_filled(fill, corner(2), white_a(225));
-    if pg_resp.hovered() || pg_resp.dragged() {
+    let pg_hover = hover_amount(ui, &pg_resp);
+    painter.rect_filled(fill, corner(2), lerp_color(white_a(225), Color32::WHITE, pg_hover * 0.35));
+    if pg_hover > 0.02 || pg_resp.dragged() {
+        let thumb = 6.0 * pg_hover.max(if pg_resp.dragged() { 1.0 } else { 0.0 });
         painter.circle_filled(
             Pos2::new(pg.left() + pg.width() * s.progress, pg.center().y),
-            6.0,
+            thumb,
             Color32::WHITE,
         );
     }
@@ -1202,24 +1717,40 @@ fn draw_player(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, full
         let r = Rect::from_center_size(Pos2::new(x + sz * 0.5, center.y), Vec2::splat(sz));
         x += sz + gap;
         let resp = interact(ui, r, &format!("player-{name}"), Sense::click());
+        let h = hover_amount(ui, &resp);
+        if resp.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
         if is_play {
-            painter.circle_filled(r.center(), sz * 0.5, if resp.hovered() { Color32::WHITE } else { white_a(238) });
+            // Play button: 1.0 -> 1.06 on hover, 0.96 while held.
+            let press = press_amount(ui, &resp);
+            let scale = 1.0 + 0.06 * h - 0.10 * press;
+            let radius = sz * 0.5 * scale;
+            if h > 0.005 {
+                painter.circle_filled(r.center(), radius + 5.0 * h, white_a((22.0 * h) as u8));
+            }
+            painter.circle_filled(r.center(), radius, lerp_color(white_a(238), Color32::WHITE, h));
             let col = Color32::from_rgb(10, 12, 14);
+            let gs = 0.92 + 0.08 * scale;
             if s.playing {
                 painter.rect_filled(
-                    Rect::from_center_size(r.center() + Vec2::new(-4.0, 0.0), Vec2::new(3.0, 14.0)),
+                    Rect::from_center_size(r.center() + Vec2::new(-4.0 * gs, 0.0), Vec2::new(3.0, 14.0 * gs)),
                     corner(1),
                     col,
                 );
                 painter.rect_filled(
-                    Rect::from_center_size(r.center() + Vec2::new(4.0, 0.0), Vec2::new(3.0, 14.0)),
+                    Rect::from_center_size(r.center() + Vec2::new(4.0 * gs, 0.0), Vec2::new(3.0, 14.0 * gs)),
                     corner(1),
                     col,
                 );
             } else {
-                let c = r.center() + Vec2::new(1.5, 0.0);
+                let c = r.center() + Vec2::new(1.5 * gs, 0.0);
                 painter.add(egui::Shape::convex_polygon(
-                    vec![c + Vec2::new(-4.0, -6.0), c + Vec2::new(-4.0, 6.0), c + Vec2::new(6.0, 0.0)],
+                    vec![
+                        c + Vec2::new(-4.0 * gs, -6.0 * gs),
+                        c + Vec2::new(-4.0 * gs, 6.0 * gs),
+                        c + Vec2::new(6.0 * gs, 0.0),
+                    ],
                     col,
                     Stroke::NONE,
                 ));
@@ -1230,10 +1761,10 @@ fn draw_player(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, full
                     s.home = false;
                 }
             }
-        } else if resp.hovered() {
-            painter.circle_filled(r.center(), r.width() * 0.38, white_a(14));
+        } else if h > 0.005 {
+            painter.circle_filled(r.center(), r.width() * 0.38, white_a((14.0 * h) as u8));
         }
-        let col = if resp.hovered() { ink() } else { white_a(190) };
+        let col = lerp_color(white_a(190), ink(), h);
         match *name {
             "heart" => {
                 let c = r.center();
@@ -1326,11 +1857,15 @@ fn draw_player(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, full
         let r = Rect::from_center_size(Pos2::new(x - 18.0, rect.center().y), Vec2::new(30.0, 30.0));
         x -= 36.0;
         let resp = interact(ui, r, &format!("right-{name}"), Sense::click());
+        let h = hover_amount(ui, &resp);
+        if h > 0.005 {
+            painter.circle_filled(r.center(), 14.0, white_a((14.0 * h) as u8));
+        }
         if resp.hovered() {
-            painter.circle_filled(r.center(), 14.0, white_a(14));
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         }
         let c = r.center();
-        let col = if resp.hovered() { ink() } else { white_a(180) };
+        let col = lerp_color(white_a(180), ink(), h);
         match name {
             "fullscreen" => {
                 painter.line_segment([c + Vec2::new(-7.0, -2.0), c + Vec2::new(-7.0, -7.0)], Stroke::new(1.3, col));
@@ -1380,18 +1915,30 @@ fn draw_player(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, full
             "lyrics" => {
                 text_c(painter, c, "词", 12.0, col);
                 if resp.clicked() {
-                    s.toast("歌词舞台将在 M2 接入");
+                    s.desktop_lyrics = !s.desktop_lyrics;
+                    s.toast(if s.desktop_lyrics {
+                        "桌面歌词已开启"
+                    } else {
+                        "桌面歌词已关闭"
+                    });
                 }
             }
             _ => {}
         }
     }
 
-    if s.volume_open {
+    let vol_anim = ui.ctx().animate_bool_with_time_and_easing(
+        egui::Id::new(("mineradio", "volume-pop-anim")),
+        s.volume_open,
+        0.16,
+        anim::ease_out_cubic,
+    );
+    if s.volume_open || vol_anim > 0.01 {
         let pop = Rect::from_min_size(
-            Pos2::new(rect.right() - 230.0, rect.top() - 54.0),
+            Pos2::new(rect.right() - 230.0, rect.top() - 54.0 + 6.0 * (1.0 - vol_anim)),
             Vec2::new(190.0, 40.0),
         );
+        let painter = &painter_alpha(painter, vol_anim);
         panel(painter, pop, 14, Color32::from_rgba_unmultiplied(10, 12, 17, 238));
         let slider = Rect::from_min_max(
             Pos2::new(pop.left() + 16.0, pop.center().y - 2.0),
@@ -1428,14 +1975,28 @@ fn draw_player(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, full
 // lyric stage (2D fallback until the 3D mesh stage lands)
 // ---------------------------------------------------------------------------
 
-fn draw_lyrics(painter: &egui::Painter, s: &UiState, full: Rect) {
+fn draw_lyrics(painter: &egui::Painter, s: &UiState, full: Rect, now: f64) {
     if s.lyrics.is_empty() {
         return;
     }
     let idx = s.lyric_index.min(s.lyrics.len() - 1);
+    let fade = s.lyric_mix.value().clamp(0.0, 1.0);
+    let prev = s
+        .lyric_prev
+        .filter(|p| *p < s.lyrics.len() && *p != idx);
     let center = Pos2::new(full.center().x, full.center().y - 30.0);
     let gap = if s.immersive { 62.0 } else { 52.0 };
     let active_size = if s.immersive { 46.0 } else { 38.0 };
+
+    // Gentle 0.3 Hz breathing glow instead of fixed halo layers.
+    let pulse = 0.80 + 0.20 * (0.5 + 0.5 * (now as f32 * 1.9).sin());
+
+    // Slide the whole column from the previous index to the new one while the
+    // two active lines crossfade.
+    let stage_shift = prev
+        .map(|p| (p as f32 - idx as f32) * gap * (1.0 - fade))
+        .unwrap_or(0.0);
+
     for off in -2i32..=2 {
         let i = idx as i32 + off;
         if i < 0 || i as usize >= s.lyrics.len() {
@@ -1445,49 +2006,74 @@ fn draw_lyrics(painter: &egui::Painter, s: &UiState, full: Rect) {
         if text.trim().is_empty() {
             continue;
         }
-        let y = center.y + off as f32 * gap;
+        let i_usize = i as usize;
+        let is_prev = Some(i_usize) == prev;
+        let mut y = center.y + off as f32 * gap + stage_shift;
         if off == 0 {
-            // soft glow layers
+            // New active line: fade in 0.22s while rising 8px.
+            y += 8.0 * (1.0 - fade);
+            let glow1 = 22.0 * pulse * fade;
+            let glow2 = 40.0 * pulse * fade;
             painter.text(
                 Pos2::new(center.x, y),
                 Align2::CENTER_CENTER,
                 text,
                 FontId::proportional(active_size + 4.0),
-                Color32::from_rgba_unmultiplied(255, 240, 184, 22),
+                Color32::from_rgba_unmultiplied(255, 240, 184, glow1 as u8),
             );
             painter.text(
                 Pos2::new(center.x, y),
                 Align2::CENTER_CENTER,
                 text,
                 FontId::proportional(active_size + 1.0),
-                Color32::from_rgba_unmultiplied(255, 240, 184, 40),
+                Color32::from_rgba_unmultiplied(255, 240, 184, glow2 as u8),
             );
             painter.text(
                 Pos2::new(center.x, y),
                 Align2::CENTER_CENTER,
                 text,
                 FontId::proportional(active_size),
-                Color32::from_rgb(255, 248, 226),
+                Color32::from_rgba_unmultiplied(255, 248, 226, (255.0 * fade) as u8),
             );
         } else {
-            let a = if off.abs() == 1 { 120 } else { 54 };
-            painter.text(
-                Pos2::new(center.x, y),
-                Align2::CENTER_CENTER,
-                text,
-                FontId::proportional(active_size * 0.58),
-                Color32::from_rgba_unmultiplied(232, 236, 239, a),
-            );
+            // Neighbours; the outgoing active line starts large and bright,
+            // then recedes to neighbour size while fading out.
+            let a = if off.abs() == 1 { 120.0 } else { 54.0 };
+            if is_prev {
+                let t_old = (1.0 - fade).clamp(0.0, 1.0);
+                let size = active_size * (0.58 + 0.42 * t_old);
+                let alpha = (a + (255.0 - a) * t_old).clamp(0.0, 255.0) as u8;
+                y += -6.0 * (1.0 - fade);
+                painter.text(
+                    Pos2::new(center.x, y),
+                    Align2::CENTER_CENTER,
+                    text,
+                    FontId::proportional(size),
+                    Color32::from_rgba_unmultiplied(232, 236, 239, alpha),
+                );
+            } else {
+                painter.text(
+                    Pos2::new(center.x, y),
+                    Align2::CENTER_CENTER,
+                    text,
+                    FontId::proportional(active_size * 0.58),
+                    Color32::from_rgba_unmultiplied(232, 236, 239, a as u8),
+                );
+            }
         }
     }
-    // Fine accent line under the active row.
+    // Fine accent line under the active row (kept, with the glow pulse).
     let line_w = 54.0;
+    let line_y = center.y + 8.0 * (1.0 - fade) + active_size * 0.8;
     painter.line_segment(
         [
-            Pos2::new(center.x - line_w * 0.5, center.y + active_size * 0.8),
-            Pos2::new(center.x + line_w * 0.5, center.y + active_size * 0.8),
+            Pos2::new(center.x - line_w * 0.5, line_y),
+            Pos2::new(center.x + line_w * 0.5, line_y),
         ],
-        Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 240, 184, 80)),
+        Stroke::new(
+            1.0,
+            Color32::from_rgba_unmultiplied(255, 240, 184, (80.0 * pulse * fade) as u8),
+        ),
     );
 }
 
@@ -1495,16 +2081,27 @@ fn draw_lyrics(painter: &egui::Painter, s: &UiState, full: Rect) {
 // playlist panel
 // ---------------------------------------------------------------------------
 
-fn draw_playlist_panel(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, full: Rect) {
+fn draw_playlist_panel(
+    ui: &mut egui::Ui,
+    painter: &egui::Painter,
+    s: &mut UiState,
+    full: Rect,
+    mix: f32,
+) {
+    let mix = mix.clamp(0.0, 1.0);
+    // Slide in from the left (-60px) while fading (opacity + this offset).
+    let offset = Vec2::new(-60.0 * (1.0 - mix), 0.0);
+    let painter = &painter_alpha(painter, mix);
     let rect = Rect::from_min_size(
         Pos2::new(full.left() + 32.0, full.top() + 78.0),
         Vec2::new(340.0, (full.height() - 120.0).min(720.0)),
-    );
+    )
+    .translate(offset);
     panel(painter, rect, 20, Color32::from_rgba_unmultiplied(8, 10, 14, 238));
     text_l(painter, Pos2::new(rect.left() + 18.0, rect.top() + 26.0), "歌单 / 队列", 14.0, ink());
     text_l(painter, Pos2::new(rect.left() + 18.0, rect.top() + 46.0), "QUEUE · 鼠标移开自动隐藏", 9.0, muted());
     let shuffle = Rect::from_min_size(Pos2::new(rect.right() - 76.0, rect.top() + 16.0), Vec2::new(58.0, 24.0));
-    if pill(ui, painter, shuffle, "随机", "playlist-shuffle", false).clicked() {
+    if pill(ui, painter, shuffle, "随机", "playlist-shuffle", false, true).clicked() {
         s.toast("已随机排序队列");
     }
     let tabs = ["当前队列", "我的歌单", "我的播客"];
@@ -1514,7 +2111,7 @@ fn draw_playlist_panel(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiSta
             Pos2::new(rect.left() + 14.0 + i as f32 * (tab_w + 6.0), rect.top() + 62.0),
             Vec2::new(tab_w, 24.0),
         );
-        if pill(ui, painter, r, tab, &format!("playlist-tab-{i}"), s.playlist_tab == i).clicked() {
+        if pill(ui, painter, r, tab, &format!("playlist-tab-{i}"), s.playlist_tab == i, true).clicked() {
             s.playlist_tab = i;
         }
     }
@@ -1540,10 +2137,14 @@ fn draw_playlist_panel(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiSta
         for (i, track) in s.queue.clone().iter().enumerate() {
             let row = Rect::from_min_size(Pos2::new(rect.left() + 10.0, y), Vec2::new(rect.width() - 20.0, 58.0));
             let resp = interact(ui, row, &format!("queue-row-{i}"), Sense::click());
+            let rh = hover_anim(ui, &resp, HOVER_ROW_S);
             if s.active == i {
-                painter.rect_filled(row, corner(12), white_a(18));
-            } else if resp.hovered() {
-                painter.rect_filled(row, corner(12), white_a(10));
+                painter.rect_filled(row, corner(12), white_a((18.0 + 4.0 * rh) as u8));
+            } else if rh > 0.005 {
+                painter.rect_filled(row, corner(12), white_a((10.0 * rh) as u8));
+            }
+            if resp.hovered() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
             }
             let art = Rect::from_min_size(Pos2::new(row.left() + 6.0, row.center().y - 21.0), Vec2::splat(42.0));
             cover_art(painter, art, track.hue, 10);
@@ -1574,8 +2175,12 @@ fn draw_playlist_panel(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiSta
         for (i, (title, sub, hue)) in rows.iter().enumerate() {
             let row = Rect::from_min_size(Pos2::new(rect.left() + 10.0, y), Vec2::new(rect.width() - 20.0, 62.0));
             let resp = interact(ui, row, &format!("playlist-row-{i}"), Sense::click());
+            let rh = hover_anim(ui, &resp, HOVER_ROW_S);
+            if rh > 0.005 {
+                painter.rect_filled(row, corner(12), white_a((10.0 * rh) as u8));
+            }
             if resp.hovered() {
-                painter.rect_filled(row, corner(12), white_a(10));
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
             }
             let art = Rect::from_min_size(Pos2::new(row.left() + 6.0, row.center().y - 22.0), Vec2::splat(44.0));
             cover_art(painter, art, *hue, 10);
@@ -1613,18 +2218,32 @@ fn preset_names() -> [(&'static str, &'static str, f32); 13] {
     ]
 }
 
-fn draw_fx_panel(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, full: Rect) {
+fn draw_fx_panel(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, full: Rect, mix: f32) {
+    let mix = mix.clamp(0.0, 1.0);
+    // Enter from +80px right, 18px down and scale .97 -> 1.
+    let scale = 0.97 + 0.03 * mix;
     let w = 444.0f32.min(full.width() - 48.0);
     let h = (full.height() - 132.0).min(650.0);
-    let rect = Rect::from_min_size(Pos2::new(full.right() - w - 24.0, full.bottom() - 92.0 - h), Vec2::new(w, h));
+    let base = Rect::from_min_size(Pos2::new(full.right() - w - 24.0, full.bottom() - 92.0 - h), Vec2::new(w, h));
+    let rect = Rect::from_center_size(
+        base.center() + Vec2::new(80.0 * (1.0 - mix), 18.0 * (1.0 - mix)),
+        base.size() * scale,
+    );
+    let painter = &painter_alpha(painter, mix);
     panel(painter, rect, 20, Color32::from_rgba_unmultiplied(6, 8, 10, 244));
     text_l(painter, Pos2::new(rect.left() + 18.0, rect.top() + 26.0), "视觉控制台", 14.0, ink());
     text_l(painter, Pos2::new(rect.left() + 18.0, rect.top() + 46.0), "MINERADIO VISUALS · 鼠标移开自动隐藏", 9.0, muted());
     let close = Rect::from_min_size(Pos2::new(rect.right() - 34.0, rect.top() + 14.0), Vec2::new(20.0, 20.0));
-    if interact(ui, close, "fx-close", Sense::click()).clicked() {
+    let close_resp = interact(ui, close, "fx-close", Sense::click());
+    let close_h = hover_amount(ui, &close_resp);
+    if close_h > 0.005 {
+        painter.circle_filled(close.center(), 10.0, white_a((20.0 * close_h) as u8));
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    text_c(painter, close.center(), "×", 13.0, lerp_color(muted(), ink(), close_h));
+    if close_resp.clicked() {
         s.fx_open = false;
     }
-    text_c(painter, close.center(), "×", 13.0, muted());
 
     let tabs = ["常用", "界面", "歌词", "动效", "歌单架", "系统"];
     let tab_w = 54.0;
@@ -1633,7 +2252,7 @@ fn draw_fx_panel(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, fu
             Pos2::new(rect.left() + 18.0 + i as f32 * (tab_w + 5.0), rect.top() + 66.0),
             Vec2::new(tab_w, 24.0),
         );
-        if pill(ui, painter, r, tab, &format!("fx-tab-{i}"), s.fx_tab == i).clicked() {
+        if pill(ui, painter, r, tab, &format!("fx-tab-{i}"), s.fx_tab == i, true).clicked() {
             s.fx_tab = i;
         }
     }
@@ -1664,9 +2283,30 @@ fn draw_fx_panel(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, fu
             break;
         }
         let resp = interact(ui, r, &format!("preset-{i}"), Sense::click());
-        painter.rect_filled(r, corner(12), Color32::from_rgba_unmultiplied(16, 19, 24, 230));
-        if resp.hovered() || s.selected_preset == preset_id {
+        let hover = hover_anim(ui, &resp, HOVER_FAST_S);
+        if resp.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        // 1px lift + slight scale; the fill and border fade instead of popping.
+        let r = lift_scale(r, 1.0 * hover, 1.0 + 0.004 * hover);
+        painter.rect_filled(
+            r,
+            corner(12),
+            lerp_color(
+                Color32::from_rgba_unmultiplied(16, 19, 24, 230),
+                Color32::from_rgba_unmultiplied(22, 26, 33, 238),
+                hover,
+            ),
+        );
+        if s.selected_preset == preset_id {
             painter.rect_stroke(r, corner(12), Stroke::new(1.0, white_a(44)), StrokeKind::Inside);
+        } else if hover > 0.005 {
+            painter.rect_stroke(
+                r,
+                corner(12),
+                Stroke::new(1.0, white_a((44.0 * hover) as u8)),
+                StrokeKind::Inside,
+            );
         }
         let art = Rect::from_min_size(Pos2::new(r.left() + 8.0, r.top() + 9.0), Vec2::new(38.0, r.height() - 18.0));
         cover_art(painter, art, *hue, 8);
@@ -1708,9 +2348,25 @@ fn draw_fx_panel(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, fu
 // login modal
 // ---------------------------------------------------------------------------
 
-fn draw_login_modal(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, full: Rect) {
-    painter.rect_filled(full, corner(0), black_a(150));
-    let rect = Rect::from_center_size(full.center(), Vec2::new(400.0, 500.0));
+fn draw_login_modal(
+    ui: &mut egui::Ui,
+    painter: &egui::Painter,
+    s: &mut UiState,
+    full: Rect,
+    panel_mix: f32,
+    mask_mix: f32,
+) {
+    let panel_mix = panel_mix.clamp(0.0, 1.0);
+    let mask_mix = mask_mix.clamp(0.0, 1.0);
+    // Backdrop fades over .38s (power2.out); panel rises 26px and scales
+    // .965 -> 1 over .68s (expo.out), closing together in .30s.
+    painter.rect_filled(full, corner(0), black_a((150.0 * mask_mix) as u8));
+    let scale = 0.965 + 0.035 * panel_mix;
+    let rect = Rect::from_center_size(
+        full.center() + Vec2::new(0.0, 26.0 * (1.0 - panel_mix)),
+        Vec2::new(400.0, 500.0) * scale,
+    );
+    let painter = &painter_alpha(painter, panel_mix);
     panel(painter, rect, 20, Color32::from_rgba_unmultiplied(10, 12, 16, 250));
     text_l(painter, Pos2::new(rect.left() + 24.0, rect.top() + 30.0), "登录网易云音乐", 16.0, ink());
     text_l(
@@ -1721,10 +2377,16 @@ fn draw_login_modal(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState,
         muted(),
     );
     let close = Rect::from_min_size(Pos2::new(rect.right() - 38.0, rect.top() + 18.0), Vec2::new(22.0, 22.0));
-    if interact(ui, close, "login-close", Sense::click()).clicked() {
+    let close_resp = interact(ui, close, "login-close", Sense::click());
+    let close_h = hover_amount(ui, &close_resp);
+    if close_h > 0.005 {
+        painter.circle_filled(close.center(), 11.0, white_a((20.0 * close_h) as u8));
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    text_c(painter, close.center(), "×", 15.0, lerp_color(muted(), ink(), close_h));
+    if close_resp.clicked() {
         s.login_open = false;
     }
-    text_c(painter, close.center(), "×", 15.0, muted());
 
     let tabs = ["扫码登录", "Cookie"];
     let tab_w = 96.0;
@@ -1733,7 +2395,7 @@ fn draw_login_modal(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState,
             Pos2::new(rect.left() + 24.0 + i as f32 * (tab_w + 8.0), rect.top() + 74.0),
             Vec2::new(tab_w, 30.0),
         );
-        if pill(ui, painter, r, tab, &format!("login-tab-{i}"), s.login_tab == i).clicked() {
+        if pill(ui, painter, r, tab, &format!("login-tab-{i}"), s.login_tab == i, true).clicked() {
             s.login_tab = i;
         }
     }
@@ -1771,7 +2433,7 @@ fn draw_login_modal(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState,
             Pos2::new(rect.center().x, qr.bottom() + 62.0),
             Vec2::new(108.0, 30.0),
         );
-        if pill(ui, painter, refresh, "刷新二维码", "login-refresh", false).clicked() {
+        if pill(ui, painter, refresh, "刷新二维码", "login-refresh", false, true).clicked() {
             s.login_requested = true;
             s.login_status = "正在获取二维码…".to_string();
         }
@@ -1783,22 +2445,25 @@ fn draw_login_modal(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState,
         painter.rect_filled(box_rect, corner(14), Color32::from_rgba_unmultiplied(16, 19, 24, 230));
         painter.rect_stroke(box_rect, corner(14), Stroke::new(1.0, white_a(20)), StrokeKind::Inside);
         let edit_rect = box_rect.shrink(12.0);
-        let edit = egui::TextEdit::multiline(&mut s.cookie_input)
-            .frame(
-                egui::Frame::default()
-                    .fill(Color32::TRANSPARENT)
-                    .inner_margin(egui::Margin::ZERO),
-            )
-            .hint_text("粘贴 music.163.com 的 Cookie（需包含 MUSIC_U）")
-            .text_color(ink())
-            .font(FontId::proportional(11.0))
-            .desired_width(edit_rect.width());
-        ui.put(edit_rect, edit);
+        // TextEdit paints itself, so skip it once the panel is nearly gone.
+        if panel_mix > 0.35 {
+            let edit = egui::TextEdit::multiline(&mut s.cookie_input)
+                .frame(
+                    egui::Frame::default()
+                        .fill(Color32::TRANSPARENT)
+                        .inner_margin(egui::Margin::ZERO),
+                )
+                .hint_text("粘贴 music.163.com 的 Cookie（需包含 MUSIC_U）")
+                .text_color(ink())
+                .font(FontId::proportional(11.0))
+                .desired_width(edit_rect.width());
+            ui.put(edit_rect, edit);
+        }
         let submit = Rect::from_center_size(
             Pos2::new(rect.center().x, box_rect.bottom() + 42.0),
             Vec2::new(120.0, 32.0),
         );
-        if pill(ui, painter, submit, "保存 Cookie", "login-cookie", false).clicked()
+        if pill(ui, painter, submit, "保存 Cookie", "login-cookie", false, true).clicked()
             && !s.cookie_input.trim().is_empty()
         {
             s.cookie_submit = true;
@@ -1827,8 +2492,19 @@ fn draw_toast(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, full:
         return;
     }
     let _ = ui;
+    // 0.18s fade+slide in, 0.30s fade out at the end of the 2.6s lifetime.
+    let age = (s.now - s.toast_start).max(0.0);
+    let remaining = (until - s.now).max(0.0);
+    let fade_in = anim::ease_out_cubic((age / TOAST_IN_S).clamp(0.0, 1.0) as f32);
+    let fade_out = anim::smoothstep((remaining / TOAST_OUT_S).clamp(0.0, 1.0) as f32);
+    let alpha = fade_in.min(fade_out);
+    let dy = -6.0 * (1.0 - fade_in);
     let w = (msg.len() as f32 * 14.0 + 40.0).clamp(120.0, 520.0);
-    let rect = Rect::from_center_size(Pos2::new(full.center().x, full.top() + 84.0), Vec2::new(w, 34.0));
-    panel(painter, rect, 17, Color32::from_rgba_unmultiplied(14, 17, 22, 242));
-    text_c(painter, rect.center(), msg, 11.5, ink());
+    let rect = Rect::from_center_size(
+        Pos2::new(full.center().x, full.top() + 84.0 + dy),
+        Vec2::new(w, 34.0),
+    );
+    let p = painter_alpha(painter, alpha);
+    panel(&p, rect, 17, Color32::from_rgba_unmultiplied(14, 17, 22, 242));
+    text_c(&p, rect.center(), msg, 11.5, ink());
 }

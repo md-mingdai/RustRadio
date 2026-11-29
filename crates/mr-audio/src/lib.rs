@@ -11,6 +11,7 @@ use std::sync::Arc;
 
 use anyhow::{anyhow, bail, Context, Result};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+use cpal::{FromSample, SizedSample};
 use parking_lot::Mutex;
 use rustfft::num_complex::Complex;
 use rustfft::{Fft, FftPlanner};
@@ -47,6 +48,7 @@ struct Player {
     pos: usize,
     playing: bool,
     volume: f32,
+    gain: f32,
     duration: f64,
     sample_rate: u32,
     history: VecDeque<f32>,
@@ -59,6 +61,7 @@ impl Default for Player {
             pos: 0,
             playing: false,
             volume: 0.72,
+            gain: 0.0,
             duration: 0.0,
             sample_rate: 48_000,
             history: VecDeque::with_capacity(HISTORY),
@@ -93,28 +96,18 @@ impl AudioEngine {
         let supported = device
             .default_output_config()
             .context("default output config")?;
-        if supported.sample_format() != cpal::SampleFormat::F32 {
-            bail!(
-                "unsupported output sample format: {:?}",
-                supported.sample_format()
-            );
-        }
         let config: cpal::StreamConfig = supported.config();
         let device_rate = config.sample_rate;
-        let out_channels = config.channels as usize;
         let player = Arc::new(Mutex::new(Player {
             sample_rate: device_rate,
             ..Default::default()
         }));
-        let cb_player = player.clone();
-        let stream = device
-            .build_output_stream(
-                config,
-                move |data: &mut [f32], _| render(&cb_player, data, out_channels),
-                |err| tracing::error!(?err, "cpal stream error"),
-                None,
-            )
-            .context("build output stream")?;
+        let stream = match supported.sample_format() {
+            cpal::SampleFormat::F32 => build_stream::<f32>(&device, config, player.clone())?,
+            cpal::SampleFormat::I16 => build_stream::<i16>(&device, config, player.clone())?,
+            cpal::SampleFormat::U16 => build_stream::<u16>(&device, config, player.clone())?,
+            other => bail!("unsupported output sample format: {other:?}"),
+        };
         stream.play().context("start output stream")?;
 
         let plan = FftPlanner::<f32>::new().plan_fft_forward(FFT_SIZE);
@@ -150,6 +143,7 @@ impl AudioEngine {
         p.duration = duration;
         p.sample_rate = self.device_rate;
         p.history.clear();
+        p.gain = 0.0;
         p.playing = true;
         duration
     }
@@ -292,35 +286,61 @@ impl AudioEngine {
     }
 }
 
-fn render(player: &Arc<Mutex<Player>>, data: &mut [f32], out_channels: usize) {
+fn build_stream<T>(
+    device: &cpal::Device,
+    config: cpal::StreamConfig,
+    player: Arc<Mutex<Player>>,
+) -> Result<cpal::Stream>
+where
+    T: SizedSample + FromSample<f32>,
+{
+    let out_channels = config.channels as usize;
+    device
+        .build_output_stream::<T, _, _>(
+            config,
+            move |data: &mut [T], _| render_into(&player, data, out_channels),
+            |err| tracing::error!(?err, "cpal stream error"),
+            None,
+        )
+        .context("build output stream")
+}
+
+fn render_into<T>(player: &Arc<Mutex<Player>>, data: &mut [T], out_channels: usize)
+where
+    T: FromSample<f32>,
+{
     let mut p = player.lock();
-    if !p.playing || p.samples.len() < 2 {
+    if p.samples.len() < 2 {
         for s in data.iter_mut() {
-            *s = 0.0;
+            *s = T::from_sample_(0.0);
         }
         return;
     }
-    let gain = p.volume;
     let frame_count = data.len() / out_channels.max(1);
+    // Soft fade in/out (~0.35 s time constant) matching the original player's
+    // eased gain instead of hard start/stop clicks.
+    let coeff = 0.00006f32;
     for f in 0..frame_count {
-        let (l, r) = if p.pos + 1 < p.samples.len() {
+        let target = if p.playing { p.volume } else { 0.0 };
+        p.gain += (target - p.gain) * coeff;
+        let (l, r) = if (p.playing || p.gain > 0.0004) && p.pos + 1 < p.samples.len() {
             let l = p.samples[p.pos];
             let r = p.samples[p.pos + 1];
             p.pos += 2;
             (l, r)
         } else {
-            p.playing = false;
             (0.0, 0.0)
         };
-        p.push_history((l + r) * 0.5 * gain);
+        let g = p.gain;
+        p.push_history((l + r) * 0.5 * g);
         let base = f * out_channels;
         if out_channels == 1 {
-            data[base] = (l + r) * 0.5 * gain;
+            data[base] = T::from_sample_((l + r) * 0.5 * g);
         } else {
-            data[base] = l * gain;
-            data[base + 1] = r * gain;
+            data[base] = T::from_sample_(l * g);
+            data[base + 1] = T::from_sample_(r * g);
             for ch in 2..out_channels {
-                data[base + ch] = 0.0;
+                data[base + ch] = T::from_sample_(0.0);
             }
         }
     }

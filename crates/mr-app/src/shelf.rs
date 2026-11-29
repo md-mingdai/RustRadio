@@ -15,6 +15,8 @@ use egui::{
     Align2, Color32, CornerRadius, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2,
 };
 
+use crate::anim::{self, Animated, Easing};
+
 /// Half of the original 720×360 shelf canvas.
 const BASE_W: f32 = 336.0;
 const BASE_H: f32 = 168.0;
@@ -24,6 +26,19 @@ const SPACING: f32 = 92.0;
 const CULL: f32 = 3.05;
 /// The centred card's left edge sits at `screen.right() - ANCHOR_X`.
 const ANCHOR_X: f32 = 360.0;
+
+// -- motion timings (original shelf summon / detail settings) ---------------
+/// `shelfSummonOpenDuration: 0.91` in the original FX defaults.
+const SUMMON_OPEN_S: f32 = 0.91;
+/// `shelfSummonCloseDuration: 0.46`.
+const SUMMON_CLOSE_S: f32 = 0.46;
+/// `shelfDetailOpenDuration: 0.6`.
+const DETAIL_OPEN_S: f32 = 0.60;
+/// `shelfDetailCloseDuration: 0.18`.
+const DETAIL_CLOSE_S: f32 = 0.18;
+/// Card hover lift / row highlight fade (original list rows .18–.22s).
+const HOVER_S: f32 = 0.14;
+const ROW_HOVER_S: f32 = 0.18;
 
 const DEMO_TRACKS: [(&str, &str, u32); 6] = [
     ("Burning Man", "Patterns", 230),
@@ -92,11 +107,12 @@ pub struct ShelfState {
     pub selected_track: Option<usize>,
 
     // -- transition state ---------------------------------------------------
-    open_anim: f32,
-    detail_anim: f32,
+    open_anim: Animated,
+    detail_anim: Animated,
     center_anim: f32,
-    lift: Vec<f32>,
-    last_t: f64,
+    /// Last opened detail index, kept while the close fade plays out.
+    detail_cache: Option<usize>,
+    started: bool,
     wheel_accum: f32,
     drag_accum: f32,
 }
@@ -118,11 +134,11 @@ impl ShelfState {
             playlists: demo_playlists(),
             preview_playing: false,
             selected_track: None,
-            open_anim: 0.0,
-            detail_anim: 0.0,
+            open_anim: Animated::new(0.0),
+            detail_anim: Animated::new(0.0),
             center_anim: 0.0,
-            lift: Vec::new(),
-            last_t: 0.0,
+            detail_cache: None,
+            started: false,
             wheel_accum: 0.0,
             drag_accum: 0.0,
         }
@@ -174,37 +190,85 @@ fn smooth(cur: &mut f32, target: f32, k: f32) {
     }
 }
 
+/// Smoothed hover amount in `0..=1`, sharing the UI's `.14s` hover fade.
+fn hover_amount(ui: &egui::Ui, resp: &egui::Response, secs: f32) -> f32 {
+    ui.ctx().animate_bool_with_time_and_easing(
+        resp.id.with("shelf-hover"),
+        resp.hovered(),
+        secs,
+        anim::ease_out_cubic,
+    )
+}
+
+fn lerp_color(a: Color32, b: Color32, t: f32) -> Color32 {
+    let t = t.clamp(0.0, 1.0);
+    let f = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round() as u8;
+    Color32::from_rgba_unmultiplied(
+        f(a.r(), b.r()),
+        f(a.g(), b.g()),
+        f(a.b(), b.b()),
+        f(a.a(), b.a()),
+    )
+}
+
+/// Painter clone with a global alpha multiplier (for fading whole cards).
+fn painter_alpha(painter: &egui::Painter, opacity: f32) -> egui::Painter {
+    let mut p = painter.clone();
+    p.multiply_opacity(opacity.clamp(0.0, 1.0));
+    p
+}
+
 // ---------------------------------------------------------------------------
 // shelf
 // ---------------------------------------------------------------------------
 
 pub fn draw(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut ShelfState, full: Rect) {
     let now = ui.input(|i| i.time);
-    // Frame dt, clamped so a stalled frame (or the headless shot tool's
-    // warm-up frames) settles the transition instead of leaving it mid-way.
-    let dt = ((now - s.last_t) as f32).clamp(0.0, 0.35);
-    s.last_t = now;
-    let k = 1.0 - (-dt * 13.0).exp();
+    let dt = anim::frame_dt(ui);
+    let first = !s.started;
+    s.started = true;
 
     let max_center = s.playlists.len().saturating_sub(1) as f32;
     s.center = s.center.clamp(0.0, max_center);
-    if s.lift.len() != s.playlists.len() {
-        s.lift.resize(s.playlists.len(), 0.0);
-    }
-    smooth(&mut s.open_anim, if s.open { 1.0 } else { 0.0 }, k);
-    smooth(&mut s.center_anim, s.center, k);
-    smooth(
-        &mut s.detail_anim,
-        if s.open && s.detail.is_some() { 1.0 } else { 0.0 },
-        k,
+
+    // Open / close uses the original shelf summon durations (0.91s / 0.46s);
+    // the detail panel opens in 0.6s and closes in 0.18s. The first frame
+    // snaps so the headless screenshot tool always captures a settled shelf.
+    let open_target = if s.open { 1.0 } else { 0.0 };
+    let detail_target = if s.open && s.detail.is_some() { 1.0 } else { 0.0 };
+    s.open_anim
+        .set(open_target, if s.open { SUMMON_OPEN_S } else { SUMMON_CLOSE_S });
+    s.detail_anim.set(
+        detail_target,
+        if detail_target > 0.5 { DETAIL_OPEN_S } else { DETAIL_CLOSE_S },
     );
+    if first {
+        s.open_anim.snap(open_target);
+        s.detail_anim.snap(detail_target);
+        s.center_anim = s.center;
+        s.detail_cache = s.detail;
+    } else {
+        s.open_anim.update(
+            dt,
+            if s.open { Easing::Bezier16_1_3_1 } else { Easing::OutCubic },
+        );
+        s.detail_anim.update(
+            dt,
+            if detail_target > 0.5 { Easing::Bezier16_1_3_1 } else { Easing::InCubic },
+        );
+        let k = 1.0 - (-dt * 13.0).exp();
+        smooth(&mut s.center_anim, s.center, k);
+    }
+    if s.detail.is_some() {
+        s.detail_cache = s.detail;
+    }
     if !s.open {
         s.detail = None;
-        if s.open_anim < 0.01 {
+        if s.open_anim.value() < 0.01 {
             return;
         }
     }
-    let vis = s.open_anim;
+    let vis = s.open_anim.value().clamp(0.0, 1.0);
     if vis < 0.01 {
         return;
     }
@@ -226,8 +290,11 @@ pub fn draw(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut ShelfState, full
         Vec2::new(ANCHOR_X + 40.0, rail_h),
     );
 
-    if s.open && s.detail.is_some() {
-        draw_detail(ui, painter, s, full, anchor_left, vis, now);
+    let detail_sel = s.detail.or(s.detail_cache);
+    if s.detail_anim.value() > 0.01 {
+        if let Some(sel) = detail_sel {
+            draw_detail(ui, painter, s, full, anchor_left, vis, now, sel);
+        }
     }
 
     // Shelf interactions under the cards: right-click pins, vertical drag
@@ -326,8 +393,8 @@ pub fn draw(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut ShelfState, full
             egui::Id::new(("mineradio", "shelf-card", idx)),
             Sense::click(),
         );
-        smooth(&mut s.lift[idx], if resp.hovered() { 1.0 } else { 0.0 }, k);
-        let hover = s.lift[idx];
+        // Hover lift / fade eases in over .14s instead of popping.
+        let hover = hover_amount(ui, &resp, HOVER_S);
         if resp.hovered() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         }
@@ -385,14 +452,15 @@ pub fn draw(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut ShelfState, full
         Vec2::splat(26.0),
     );
     let close_resp = interact(ui, close, "shelf-close", Sense::click());
+    let close_h = hover_amount(ui, &close_resp, HOVER_S);
     painter.circle_filled(
         close.center(),
         13.0,
-        if close_resp.hovered() {
-            white_a((36.0 * vis) as u8)
-        } else {
-            black_a((120.0 * vis) as u8)
-        },
+        lerp_color(
+            black_a((120.0 * vis) as u8),
+            white_a((36.0 * vis) as u8),
+            close_h,
+        ),
     );
     painter.circle_stroke(
         close.center(),
@@ -404,11 +472,7 @@ pub fn draw(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut ShelfState, full
         close.center(),
         "×",
         14.0,
-        if close_resp.hovered() {
-            ink()
-        } else {
-            white_a((176.0 * vis) as u8)
-        },
+        lerp_color(white_a((176.0 * vis) as u8), ink(), close_h),
     );
     if close_resp.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -422,6 +486,7 @@ pub fn draw(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut ShelfState, full
         Vec2::new(64.0, 24.0),
     );
     let pin_resp = interact(ui, pin, "shelf-pin", Sense::click());
+    let pin_h = hover_amount(ui, &pin_resp, HOVER_S);
     let pinned = s.pinned;
     painter.rect_filled(
         pin,
@@ -429,7 +494,11 @@ pub fn draw(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut ShelfState, full
         if pinned {
             champagne_a((38.0 * vis) as u8)
         } else {
-            black_a((110.0 * vis) as u8)
+            lerp_color(
+                black_a((110.0 * vis) as u8),
+                white_a((16.0 * vis) as u8),
+                pin_h,
+            )
         },
     );
     painter.rect_stroke(
@@ -476,18 +545,19 @@ fn draw_detail(
     anchor_left: f32,
     vis: f32,
     now: f64,
+    sel: usize,
 ) {
-    let Some(sel) = s.detail else {
-        return;
-    };
     let Some(pl) = s.playlists.get(sel) else {
         return;
     };
-    let da = s.detail_anim;
+    let da = s.detail_anim.value().clamp(0.0, 1.0);
     if da < 0.01 {
         return;
     }
     let a = (da * vis).clamp(0.0, 1.0);
+    // Cover art paints opaque gradients, so route it through an opacity
+    // painter to fade with the rest of the panel.
+    let art_painter = painter_alpha(painter, a);
     let w = 356.0f32.min(full.width() - 80.0).max(280.0);
     let h = (full.height() - 260.0).clamp(360.0, 500.0);
     let mut x = anchor_left - w - 24.0;
@@ -535,11 +605,18 @@ fn draw_detail(
         Vec2::splat(24.0),
     );
     let close_resp = interact(ui, close, "shelf-detail-close", Sense::click());
-    if close_resp.hovered() {
-        painter.circle_filled(close.center(), 12.0, white_a((20.0 * a) as u8));
+    let close_h = hover_amount(ui, &close_resp, ROW_HOVER_S);
+    if close_h > 0.005 {
+        painter.circle_filled(close.center(), 12.0, white_a((20.0 * a * close_h) as u8));
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
-    text_c(painter, close.center(), "×", 14.0, muted_c);
+    text_c(
+        painter,
+        close.center(),
+        "×",
+        14.0,
+        lerp_color(muted_c, ink_c, close_h),
+    );
     if close_resp.clicked() {
         s.detail = None;
     }
@@ -564,11 +641,12 @@ fn draw_detail(
         Vec2::new(116.0, 30.0),
     );
     let play_resp = interact(ui, play, "shelf-detail-play", Sense::click());
-    let fill = if play_resp.hovered() {
-        Color32::from_rgba_unmultiplied(252, 228, 174, (240.0 * a) as u8)
-    } else {
-        champagne_a((216.0 * a) as u8)
-    };
+    let play_h = hover_amount(ui, &play_resp, HOVER_S);
+    let fill = lerp_color(
+        champagne_a((216.0 * a) as u8),
+        Color32::from_rgba_unmultiplied(252, 228, 174, (240.0 * a) as u8),
+        play_h,
+    );
     painter.rect_filled(play, corner(15), fill);
     painter.rect_stroke(
         play,
@@ -642,8 +720,9 @@ fn draw_detail(
         }
         let rr = interact(ui, row, &format!("shelf-track-{i}"), Sense::click());
         let active = s.preview_playing && s.selected_track == Some(i);
-        if rr.hovered() {
-            painter.rect_filled(row, corner(12), white_a((12.0 * a) as u8));
+        let row_h = hover_amount(ui, &rr, ROW_HOVER_S);
+        if row_h > 0.005 {
+            painter.rect_filled(row, corner(12), white_a((12.0 * a * row_h) as u8));
         }
         if active {
             painter.rect_filled(
@@ -662,7 +741,7 @@ fn draw_detail(
             Pos2::new(row.left() + 8.0, row.center().y - 17.0),
             Vec2::splat(34.0),
         );
-        shelf_cover(painter, art, hue, 9);
+        shelf_cover(&art_painter, art, hue, 9);
         text_l(
             painter,
             Pos2::new(art.right() + 10.0, row.center().y - 8.0),
@@ -795,7 +874,9 @@ fn draw_card(
         Pos2::new(rect.left() + pad, rect.top() + pad),
         Vec2::splat(cs),
     );
-    shelf_cover(painter, cover, pl.hue, 12);
+    // Cover art is painted opaque; fade it with the shelf's visibility.
+    let art_painter = painter_alpha(painter, vis);
+    shelf_cover(&art_painter, cover, pl.hue, 12);
 
     // "Visual preview" hover: play glyph over the cover.
     if hover > 0.02 {

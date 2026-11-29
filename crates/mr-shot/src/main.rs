@@ -179,9 +179,15 @@ async fn run() -> Result<()> {
     });
     let view = target.create_view(&wgpu::TextureViewDescriptor::default());
 
-    // Two warm-up frames build the font atlas / first-use pipelines, then the
-    // capture frame uses the requested splash time.
-    for frame_time in [0.0f64, 1.0 / 60.0, time] {
+    // Warm up the font atlas / pipelines and let the UI's eased transitions
+    // (home fade-ins, panel slides, hover settling) reach their targets before
+    // the capture. AppCore derives its clock from the first frame time, so
+    // stepping from 0 to `time` at 60 Hz keeps the final scene time exact.
+    let mut frame_times: Vec<f64> = (0..((time * 60.0).ceil() as usize).min(600))
+        .map(|i| i as f64 / 60.0)
+        .collect();
+    frame_times.push(time);
+    for frame_time in frame_times {
         let mut raw = egui::RawInput::default();
         let rect = egui::Rect::from_min_size(
             egui::Pos2::ZERO,
