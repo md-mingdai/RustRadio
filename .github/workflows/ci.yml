@@ -51,6 +51,12 @@ jobs:
           [ -f Cargo.lock ] && LOCK="--locked"
           cargo check --workspace --all-targets $LOCK
 
+      - name: tests
+        run: |
+          LOCK=""
+          [ -f Cargo.lock ] && LOCK="--locked"
+          cargo test --workspace $LOCK
+
       - name: netease search smoke
         continue-on-error: true
         run: cargo run -p mr-providers --example search_smoke -- 周杰伦
