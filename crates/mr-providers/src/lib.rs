@@ -221,35 +221,55 @@ impl Netease {
     }
 
     async fn song_url(&mut self, id: &str, quality: &str) -> Result<String> {
-        let query = Query::new().param("id", id).param("level", quality);
-        let resp = self
-            .client
-            .song_url_v1(&query)
-            .await
-            .context("NetEase song_url_v1")?;
-        self.absorb_cookies(&resp);
-        if let Some(url) = resp
-            .body
-            .pointer("/data/0/url")
-            .and_then(Value::as_str)
-            .filter(|s| !s.is_empty())
-        {
-            return Ok(url.to_string());
+        let mut last_error: Option<anyhow::Error> = None;
+        let mut levels = vec![quality];
+        for fallback in ["standard", "higher", "exhigh", "lossless"] {
+            if !levels.iter().any(|l| *l == fallback) {
+                levels.push(fallback);
+            }
         }
-        // Fallback to the legacy endpoint with an explicit bitrate.
-        let query = Query::new().param("id", id).param("br", "320000");
-        let resp = self
-            .client
-            .song_url(&query)
-            .await
-            .context("NetEase song_url")?;
-        self.absorb_cookies(&resp);
-        resp.body
-            .pointer("/data/0/url")
-            .and_then(Value::as_str)
-            .filter(|s| !s.is_empty())
-            .map(|s| s.to_string())
-            .ok_or_else(|| anyhow!("该歌曲暂无可播放音源（可能需要登录或会员）"))
+        for level in levels {
+            let query = Query::new().param("id", id).param("level", level);
+            match self.client.song_url_v1(&query).await {
+                Ok(resp) => {
+                    self.absorb_cookies(&resp);
+                    if let Some(url) = resp
+                        .body
+                        .pointer("/data/0/url")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty())
+                    {
+                        if level != quality {
+                            tracing::info!(level, "netease quality fallback");
+                        }
+                        return Ok(url.to_string());
+                    }
+                }
+                Err(e) => last_error = Some(anyhow::Error::new(e)),
+            }
+        }
+        // Legacy endpoint with an explicit bitrate.
+        for br in ["320000", "128000"] {
+            let query = Query::new().param("id", id).param("br", br);
+            match self.client.song_url(&query).await {
+                Ok(resp) => {
+                    self.absorb_cookies(&resp);
+                    if let Some(url) = resp
+                        .body
+                        .pointer("/data/0/url")
+                        .and_then(Value::as_str)
+                        .filter(|s| !s.is_empty())
+                    {
+                        return Ok(url.to_string());
+                    }
+                }
+                Err(e) => last_error = Some(anyhow::Error::new(e)),
+            }
+        }
+        if let Some(err) = last_error {
+            tracing::warn!(?err, "netease song_url exhausted");
+        }
+        Err(anyhow!("该歌曲暂无可播放音源（可能需要登录或会员）"))
     }
 
     async fn download(&self, url: &str) -> Result<Vec<u8>> {
