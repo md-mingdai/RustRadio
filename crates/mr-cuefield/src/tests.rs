@@ -1,7 +1,7 @@
 //! Unit tests (port-critical behaviors).
 
-use crate::adapter::{BeatMap, CameraBeat, ExitBias};
-use crate::bridge::{plan_transition, PlanError, TransitionRequest};
+use crate::adapter::{BeatMap, CameraBeat};
+use crate::bridge::{plan_transition, ExitBias, PlanError, TransitionRequest};
 use crate::contracts::{overlap_contract_for, resolve_listening_floor, score_overlap_contract};
 use crate::cue_profile::{build_cue_profile, CueProfileInput};
 use crate::lrc_anchors::{find_outgoing_phrase, parse_lrc};

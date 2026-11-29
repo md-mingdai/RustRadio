@@ -36,9 +36,6 @@ impl Default for ExitBias {
     }
 }
 
-// re-export for TransitionRequest signature parity with crate::adapter
-pub use crate::adapter::ExitBias as RequestExitBias;
-
 #[derive(Debug, Clone)]
 pub struct TransitionRequest<'a> {
     pub from: &'a BeatMap,

@@ -1516,10 +1516,10 @@ pub fn representative_relationship_risks(
 }
 
 /// Exit bias applied by the bridge when ordering exit options.
-pub fn exit_bias_score(bias: crate::adapter::ExitBias, candidate: &Candidate, duration: f64) -> f64 {
+pub fn exit_bias_score(bias: crate::bridge::ExitBias, candidate: &Candidate, duration: f64) -> f64 {
     match bias {
-        crate::adapter::ExitBias::Late => score_late_exit(candidate, duration),
-        crate::adapter::ExitBias::Neutral => score_exit(candidate),
+        crate::bridge::ExitBias::Late => score_late_exit(candidate, duration),
+        crate::bridge::ExitBias::Neutral => score_exit(candidate),
     }
 }
 
