@@ -87,7 +87,7 @@ impl QqProvider {
                 .or_else(|| value.pointer("/song/list").and_then(Value::as_array))
                 .or_else(|| value.get("list").and_then(Value::as_array))
         });
-        Ok(items.map(|list| list.iter().filter_map(parse_track).collect()).unwrap_or_default())
+        Ok(items.map(|list| list.iter().filter_map(parse_track).collect::<Vec<_>>()).unwrap_or_default())
     }
 
     /// Port of the guest path of `handleQQSongUrl`: request vkeys for every
@@ -149,14 +149,9 @@ impl QqProvider {
         let mut primary_error: Option<anyhow::Error> = None;
         match self.musicu(payload).await {
             Ok(json) => {
-                let raw = json
-                    .pointer("/lyric/data/lyric")
-                    .and_then(Value::as_str)
-                    .unwrap_or("");
+                let raw = json.pointer("/lyric/data/lyric").and_then(Value::as_str).unwrap_or("");
                 let decoded = decode_qq_lyric(raw);
-                if !decoded.is_empty() {
-                    return Ok(decoded);
-                }
+                if !decoded.is_empty() { return Ok(decoded); }
             }
             Err(err) => primary_error = Some(err),
         }
@@ -171,9 +166,7 @@ impl QqProvider {
     }
 
     async fn legacy_lyric(&self, mid: &str) -> Result<String> {
-        let resp = self
-            .http
-            .get(QQ_LEGACY_LYRIC_URL)
+        let resp = self.http.get(QQ_LEGACY_LYRIC_URL)
             .query(&[
                 ("songmid", mid), ("songtype", "0"), ("format", "json"), ("nobase64", "1"),
                 ("g_tk", "5381"), ("loginUin", "0"), ("hostUin", "0"), ("inCharset", "utf8"),
@@ -182,25 +175,18 @@ impl QqProvider {
             ])
             .header(USER_AGENT, QQ_UA)
             .header(REFERER, QQ_LEGACY_LYRIC_REFERER)
-            .send()
-            .await
-            .context("QQ legacy lyric request")?;
+            .send().await.context("QQ legacy lyric request")?;
         let status = resp.status();
         let text = resp.text().await.context("read QQ legacy lyric body")?;
-        if !status.is_success() {
-            return Err(anyhow!("HTTP {status}: {}", snippet(&text)));
-        }
-        let json: Value =
-            serde_json::from_str(strip_jsonp(&text)).context("parse QQ legacy lyric JSON")?;
+        if !status.is_success() { return Err(anyhow!("HTTP {status}: {}", snippet(&text))); }
+        let json: Value = serde_json::from_str(strip_jsonp(&text)).context("parse QQ legacy lyric JSON")?;
         let raw = json.get("lyric").and_then(Value::as_str).unwrap_or("");
         Ok(decode_qq_lyric(raw))
     }
 
     async fn musicu(&self, payload: Value) -> Result<Value> {
         let body = serde_json::to_string(&payload).context("serialize QQ musicu payload")?;
-        let text = self
-            .post_text(QQ_MUSICU_URL, &body, "application/json;charset=UTF-8", Some(QQ_REFERER))
-            .await?;
+        let text = self.post_text(QQ_MUSICU_URL, &body, "application/json;charset=UTF-8", Some(QQ_REFERER)).await?;
         serde_json::from_str(&text).context("parse QQ musicu JSON")
     }
 
@@ -301,6 +287,7 @@ fn qq_url_error(infos: Option<&Vec<Value>>) -> anyhow::Error {
         .into_iter()
         .flatten()
         .flat_map(|info| ["msg", "tips", "errmsg"].map(|key| info.get(key)))
+        .flatten()
         .filter_map(Value::as_str)
         .find(|text| !text.trim().is_empty())
         .unwrap_or("");

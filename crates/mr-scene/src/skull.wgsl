@@ -64,7 +64,7 @@ fn vs_main(in: VsIn, @builtin(vertex_index) vi: u32) -> VsOut {
         let ca = cos(a);
         let sa = sin(a);
         rel = vec2<f32>(rel.x * ca - rel.y * sa, rel.x * sa + rel.y * ca);
-        p.yz = rel + hinge;
+        p = vec3<f32>(p.x, rel.x + hinge.x, rel.y + hinge.y);
     }
 
     let n = normalize(vec3<f32>(p.x * 0.82, p.y * 0.68, p.z * 1.22 + 0.16));

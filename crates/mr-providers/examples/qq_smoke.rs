@@ -1,0 +1,52 @@
+//! QQ Music smoke test: search "周杰伦", print the count, then try to resolve
+//! the first track's stream URL and report whether it is non-empty.
+//!
+//! Run with:
+//!   cargo run -p mr-providers --example qq_smoke -- 周杰伦
+//!
+//! `lib.rs` does not export `qq` yet, so the module source is included
+//! directly. Once `pub mod qq;` is added, this can become
+//! `use mr_providers::qq;`.
+
+#[path = "../src/qq.rs"]
+mod qq;
+
+fn main() {
+    let keyword = std::env::args().nth(1).unwrap_or_else(|| "周杰伦".to_string());
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .expect("build tokio runtime");
+    runtime.block_on(async move {
+        let provider = qq::QqProvider::new();
+        let tracks = match provider.search(&keyword, 10).await {
+            Ok(tracks) => tracks,
+            Err(err) => {
+                eprintln!("SEARCH_ERROR {err:#}");
+                std::process::exit(2);
+            }
+        };
+        println!("SEARCH_OK count={}", tracks.len());
+        for track in tracks.iter().take(5) {
+            println!(
+                "  {} - {} [{}s] mid={} media_mid={}",
+                track.title, track.artist, track.duration_secs, track.mid, track.media_mid
+            );
+        }
+        if tracks.is_empty() {
+            std::process::exit(3);
+        }
+        match provider.song_url(&tracks[0]).await {
+            Ok(url) => {
+                println!("URL_OK empty={} url={url}", url.is_empty());
+                if url.is_empty() {
+                    std::process::exit(4);
+                }
+            }
+            Err(err) => {
+                eprintln!("URL_ERROR {err:#}");
+                std::process::exit(4);
+            }
+        }
+    });
+}
