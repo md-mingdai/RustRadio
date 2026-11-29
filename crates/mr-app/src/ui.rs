@@ -15,7 +15,7 @@ const SEARCH_W: f32 = 620.0;
 const SEARCH_H: f32 = 58.0;
 const PLAYER_H: f32 = 86.0;
 const HOME_TOP: f32 = 150.0;
-const HOME_BOTTOM: f32 = 58.0;
+const HOME_BOTTOM: f32 = 118.0;
 
 #[derive(Clone)]
 pub struct DemoTrack {

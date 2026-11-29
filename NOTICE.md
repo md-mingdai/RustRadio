@@ -16,3 +16,6 @@ complying with the terms of service and copyright rules of each platform.
 
 The splash shader is a direct WGSL port of the original WebGL splash shader and keeps the
 same composition and timing. All such derivative work remains under GPL-3.0-only.
+
+Bundled fonts:
+- Noto Sans CJK SC (SIL Open Font License 1.1), see assets/fonts/OFL.txt.

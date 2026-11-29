@@ -159,6 +159,24 @@ fn simulated_audio(t: f32) -> AudioLevels {
 }
 
 pub fn install_theme(ctx: &egui::Context) {
+    // The original loads Noto Sans SC from Google Fonts. Embed it so CJK text
+    // is identical on every platform (and in headless CI screenshots).
+    let mut fonts = egui::FontDefinitions::default();
+    fonts.font_data.insert(
+        "noto_sans_cjk_sc".to_owned(),
+        Arc::new(egui::FontData::from_static(include_bytes!(
+            "../../../assets/fonts/NotoSansCJKsc-Regular.otf"
+        ))),
+    );
+    for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
+        fonts
+            .families
+            .entry(family)
+            .or_default()
+            .insert(0, "noto_sans_cjk_sc".to_owned());
+    }
+    ctx.set_fonts(fonts);
+
     let mut visuals = egui::Visuals::dark();
     visuals.panel_fill = Color32::from_rgb(1, 3, 4);
     visuals.window_fill = Color32::from_rgb(12, 16, 20);
