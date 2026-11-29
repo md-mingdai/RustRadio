@@ -130,6 +130,21 @@ async fn run() -> Result<()> {
             app.ui.playing = true;
             app.ui.playlist_open = true;
         }
+        "lyrics" => {
+            app.force_main();
+            app.ui.home = false;
+            app.ui.playing = true;
+            app.ui.lyrics = vec![
+                "穿过城市的灯火".to_string(),
+                "夜色落在车窗上".to_string(),
+                "我们沿着风的方向".to_string(),
+                "把心跳交给这一段旋律".to_string(),
+                "让世界慢一点".to_string(),
+                "直到星光落满肩头".to_string(),
+            ];
+            app.ui.lyric_index = 3;
+            app.ui.lyrics_active = true;
+        }
         other => anyhow::bail!("unknown scenario: {other}"),
     }
 
