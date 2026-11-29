@@ -51,8 +51,8 @@ impl OrbitCamera {
 
     pub fn view_proj(&self, aspect: f32) -> Mat4 {
         let eye = self.position();
-        let view = Mat4::look_at_rh(eye, self.look_at, Vec3::Y);
-        let proj = Mat4::perspective_rh(
+        let view = glam::camera::rh::view::look_at_mat4(eye, self.look_at, Vec3::Y);
+        let proj = glam::camera::rh::proj::directx::perspective(
             self.fov_deg.clamp(1.0, 179.0).to_radians(),
             aspect.max(0.01),
             0.1,
