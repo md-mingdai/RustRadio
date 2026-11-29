@@ -17,6 +17,19 @@ impl AppCore {
     }
 
     pub fn ui(&mut self, ui: &mut egui::Ui) {
+        // eframe 0.37 hands `App::ui` a root Ui; the app must open its own
+        // panel. A transparent, margin-less CentralPanel gives both the
+        // windowed app and the headless screenshot the full-window Ui.
+        egui::CentralPanel::default()
+            .frame(
+                egui::Frame::default()
+                    .fill(Color32::TRANSPARENT)
+                    .inner_margin(egui::Margin::ZERO),
+            )
+            .show(ui, |ui| self.draw(ui));
+    }
+
+    fn draw(&mut self, ui: &mut egui::Ui) {
         let now = ui.input(|i| i.time);
         let start = *self.start_time.get_or_insert(now);
         let t = (now - start) as f32;
