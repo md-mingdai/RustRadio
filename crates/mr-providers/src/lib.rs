@@ -284,7 +284,7 @@ impl Netease {
         let ts = now_ms().to_string();
         let key_json = self
             .weapi_post(
-                "/api/login/qr/key",
+                "/api/login/qrcode/unikey",
                 json!({ "type": 3 }),
                 &[("timestamp", ts.clone())],
             )
@@ -295,24 +295,14 @@ impl Netease {
             })?;
         let key = key_json
             .pointer("/data/unikey")
+            .or_else(|| key_json.get("unikey"))
             .and_then(Value::as_str)
             .ok_or_else(|| anyhow!("二维码 key 获取失败：{}", compact(&key_json)))?
             .to_string();
-        let ts2 = now_ms().to_string();
-        let create = self
-            .weapi_post(
-                "/api/login/qr/create",
-                json!({ "key": key, "qrimg": true }),
-                &[("timestamp", ts2)],
-            )
-            .await?;
-        if let Some(img) = create
-            .pointer("/data/qrimg")
-            .and_then(Value::as_str)
-        {
-            if let Some(png) = decode_data_url(img) {
-                send(ProviderEvent::QrCode(png));
-            }
+        let qr_url = format!("https://music.163.com/login?codekey={key}");
+        match render_qr_png(&qr_url) {
+            Ok(png) => send(ProviderEvent::QrCode(png)),
+            Err(e) => send(ProviderEvent::QrStatus(format!("二维码生成失败：{e}"))),
         }
         send(ProviderEvent::QrStatus(
             "请使用网易云音乐 App 扫码".to_string(),
@@ -322,7 +312,7 @@ impl Netease {
             let ts3 = now_ms().to_string();
             let check = match self
                 .weapi_post(
-                    "/api/login/qr/check",
+                    "/api/login/qrcode/client/login",
                     json!({ "key": key, "type": 3 }),
                     &[("timestamp", ts3)],
                 )
@@ -724,10 +714,40 @@ fn save_cookie(header: &str) {
     }
 }
 
-fn decode_data_url(url: &str) -> Option<Vec<u8>> {
-    let data = url.split_once(',').map(|(_, d)| d).unwrap_or(url);
-    use base64::Engine as _;
-    base64::engine::general_purpose::STANDARD.decode(data).ok()
+fn render_qr_png(url: &str) -> anyhow::Result<Vec<u8>> {
+    let code = qrcode::QrCode::new(url.as_bytes()).context("build QR")?;
+    let width = code.width();
+    let colors = code.to_colors();
+    let scale = 10u32;
+    let quiet = 4u32;
+    let dim = (width as u32 + quiet * 2) * scale;
+    let mut rgba = vec![255u8; (dim * dim * 4) as usize];
+    for y in 0..width {
+        for x in 0..width {
+            if colors[y * width + x] == qrcode::Color::Dark {
+                for yy in 0..scale {
+                    for xx in 0..scale {
+                        let px = (quiet + x as u32) * scale + xx;
+                        let py = (quiet + y as u32) * scale + yy;
+                        let i = ((py * dim + px) * 4) as usize;
+                        rgba[i] = 0;
+                        rgba[i + 1] = 0;
+                        rgba[i + 2] = 0;
+                        rgba[i + 3] = 255;
+                    }
+                }
+            }
+        }
+    }
+    let mut out = Vec::new();
+    {
+        let mut enc = png::Encoder::new(std::io::Cursor::new(&mut out), dim, dim);
+        enc.set_color(png::ColorType::Rgba);
+        enc.set_depth(png::BitDepth::Eight);
+        let mut writer = enc.write_header()?;
+        writer.write_image_data(&rgba)?;
+    }
+    Ok(out)
 }
 
 
