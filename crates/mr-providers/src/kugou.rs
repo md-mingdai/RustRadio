@@ -16,6 +16,7 @@ const KUGOU_SEARCH_URL: &str = "https://songsearch.kugou.com/song_search_v2";
 const KUGOU_PLAY_MOBILE: &str = "https://m.kugou.com/app/i/getSongInfo.php";
 const KUGOU_LYRIC_SEARCH: &str = "https://krcs.kugou.com/search";
 const KUGOU_LYRIC_DOWNLOAD: &str = "https://krcs.kugou.com/download";
+const KUGOU_H5_SALT: &str = "NVPh5oo715z5DIWAeQlhMDsWXXQV4hwt";
 const KUGOU_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 \
                         (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36";
 const KUGOU_REFERER: &str = "https://www.kugou.com/";
@@ -79,7 +80,9 @@ impl KugouProvider {
         Ok(lists.iter().filter_map(parse_track).collect::<Vec<_>>())
     }
 
-    /// Port of the mobile `getSongInfo.php` path from `handleKugouSongUrl`.
+    /// Port of the mobile `getSongInfo.php` path from `handleKugouSongUrl`,
+    /// falling back to the signed H5 `/play/songinfo` route used by the
+    /// original when the mobile one refuses.
     pub async fn song_url(&self, track: &KugouTrack) -> Result<String> {
         let hash = track.hash.trim();
         if hash.is_empty() { return Err(anyhow!("酷狗歌曲缺少 hash")); }
@@ -90,7 +93,7 @@ impl KugouProvider {
             ("album_id", String::new()),
             ("pid", "1".to_string()),
             ("forceDown", "0".to_string()),
-            ("vip", "0".to_string()),
+            ("vip", "65530".to_string()),
         ];
         let resp = self.http.get(KUGOU_PLAY_MOBILE).query(&query)
             .header(USER_AGENT, KUGOU_UA)
@@ -100,6 +103,42 @@ impl KugouProvider {
         if let Some(url) = pick_play_url(&json) {
             return Ok(url);
         }
+
+        // Signed web route: `kugouPlayViaWeb` in the original. Guest requests
+        // with an H5 signature often unlock standard-quality streams.
+        let guest_mid = md5_hex(format!("mineradio-kugou:gw{}", &hash[..hash.len().min(8)]));
+        let clienttime = now_secs();
+        let mut params: Vec<(String, String)> = vec![
+            ("srcappid".to_string(), "2919".to_string()),
+            ("clientver".to_string(), "20000".to_string()),
+            ("clienttime".to_string(), clienttime.to_string()),
+            ("mid".to_string(), guest_mid.clone()),
+            ("uuid".to_string(), guest_mid.clone()),
+            ("dfid".to_string(), "-".to_string()),
+            ("appid".to_string(), "1014".to_string()),
+            ("token".to_string(), String::new()),
+            ("userid".to_string(), "0".to_string()),
+            ("platid".to_string(), "4".to_string()),
+            ("hash".to_string(), hash.to_string()),
+            ("album_id".to_string(), "0".to_string()),
+        ];
+        params.push((
+            "signature".to_string(),
+            signature_h5(&params),
+        ));
+        let mut url = reqwest::Url::parse(KUGOU_PLAY_WEB).context("parse Kugou play web url")?;
+        for (key, value) in &params {
+            url.query_pairs_mut().append_pair(key, value);
+        }
+        let resp = self.http.get(url)
+            .header(USER_AGENT, KUGOU_UA)
+            .header(REFERER, KUGOU_REFERER)
+            .send().await.context("Kugou play web request")?;
+        let json = json_body(resp, "Kugou play web").await?;
+        if let Some(url) = pick_play_url(&json) {
+            return Ok(url);
+        }
+
         let detail = ["error", "errmsg", "msg", "show_tips"].iter()
             .find_map(|key| json.get(*key).and_then(Value::as_str).filter(|s| !s.trim().is_empty()))
             .unwrap_or("");
@@ -216,6 +255,25 @@ fn kugou_cloud_key(hash: &str) -> String {
 
 fn md5_hex(text: String) -> String {
     hex::encode(Md5::digest(text.as_bytes()))
+}
+
+fn now_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+/// Port of `signatureH5Params(params, null)`: sorted `key=value` pairs joined
+/// without separators, wrapped in the H5 salt twice, then MD5'd.
+fn signature_h5(params: &[(String, String)]) -> String {
+    let mut sorted: Vec<(String, String)> = params.clone();
+    sorted.sort_by(|a, b| a.0.cmp(&b.0));
+    let joined: String = sorted
+        .iter()
+        .map(|(k, v)| format!("{k}={v}"))
+        .collect();
+    md5_hex(format!("{KUGOU_H5_SALT}{joined}{KUGOU_H5_SALT}"))
 }
 
 /// Port of `pickKugouPlayUrl`, including the nested `data` object.
