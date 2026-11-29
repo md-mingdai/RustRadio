@@ -11,7 +11,8 @@ use std::time::Duration;
 
 use anyhow::{anyhow, Context, Result};
 use ncm_api_rs::{ApiClient, Query};
-use serde_json::Value;
+use reqwest::header::{REFERER, SET_COOKIE, USER_AGENT};
+use serde_json::{json, Value};
 
 pub mod kugou;
 pub mod qq;
@@ -280,26 +281,32 @@ impl Netease {
                 let _ = tx.send(event);
             }
         };
-        let resp = self
-            .client
-            .login_qr_key(&Query::new())
+        let ts = now_ms().to_string();
+        let key_json = self
+            .weapi_post(
+                "/api/login/qr/key",
+                json!({ "type": 3 }),
+                &[("timestamp", ts.clone())],
+            )
             .await
-            .context("NetEase login_qr_key")?;
-        self.absorb_cookies(&resp);
-        let key = resp
-            .body
+            .map_err(|e| {
+                send(ProviderEvent::QrStatus(format!("二维码接口失败：{e}")));
+                e
+            })?;
+        let key = key_json
             .pointer("/data/unikey")
             .and_then(Value::as_str)
-            .ok_or_else(|| anyhow!("二维码 key 获取失败"))?
+            .ok_or_else(|| anyhow!("二维码 key 获取失败：{}", compact(&key_json)))?
             .to_string();
+        let ts2 = now_ms().to_string();
         let create = self
-            .client
-            .login_qr_create(&Query::new().param("key", &key).param("qrimg", "true"))
-            .await
-            .context("NetEase login_qr_create")?;
-        self.absorb_cookies(&create);
+            .weapi_post(
+                "/api/login/qr/create",
+                json!({ "key": key, "qrimg": true }),
+                &[("timestamp", ts2)],
+            )
+            .await?;
         if let Some(img) = create
-            .body
             .pointer("/data/qrimg")
             .and_then(Value::as_str)
         {
@@ -307,22 +314,27 @@ impl Netease {
                 send(ProviderEvent::QrCode(png));
             }
         }
-        send(ProviderEvent::QrStatus("请使用网易云音乐 App 扫码".to_string()));
+        send(ProviderEvent::QrStatus(
+            "请使用网易云音乐 App 扫码".to_string(),
+        ));
         for _ in 0..60 {
             tokio::time::sleep(Duration::from_secs(2)).await;
+            let ts3 = now_ms().to_string();
             let check = match self
-                .client
-                .login_qr_check(&Query::new().param("key", &key))
+                .weapi_post(
+                    "/api/login/qr/check",
+                    json!({ "key": key, "type": 3 }),
+                    &[("timestamp", ts3)],
+                )
                 .await
             {
-                Ok(r) => r,
+                Ok(v) => v,
                 Err(e) => {
                     send(ProviderEvent::QrStatus(format!("轮询失败：{e}")));
                     continue;
                 }
             };
-            self.absorb_cookies(&check);
-            let code = check.body.get("code").and_then(Value::as_i64).unwrap_or(0);
+            let code = check.get("code").and_then(Value::as_i64).unwrap_or(0);
             match code {
                 800 => {
                     send(ProviderEvent::QrStatus("二维码已过期，请刷新".to_string()));
@@ -345,16 +357,34 @@ impl Netease {
         Ok(())
     }
 
-    fn absorb_cookies(&mut self, response: &ncm_api_rs::ApiResponse) {
-        if response.cookie.is_empty() {
-            return;
+    async fn weapi_post(
+        &mut self,
+        path: &str,
+        body: Value,
+        query: &[(&str, String)],
+    ) -> Result<Value> {
+        let form = ncm_api_rs::crypto::weapi(&body);
+        let url = format!("https://music.163.com{path}");
+        let mut req = self
+            .http
+            .post(url)
+            .query(query)
+            .form(&form)
+            .header(REFERER, "https://music.163.com/")
+            .header(USER_AGENT, "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36");
+        let cookie = self.cookie_header();
+        if !cookie.is_empty() {
+            req = req.header("Cookie", cookie);
         }
-        for raw in &response.cookie {
-            if let Some(first) = raw.split(';').next() {
-                if let Some((k, v)) = first.split_once('=') {
-                    let k = k.trim();
-                    if !k.is_empty() {
-                        self.cookie_jar.insert(k.to_string(), v.trim().to_string());
+        let resp = req.send().await.context("netease weapi request")?;
+        let status = resp.status();
+        for sc in resp.headers().get_all(SET_COOKIE) {
+            if let Ok(raw) = sc.to_str() {
+                if let Some(first) = raw.split(';').next() {
+                    if let Some((k, v)) = first.split_once('=') {
+                        if !k.trim().is_empty() {
+                            self.cookie_jar.insert(k.trim().to_string(), v.trim().to_string());
+                        }
                     }
                 }
             }
@@ -363,6 +393,12 @@ impl Netease {
         if !header.is_empty() {
             self.client.set_cookie(header);
         }
+        let bytes = resp.bytes().await.context("netease weapi body")?;
+        if !status.is_success() {
+            return Err(anyhow!("网易云 HTTP {status}"));
+        }
+        serde_json::from_slice(&bytes)
+            .with_context(|| format!("网易云返回非 JSON：{}", String::from_utf8_lossy(&bytes)))
     }
 
     async fn search_source(
@@ -672,4 +708,21 @@ fn decode_data_url(url: &str) -> Option<Vec<u8>> {
     let data = url.split_once(',').map(|(_, d)| d).unwrap_or(url);
     use base64::Engine as _;
     base64::engine::general_purpose::STANDARD.decode(data).ok()
+}
+
+
+fn now_ms() -> u128 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0)
+}
+
+fn compact(value: &Value) -> String {
+    let text = value.to_string();
+    let mut out: String = text.chars().take(300).collect();
+    if out.len() < text.len() {
+        out.push('…');
+    }
+    out
 }
