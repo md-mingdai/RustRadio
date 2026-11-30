@@ -26,6 +26,8 @@ pub struct PersistedState {
     pub lyric_timing_offset: f32,
     pub immersive: bool,
     pub desktop_lyrics: bool,
+    /// Cuefield automix toggle.
+    pub cuefield: bool,
     /// Local calendar day (`YYYY-MM-DD`) the listening stats belong to.
     pub listen_today: String,
     /// Seconds listened on `listen_today`.
@@ -46,6 +48,7 @@ impl Default for PersistedState {
             lyric_timing_offset: 0.0,
             immersive: false,
             desktop_lyrics: false,
+            cuefield: false,
             listen_today: String::new(),
             listen_secs: 0,
             listen_count: 0,

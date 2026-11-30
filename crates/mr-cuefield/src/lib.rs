@@ -1,12 +1,14 @@
 //! Cuefield automix planning engine (port of the pure-logic JS decision
-//! modules under `cuefield/`). This crate plans transitions; playback
-//! execution lives elsewhere.
+//! modules under `cuefield/`). The crate plans transitions and walks the
+//! resulting timelines ([`executor`]); the actual audio rendering lives in
+//! the host.
 
 pub mod adapter;
 pub mod boundary_evidence;
 pub mod bridge;
 pub mod contracts;
 pub mod cue_profile;
+pub mod executor;
 pub mod lrc_anchors;
 pub mod lyric_link;
 pub mod musical_profile;
@@ -31,6 +33,7 @@ pub use bridge::{
     build_live_tail_evidence, plan_transition, AnalysisSummary, ChosenPlan,
     LiveEndCrossfadeDiagnostics, PlanError, PlanResult, TransitionRequest,
 };
+pub use executor::{DeckControl, ExecutorReport, TimelineExecutor};
 pub use transition_window_planner::{CadenceFallback, CadenceRejection, TailEvidence};
 pub use types::{
     Candidate, CueProfile, Evaluation, RoutePolicy, StructureMap, TimelineAction, TrackMeta,

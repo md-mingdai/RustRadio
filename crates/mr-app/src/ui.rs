@@ -97,6 +97,8 @@ pub struct UiState {
     pub playlist_tab: usize,
     pub fx_tab: usize,
     pub selected_preset: u32,
+    /// Cuefield automix toggle (capsule playbar).
+    pub cuefield: bool,
     pub active: usize,
     pub queue: Vec<DemoTrack>,
     pub quote_index: usize,
@@ -200,6 +202,7 @@ impl UiState {
             playlist_tab: 0,
             fx_tab: 0,
             selected_preset: 0,
+            cuefield: false,
             active: 0,
             queue: vec![
                 DemoTrack::new("Burning Man", "Patterns", 230, 0.92),
@@ -1825,7 +1828,7 @@ fn draw_player(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, full
 
     // center cluster
     let center = Pos2::new(rect.center().x, rect.center().y);
-    let order = ["heart", "plus", "shuffle", "repeat", "prev", "play", "next", "list"];
+    let order = ["heart", "plus", "shuffle", "repeat", "prev", "play", "next", "cuefield", "list"];
     let btn = 36.0;
     let gap = 8.0;
     let total = order.len() as f32 * btn + (order.len() - 1) as f32 * gap;
@@ -1941,6 +1944,34 @@ fn draw_player(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, full
                     } else {
                         s.next_track();
                     }
+                }
+            }
+            "cuefield" => {
+                // Equalizer glyph: three bars, accent colour when armed.
+                let c = r.center();
+                let on = s.cuefield;
+                let col = if on {
+                    Color32::from_rgb(0, 245, 212)
+                } else {
+                    col
+                };
+                for (i, hh) in [7.0f32, 13.0, 9.0].iter().enumerate() {
+                    painter.rect_filled(
+                        Rect::from_center_size(
+                            c + Vec2::new((i as f32 - 1.0) * 4.5, 0.0),
+                            Vec2::new(2.2, *hh),
+                        ),
+                        corner(1),
+                        col,
+                    );
+                }
+                if resp.clicked() {
+                    s.cuefield = !s.cuefield;
+                    s.toast(if s.cuefield {
+                        "Cuefield 自动混音已开启"
+                    } else {
+                        "Cuefield 自动混音已关闭"
+                    });
                 }
             }
             "list" => {

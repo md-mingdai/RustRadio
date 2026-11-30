@@ -12,6 +12,7 @@ use mr_scene::camera::OrbitCamera;
 use mr_scene::{AudioLevels, CoverPixels, SceneCallback, SceneFrame, SceneFx, SceneMode};
 
 mod anim;
+mod cuefield;
 mod lyrics;
 pub mod persist;
 pub mod shelf;
@@ -43,6 +44,12 @@ pub struct AppCore {
     lyric_rev: u64,
     /// Pre-built stage rows shared with the scene each frame.
     lyric_rows: Arc<Vec<mr_scene::LyricRow>>,
+    /// Raw LRC of the current track (cuefield lyric-link evidence).
+    current_lrc: String,
+    /// Bytes of the current track, kept for cuefield offline analysis.
+    current_bytes: Option<Arc<Vec<u8>>>,
+    /// Cuefield automix runtime (background planning + timeline execution).
+    cuefield: cuefield::CuefieldRuntime,
     provider: Option<mr_providers::ProviderHandle>,
     provider_tracks: Vec<mr_providers::Track>,
     current_provider: Option<mr_providers::Track>,
@@ -96,6 +103,7 @@ impl AppCore {
         ui.lyric_timing_offset = saved.lyric_timing_offset.clamp(-10.0, 10.0);
         ui.immersive = saved.immersive;
         ui.desktop_lyrics = saved.desktop_lyrics;
+        ui.cuefield = saved.cuefield;
         if saved.listen_today == persist::today() {
             ui.listen_today_secs = saved.listen_secs;
             ui.listen_today_count = saved.listen_count;
@@ -118,6 +126,9 @@ impl AppCore {
             lyrics: None,
             lyric_rev: 0,
             lyric_rows: Arc::new(Vec::new()),
+            current_lrc: String::new(),
+            current_bytes: None,
+            cuefield: cuefield::CuefieldRuntime::default(),
             provider: Some(mr_providers::ProviderHandle::spawn(None)),
             provider_tracks: Vec::new(),
             current_provider: None,
@@ -161,6 +172,7 @@ impl AppCore {
             lyric_timing_offset: self.ui.lyric_timing_offset,
             immersive: self.ui.immersive,
             desktop_lyrics: self.ui.desktop_lyrics,
+            cuefield: self.ui.cuefield,
             listen_today: persist::today(),
             listen_secs: self.ui.listen_today_secs,
             listen_count: self.ui.listen_today_count,
@@ -254,6 +266,208 @@ impl AppCore {
     /// scenario and available to future import paths).
     pub fn load_lyrics_text(&mut self, lrc: &str) {
         self.set_lyrics(Some(lyrics::parse_lrc(lrc)));
+    }
+
+    /// Applies the UI bookkeeping for a track that is now playing.
+    fn adopt_track_ui(&mut self, track: &mr_providers::Track, duration: f64) {
+        let idx = self.ui.active.min(self.ui.queue.len().saturating_sub(1));
+        self.ui.queue[idx] = ui::DemoTrack {
+            title: track.title.clone(),
+            artist: if track.artist.is_empty() {
+                "网易云音乐".to_string()
+            } else {
+                track.artist.clone()
+            },
+            duration: duration.max(1.0) as u32,
+            hue: (track.id.bytes().fold(0u32, |a, b| {
+                a.wrapping_mul(31).wrapping_add(b as u32)
+            }) % 360) as f32
+                / 360.0,
+            source: track.source.tag(),
+        };
+        self.ui.playing = true;
+        self.ui.home = false;
+        self.ui.progress = 0.0;
+        self.ui.lyrics_active = false;
+        self.set_lyrics(None);
+        self.ui.listen_today_count += 1;
+    }
+
+    /// Starts the background cuefield planning for a cross-track switch.
+    fn begin_cuefield(
+        &mut self,
+        track: mr_providers::Track,
+        bytes: Vec<u8>,
+        cover: Option<Vec<u8>>,
+    ) {
+        let (Some(from_bytes), Some(from_track)) =
+            (self.current_bytes.clone(), self.current_provider.clone())
+        else {
+            return;
+        };
+        let incoming_bytes = Arc::new(bytes);
+        self.cuefield.incoming = Some(cuefield::IncomingAudio {
+            track: track.clone(),
+            bytes: incoming_bytes.clone(),
+            cover,
+        });
+        let from_side = cuefield::PlanSide {
+            track: from_track,
+            bytes: from_bytes,
+            lrc: self.current_lrc.clone(),
+        };
+        let to_side = cuefield::PlanSide {
+            track,
+            bytes: incoming_bytes,
+            lrc: String::new(),
+        };
+        self.cuefield.rx = Some(cuefield::spawn_plan(from_side, to_side));
+        self.ui.toast("Cuefield 正在分析并规划过渡…");
+    }
+
+    /// Polls the planner worker and advances the armed timeline.
+    fn poll_cuefield(&mut self, now: f64, ctx: &egui::Context) {
+        if let Some(rx) = &self.cuefield.rx {
+            match rx.try_recv() {
+                Ok(Ok(plan)) => {
+                    self.cuefield.rx = None;
+                    self.start_cuefield_execution(plan, now, ctx);
+                }
+                Ok(Err(err)) => {
+                    self.cuefield.rx = None;
+                    self.ui.toast(format!("Cuefield 不可用（{err}），直接切换"));
+                    self.fallback_direct_load(ctx);
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.cuefield.rx = None;
+                    self.ui.toast("Cuefield 规划线程中断，直接切换");
+                    self.fallback_direct_load(ctx);
+                }
+            }
+        }
+
+        if let Some(mut exec) = self.cuefield.executor.take() {
+            let Some(engine) = self.audio.as_ref() else {
+                self.cuefield.reset();
+                return;
+            };
+            let report = exec.tick(now, &mut cuefield::EngineDeckControl { engine });
+            if report.handoff_fired && !self.cuefield.handoff_seen {
+                self.cuefield.handoff_seen = true;
+                self.on_cuefield_handoff(ctx);
+            }
+            if report.done {
+                self.cuefield.reset();
+            } else {
+                self.cuefield.executor = Some(exec);
+            }
+        }
+    }
+
+    /// UI/state swap at the moment the promoted deck takes over.
+    fn on_cuefield_handoff(&mut self, ctx: &egui::Context) {
+        let Some(incoming) = self.cuefield.incoming.take() else {
+            return;
+        };
+        let duration = self
+            .audio
+            .as_ref()
+            .map(|engine| engine.duration())
+            .unwrap_or(0.0);
+        self.adopt_track_ui(&incoming.track, duration);
+        self.current_provider = Some(incoming.track.clone());
+        self.current_bytes = Some(incoming.bytes.clone());
+        self.current_lrc.clear();
+        if let Some(p) = &self.provider {
+            p.lyric_track(&incoming.track);
+        }
+        if let Some(cover) = &incoming.cover {
+            self.apply_cover(ctx, cover);
+        }
+        self.ui
+            .toast(format!("Cuefield 已切换到：{}", incoming.track.title));
+    }
+
+    /// Arms the executor for a successful plan; falls back on any failure.
+    fn start_cuefield_execution(
+        &mut self,
+        plan: mr_cuefield::PlanResult,
+        now: f64,
+        ctx: &egui::Context,
+    ) {
+        let Some(incoming_bytes) = self
+            .cuefield
+            .incoming
+            .as_ref()
+            .map(|incoming| incoming.bytes.clone())
+        else {
+            return;
+        };
+        if !plan.ok || plan.chosen.timeline.is_empty() || plan.chosen.technical_failure {
+            let reason = plan
+                .error
+                .clone()
+                .unwrap_or_else(|| "没有可执行的过渡时间线".to_string());
+            self.ui
+                .toast(format!("Cuefield 退化为直接切换（{reason}）"));
+            self.fallback_direct_load(ctx);
+            return;
+        }
+        let Some(engine) = self.audio.as_ref() else {
+            self.fallback_direct_load(ctx);
+            return;
+        };
+        let label = self
+            .cuefield
+            .incoming
+            .as_ref()
+            .map(|incoming| incoming.track.title.clone())
+            .unwrap_or_default();
+        let loaded = engine.load_into(mr_audio::DeckId::B, (*incoming_bytes).clone(), &label);
+        if let Err(err) = loaded {
+            self.ui.toast(format!("Cuefield 载入下一曲失败：{err}"));
+            self.fallback_direct_load(ctx);
+            return;
+        }
+        let origin_t = plan.chosen.mix_start.unwrap_or(-2.0);
+        self.cuefield.executor = Some(mr_cuefield::TimelineExecutor::new(
+            &plan.chosen.timeline,
+            now,
+            origin_t,
+        ));
+        self.cuefield.handoff_seen = false;
+        self.ui.toast(format!("Cuefield 混音：{}", plan.chosen.recipe));
+    }
+
+    /// Loads the held incoming track directly (planning failed or disabled).
+    fn fallback_direct_load(&mut self, ctx: &egui::Context) {
+        let Some(incoming) = self.cuefield.incoming.take() else {
+            return;
+        };
+        self.cuefield.rx = None;
+        self.cuefield.executor = None;
+        self.cuefield.handoff_seen = false;
+        let Some(engine) = self.audio.as_mut() else {
+            self.ui.toast("没有可用的音频输出设备");
+            return;
+        };
+        match engine.load_bytes((*incoming.bytes).clone()) {
+            Ok(duration) => {
+                self.current_bytes = Some(incoming.bytes.clone());
+                self.current_lrc.clear();
+                self.adopt_track_ui(&incoming.track, duration);
+                self.current_provider = Some(incoming.track.clone());
+                if let Some(p) = &self.provider {
+                    p.lyric_track(&incoming.track);
+                }
+                self.ui.toast(format!("正在播放：{}", incoming.track.title));
+                if let Some(cover) = &incoming.cover {
+                    self.apply_cover(ctx, cover);
+                }
+            }
+            Err(err) => self.ui.toast(format!("无法解码音频：{err}")),
+        }
     }
 
     pub fn ui(&mut self, ui: &mut egui::Ui) {
@@ -404,6 +618,7 @@ impl AppCore {
 
         self.poll_provider(ui.ctx());
         self.poll_update_check();
+        self.poll_cuefield(now, ui.ctx());
 
         if self.entered {
             let main_start = *self.main_start.get_or_insert(now);
@@ -582,35 +797,33 @@ impl AppCore {
                     cover,
                     ..
                 } => {
+                    // With Cuefield on and a track already playing, the switch
+                    // goes through the planned transition instead of a hard
+                    // cut (planning happens on a worker thread).
+                    if self.ui.cuefield
+                        && !self.cuefield.busy()
+                        && self.current_bytes.is_some()
+                        && self
+                            .audio
+                            .as_ref()
+                            .map(|e| e.has_track() && e.is_playing())
+                            .unwrap_or(false)
+                    {
+                        self.begin_cuefield(track, bytes, cover);
+                        continue;
+                    }
                     let Some(engine) = self.audio.as_mut() else {
                         self.ui.toast("没有可用的音频输出设备");
                         continue;
                     };
+                    let cache = Arc::new(bytes.clone());
                     let loaded = engine.load_bytes(bytes);
                     match loaded {
                         Ok(duration) => {
-                            let idx = self.ui.active.min(self.ui.queue.len().saturating_sub(1));
-                            self.ui.queue[idx] = ui::DemoTrack {
-                                title: track.title.clone(),
-                                artist: if track.artist.is_empty() {
-                                    "网易云音乐".to_string()
-                                } else {
-                                    track.artist.clone()
-                                },
-                                duration: duration.max(1.0) as u32,
-                                hue: (track.id.bytes().fold(0u32, |a, b| {
-                                    a.wrapping_mul(31).wrapping_add(b as u32)
-                                }) % 360) as f32
-                                    / 360.0,
-                                source: track.source.tag(),
-                            };
-                            self.ui.playing = true;
-                            self.ui.home = false;
-                            self.ui.progress = 0.0;
-                            self.ui.lyrics_active = false;
-                            self.set_lyrics(None);
+                            self.current_bytes = Some(cache);
+                            self.current_lrc.clear();
+                            self.adopt_track_ui(&track, duration);
                             self.current_provider = Some(track.clone());
-                            self.ui.listen_today_count += 1;
                             if let Some(p) = &self.provider {
                                 p.lyric_track(&track);
                             }
@@ -625,6 +838,7 @@ impl AppCore {
                     }
                 }
                 mr_providers::ProviderEvent::Lyric(text) => {
+                    self.current_lrc = text.clone();
                     let parsed = lyrics::parse_lrc(&text);
                     if !parsed.is_empty() {
                         self.set_lyrics(Some(parsed));
@@ -1015,6 +1229,9 @@ impl AppCore {
                 self.ui.home = false;
                 self.ui.progress = 0.0;
                 self.set_lyrics(lyrics::load_sidecar(path));
+                self.current_bytes = None;
+                self.current_provider = None;
+                self.current_lrc.clear();
                 self.ui.toast(format!("正在播放：{title}"));
             }
             Err(err) => {

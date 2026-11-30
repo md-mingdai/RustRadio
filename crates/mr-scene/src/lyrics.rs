@@ -235,12 +235,6 @@ impl LyricStage {
             attributes: &attrs,
         };
         let vbufs = [Some(vb_layout)];
-        let vertex = |module: &wgpu::ShaderModule| wgpu::VertexState {
-            module,
-            entry_point: Some("vs_main"),
-            compilation_options: wgpu::PipelineCompilationOptions::default(),
-            buffers: &vbufs,
-        };
 
         let depth = Some(wgpu::DepthStencilState {
             format: DEPTH_FORMAT,
@@ -251,11 +245,10 @@ impl LyricStage {
         });
         let multisample = wgpu::MultisampleState::default();
 
-        let make = |label: &str, entry: &str, blend: wgpu::BlendState, depth: Option<wgpu::DepthStencilState>| -> wgpu::RenderPipeline {
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        let make = |label: &str, entry: &str, blend: wgpu::BlendState, depth: Option<wgpu::DepthStencilState>| -> wgpu::RenderPipeline {            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(label),
                 layout: Some(&layout),
-                vertex: vertex(&shader),
+                vertex: vertex_state(&shader, "vs_main", &vbufs),
                 fragment: Some(wgpu::FragmentState {
                     module: &shader,
                     entry_point: Some(entry),
@@ -352,7 +345,7 @@ impl LyricStage {
             return;
         }
         let raster = TextRaster::new();
-        for row in &payload.rows {
+        for row in payload.rows.iter() {
             // Rasterize every row at the current-line size; context rows are
             // scaled down by their draw-time plane height.
             let font_px = FONT_CURRENT;
@@ -472,7 +465,7 @@ impl LyricStage {
         let next2 = if current + 2 < self.rows.len() { Some(current + 2) } else { None };
 
         for (i, row_gpu) in self.rows.iter().enumerate() {
-            let (role, y, height, opacity) = if Some(i) == prev {
+            let (role, y, height, opacity): (f32, f32, f32, f32) = if Some(i) == prev {
                 (2.0, Y_PREV, H_CONTEXT, 0.34)
             } else if i == current {
                 (1.0, Y_CURRENT, H_CURRENT, 1.0)
@@ -608,6 +601,19 @@ fn karaoke_progress(row: &LyricRow, now: f64) -> f64 {
 fn hash_f32(n: f32) -> f32 {
     let x = (n * 12.9898).sin() * 43758.5453;
     x - x.floor()
+}
+
+fn vertex_state<'a>(
+    module: &'a wgpu::ShaderModule,
+    entry: &'a str,
+    buffers: &'a [Option<wgpu::VertexBufferLayout<'a>>],
+) -> wgpu::VertexState<'a> {
+    wgpu::VertexState {
+        module,
+        entry_point: Some(entry),
+        compilation_options: wgpu::PipelineCompilationOptions::default(),
+        buffers,
+    }
 }
 
 fn texture_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {

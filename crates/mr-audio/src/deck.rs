@@ -780,9 +780,9 @@ impl Deck {
             self.env_frames_left = 0.0;
             return self.env_value;
         }
-        let gen = self.params.generation();
-        if gen != self.env_gen {
-            self.env_gen = gen;
+        let generation = self.params.generation();
+        if generation != self.env_gen {
+            self.env_gen = generation;
             self.env_start = self.env_value;
             let frames = self.params.get(param::GAIN_RAMP_FRAMES);
             if frames <= 1.0 {
