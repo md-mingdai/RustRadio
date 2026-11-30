@@ -432,12 +432,25 @@ impl AppCore {
             self.fallback_direct_load(ctx);
             return;
         }
-        let origin_t = plan.chosen.mix_start.unwrap_or(-2.0);
-        self.cuefield.executor = Some(mr_cuefield::TimelineExecutor::new(
-            &plan.chosen.timeline,
-            now,
-            origin_t,
-        ));
+        // The timeline's t=0 is the outgoing track's exit point. Anchor the
+        // executor so timeline time 0 lands when deck A actually reaches the
+        // exit: origin = now + (exit_time - current deck A position). Actions
+        // before t=0 (negative pre-roll) then fire while A is still playing.
+        let exit_time = plan
+            .chosen
+            .exit
+            .as_ref()
+            .and_then(|e| e.time)
+            .filter(|t| t.is_finite() && *t > 0.0)
+            .unwrap_or_else(|| {
+                let dur = engine.duration();
+                (engine.position() + 2.0).min(dur.max(2.0))
+            });
+        let current = engine.deck_position(mr_audio::DeckId::A);
+        let origin = now + (exit_time - current).max(0.0);
+        let origin_t = 0.0;
+        self.cuefield.executor =
+            Some(mr_cuefield::TimelineExecutor::new(&plan.chosen.timeline, origin, origin_t));
         self.cuefield.handoff_seen = false;
         self.ui.toast(format!("Cuefield 混音：{}", plan.chosen.recipe));
     }
