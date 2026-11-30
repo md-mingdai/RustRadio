@@ -12,6 +12,8 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
+use crate::FxSettings;
+
 /// Schema version of `settings.json`. Incremented when fields are renamed or
 /// change meaning; unknown/old versions fall back to defaults on load.
 pub const VERSION: u32 = 1;
@@ -28,6 +30,8 @@ pub struct PersistedState {
     pub desktop_lyrics: bool,
     /// Cuefield automix toggle.
     pub cuefield: bool,
+    /// FX console scene knobs.
+    pub fx: FxSettings,
     /// Local calendar day (`YYYY-MM-DD`) the listening stats belong to.
     pub listen_today: String,
     /// Seconds listened on `listen_today`.
@@ -49,6 +53,7 @@ impl Default for PersistedState {
             immersive: false,
             desktop_lyrics: false,
             cuefield: false,
+            fx: FxSettings::default(),
             listen_today: String::new(),
             listen_secs: 0,
             listen_count: 0,

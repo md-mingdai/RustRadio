@@ -60,6 +60,72 @@ const HOVER_CARD_S: f32 = 0.16;
 const HOVER_ROW_S: f32 = 0.18;
 const PRESS_S: f32 = 0.08;
 
+/// Visual-console parameters: the scene knobs exposed by the FX console and
+/// persisted with the other settings. Defaults mirror [`mr_scene::SceneFx`].
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct FxSettings {
+    pub intensity: f32,
+    pub point_scale: f32,
+    pub speed: f32,
+    pub twist: f32,
+    pub color_boost: f32,
+    pub scatter: f32,
+    pub depth: f32,
+    pub tint: [f32; 3],
+    pub tint_strength: f32,
+    pub particle_dim: f32,
+    pub backdrop_adapt: f32,
+    pub cover_resolution: f32,
+    pub bg_fade: f32,
+}
+
+impl Default for FxSettings {
+    fn default() -> Self {
+        Self {
+            intensity: 0.85,
+            point_scale: 1.35,
+            speed: 1.0,
+            twist: 0.0,
+            color_boost: 1.1,
+            scatter: 0.0,
+            depth: 0.2,
+            tint: [0.62, 0.72, 0.81],
+            tint_strength: 0.0,
+            particle_dim: 1.0,
+            backdrop_adapt: 0.72,
+            cover_resolution: 1.55,
+            bg_fade: 0.2,
+        }
+    }
+}
+
+impl FxSettings {
+    /// Builds the per-frame scene parameters (animated fields are owned by
+    /// the caller).
+    pub fn to_scene_fx(&self, has_cover: bool, burst: f32, color_mix: f32) -> mr_scene::SceneFx {
+        mr_scene::SceneFx {
+            intensity: self.intensity,
+            point_scale: self.point_scale,
+            speed: self.speed,
+            twist: self.twist,
+            color_boost: self.color_boost,
+            scatter: self.scatter,
+            depth: self.depth,
+            tint: self.tint,
+            tint_strength: self.tint_strength,
+            particle_dim: self.particle_dim,
+            backdrop_adapt: self.backdrop_adapt,
+            cover_resolution: self.cover_resolution,
+            bg_fade: self.bg_fade,
+            color_mix,
+            has_cover: if has_cover { 1.0 } else { 0.0 },
+            burst,
+            ai_boost: 1.0,
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct DemoTrack {
     pub title: String,
@@ -99,6 +165,8 @@ pub struct UiState {
     pub selected_preset: u32,
     /// Cuefield automix toggle (capsule playbar).
     pub cuefield: bool,
+    /// Scene knobs driven by the FX console (persisted).
+    pub fx: FxSettings,
     pub active: usize,
     pub queue: Vec<DemoTrack>,
     pub quote_index: usize,
@@ -203,6 +271,7 @@ impl UiState {
             fx_tab: 0,
             selected_preset: 0,
             cuefield: false,
+            fx: FxSettings::default(),
             active: 0,
             queue: vec![
                 DemoTrack::new("Burning Man", "Patterns", 230, 0.92),
@@ -2489,6 +2558,10 @@ fn draw_fx_panel(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, fu
         draw_fx_system_tab(ui, painter, s, content);
         return;
     }
+    if s.fx_tab != 0 {
+        draw_fx_tab_content(ui, painter, s, content);
+        return;
+    }
     let presets = preset_names();
     let cols = 2;
     let cw = (content.width() - 10.0) / cols as f32;
@@ -2543,27 +2616,128 @@ fn draw_fx_panel(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, fu
         let _ = row;
     }
 
-    // A few real controls below the preset grid (approximate FX console).
-    let controls_top = (y + 16.0).min(content.bottom() - 120.0);
-    if controls_top < content.bottom() - 40.0 {
-        let labels = [("强度", 0.85), ("深度", 0.20)];
-        let mut cy = controls_top;
-        for (label, value) in labels {
-            if cy + 28.0 > content.bottom() {
-                break;
+    // Live controls under the preset grid (常用 page).
+    let controls_top = (y + 14.0).min(content.bottom() - 74.0);
+    let mut cy = controls_top;
+    fx_slider(ui, painter, content, &mut cy, "强度", &mut s.fx.intensity, (0.3, 1.6), "fx-intensity");
+    fx_slider(ui, painter, content, &mut cy, "速度", &mut s.fx.speed, (0.2, 3.0), "fx-speed");
+}
+
+/// Draggable FX slider row: label on the left, value on the right. Advances
+/// `y` by one row height (32 px) and returns whether the value changed.
+#[allow(clippy::too_many_arguments)]
+fn fx_slider(
+    ui: &mut egui::Ui,
+    painter: &egui::Painter,
+    content: Rect,
+    y: &mut f32,
+    label: &str,
+    value: &mut f32,
+    range: (f32, f32),
+    id: &str,
+) -> bool {
+    let cy = *y;
+    if cy + 28.0 > content.bottom() {
+        return false;
+    }
+    text_l(
+        painter,
+        Pos2::new(content.left(), cy + 12.0),
+        label,
+        10.5,
+        white_a(180),
+    );
+    let track = Rect::from_min_max(
+        Pos2::new(content.left() + 88.0, cy + 9.0),
+        Pos2::new(content.right() - 52.0, cy + 15.0),
+    );
+    let resp = interact(ui, track.expand2(Vec2::new(0.0, 8.0)), id, Sense::click_and_drag());
+    let mut changed = false;
+    if resp.dragged() || resp.clicked() {
+        if let Some(p) = ui.input(|i| i.pointer.interact_pos()) {
+            let t = ((p.x - track.left()) / track.width().max(1.0)).clamp(0.0, 1.0);
+            let next = (range.0 + (range.1 - range.0) * t).clamp(range.0, range.1);
+            if (next - *value).abs() > 1e-6 {
+                *value = next;
+                changed = true;
             }
-            text_l(painter, Pos2::new(content.left(), cy + 12.0), label, 10.5, white_a(180));
-            let slider = Rect::from_min_max(
-                Pos2::new(content.left() + 74.0, cy + 9.0),
-                Pos2::new(content.right() - 44.0, cy + 15.0),
-            );
-            painter.rect_filled(slider, corner(3), white_a(24));
-            let fill = Rect::from_min_max(slider.min, Pos2::new(slider.left() + slider.width() * value, slider.bottom()));
-            painter.rect_filled(fill, corner(3), white_a(200));
-            painter.circle_filled(Pos2::new(fill.right(), slider.center().y), 5.0, Color32::WHITE);
-            text_r(painter, Pos2::new(content.right(), cy + 12.0), format!("{value:.2}"), 9.5, muted());
-            cy += 32.0;
         }
+    }
+    if resp.hovered() || resp.dragged() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+    }
+    let frac = ((*value - range.0) / (range.1 - range.0).max(1e-6)).clamp(0.0, 1.0);
+    let glow = hover_amount(ui, &resp);
+    painter.rect_filled(track, corner(3), white_a(24));
+    let fill = Rect::from_min_max(
+        track.min,
+        Pos2::new(track.left() + track.width() * frac, track.bottom()),
+    );
+    painter.rect_filled(fill, corner(3), lerp_color(white_a(190), Color32::WHITE, glow * 0.5));
+    painter.circle_filled(
+        Pos2::new(fill.right(), track.center().y),
+        4.5 + glow * 1.5,
+        Color32::WHITE,
+    );
+    text_r(
+        painter,
+        Pos2::new(content.right(), cy + 12.0),
+        format!("{value:.2}"),
+        9.5,
+        muted(),
+    );
+    *y += 32.0;
+    changed
+}
+
+/// Dedicated content for the 界面 / 歌词 / 动效 / 歌单架 pages.
+fn draw_fx_tab_content(
+    ui: &mut egui::Ui,
+    painter: &egui::Painter,
+    s: &mut UiState,
+    content: Rect,
+) {
+    let mut cy = content.top();
+    match s.fx_tab {
+        1 => {
+            // 界面: background adaptation + toggles.
+            fx_slider(ui, painter, content, &mut cy, "背景适配", &mut s.fx.backdrop_adapt, (0.0, 1.0), "fx-adapt");
+            fx_slider(ui, painter, content, &mut cy, "背景淡化", &mut s.fx.bg_fade, (0.0, 1.0), "fx-bgfade");
+            fx_slider(ui, painter, content, &mut cy, "封面缩放", &mut s.fx.cover_resolution, (0.8, 2.2), "fx-cover");
+            fx_slider(ui, painter, content, &mut cy, "粒子亮度", &mut s.fx.particle_dim, (0.2, 1.5), "fx-dim");
+            cy += 6.0;
+            let label = if s.immersive { "沉浸模式：开" } else { "沉浸模式：关" };
+            let r = Rect::from_min_size(Pos2::new(content.left(), cy), Vec2::new(content.width(), 30.0));
+            if pill(ui, painter, r, label, "fx-immersive", s.immersive, true).clicked() {
+                s.immersive = !s.immersive;
+                s.toast(if s.immersive { "已进入沉浸模式" } else { "已退出沉浸模式" });
+            }
+        }
+        2 => {
+            // 歌词: offset + desktop overlay toggle.
+            fx_slider(ui, painter, content, &mut cy, "歌词偏移", &mut s.lyric_timing_offset, (-5.0, 5.0), "fx-lyric-offset");
+            cy += 6.0;
+            let label = if s.desktop_lyrics { "桌面歌词：开" } else { "桌面歌词：关" };
+            let r = Rect::from_min_size(Pos2::new(content.left(), cy), Vec2::new(content.width(), 30.0));
+            if pill(ui, painter, r, label, "fx-desktop-lyrics", s.desktop_lyrics, true).clicked() {
+                s.desktop_lyrics = !s.desktop_lyrics;
+            }
+        }
+        3 => {
+            // 动效: motion feel.
+            fx_slider(ui, painter, content, &mut cy, "流动速度", &mut s.fx.speed, (0.2, 3.0), "fx-speed-2");
+            fx_slider(ui, painter, content, &mut cy, "扭曲", &mut s.fx.twist, (-1.0, 1.0), "fx-twist");
+            fx_slider(ui, painter, content, &mut cy, "散射", &mut s.fx.scatter, (0.0, 1.0), "fx-scatter");
+            fx_slider(ui, painter, content, &mut cy, "景深", &mut s.fx.depth, (0.0, 1.0), "fx-depth");
+        }
+        4 => {
+            // 歌单架 / 视觉: point field look.
+            fx_slider(ui, painter, content, &mut cy, "粒子大小", &mut s.fx.point_scale, (0.6, 2.4), "fx-points");
+            fx_slider(ui, painter, content, &mut cy, "色彩增强", &mut s.fx.color_boost, (0.4, 2.0), "fx-boost");
+            fx_slider(ui, painter, content, &mut cy, "粒子强度", &mut s.fx.intensity, (0.3, 1.6), "fx-intensity-2");
+            fx_slider(ui, painter, content, &mut cy, "色调强度", &mut s.fx.tint_strength, (0.0, 1.0), "fx-tint");
+        }
+        _ => {}
     }
 }
 

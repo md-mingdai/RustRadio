@@ -9,7 +9,7 @@ use lofty::file::TaggedFileExt;
 use lofty::probe::Probe;
 use lofty::tag::Accessor;
 use mr_scene::camera::OrbitCamera;
-use mr_scene::{AudioLevels, CoverPixels, SceneCallback, SceneFrame, SceneFx, SceneMode};
+use mr_scene::{AudioLevels, CoverPixels, SceneCallback, SceneFrame, SceneMode};
 
 mod anim;
 mod cuefield;
@@ -18,7 +18,7 @@ pub mod persist;
 pub mod shelf;
 mod ui;
 mod update;
-pub use ui::UiState;
+pub use ui::{FxSettings, UiState};
 use lyrics::Lyrics;
 
 /// Small helper for the CI smoke example (counts parsed LRC lines).
@@ -104,6 +104,7 @@ impl AppCore {
         ui.immersive = saved.immersive;
         ui.desktop_lyrics = saved.desktop_lyrics;
         ui.cuefield = saved.cuefield;
+        ui.fx = saved.fx;
         if saved.listen_today == persist::today() {
             ui.listen_today_secs = saved.listen_secs;
             ui.listen_today_count = saved.listen_count;
@@ -173,6 +174,7 @@ impl AppCore {
             immersive: self.ui.immersive,
             desktop_lyrics: self.ui.desktop_lyrics,
             cuefield: self.ui.cuefield,
+            fx: self.ui.fx,
             listen_today: persist::today(),
             listen_secs: self.ui.listen_today_secs,
             listen_count: self.ui.listen_today_count,
@@ -693,20 +695,20 @@ impl AppCore {
 
             let lyric_payload = self.lyric_payload(audio_levels);
             self.ui.lyrics_3d_active = lyric_payload.is_some();
+            let color_mix = self
+                .cover_changed_at
+                .map(|t| (((now - t) / 0.6) as f32).clamp(0.0, 1.0))
+                .unwrap_or(1.0);
+            let scene_fx = self
+                .ui
+                .fx
+                .to_scene_fx(self.cover.is_some(), self.preset_burst, color_mix);
             let frame = SceneFrame {
                 mode: SceneMode::Main,
                 time: t,
                 camera: self.animated_camera(t),
                 audio: audio_levels,
-                fx: SceneFx {
-                    has_cover: if self.cover.is_some() { 1.0 } else { 0.0 },
-                    burst: self.preset_burst,
-                    color_mix: self
-                        .cover_changed_at
-                        .map(|t| (((now - t) / 0.6) as f32).clamp(0.0, 1.0))
-                        .unwrap_or(1.0),
-                    ..Default::default()
-                },
+                fx: scene_fx,
                 cover: self.cover.clone(),
                 lyrics: lyric_payload,
                 star_opacity: 0.34,
