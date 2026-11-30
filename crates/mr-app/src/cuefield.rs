@@ -99,6 +99,10 @@ fn plan_blocking(from: PlanSide, to: PlanSide) -> Result<PlanResult, String> {
         minimum_listen_until: f64::NAN,
         enable_live_end_crossfade_fallback: true,
         enable_cadence_fallback: true,
+        // The app feeds whole tracks (not partial analysis windows), so the
+        // cadence fallback works from the beat maps alone.
+        boundary_evidence: Vec::new(),
+        tail_evidence: None,
     };
     plan_transition(&req).map_err(|err| format!("规划失败：{err:?}"))
 }
