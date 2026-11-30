@@ -59,6 +59,9 @@ pub struct Track {
 #[derive(Debug)]
 pub enum ProviderEvent {
     Search(Vec<Track>),
+    /// Daily recommendations (signed-in `/api/v3/discover/recommend`, guest
+    /// fallback `/api/personalized/newsong`).
+    Daily(Vec<Track>),
     Audio {
         track: Track,
         bytes: Vec<u8>,
@@ -85,6 +88,7 @@ enum ProviderCmd {
     Lyric {
         track: Track,
     },
+    Daily,
     LoginQr,
     SetCookie(String),
 }
@@ -143,6 +147,12 @@ impl ProviderHandle {
         let _ = self.tx.send(ProviderCmd::Lyric {
             track: track.clone(),
         });
+    }
+
+    /// Requests the NetEase daily recommendations (guest fallback when no
+    /// cookie is stored).
+    pub fn daily(&self) {
+        let _ = self.tx.send(ProviderCmd::Daily);
     }
 
     pub fn start_login_qr(&self) {
@@ -314,6 +324,12 @@ impl Netease {
                 };
                 if let Some(ev) = ev {
                     let _ = ev.send(ProviderEvent::Lyric(lrc));
+                }
+            }
+            ProviderCmd::Daily => {
+                let tracks = self.daily().await?;
+                if let Some(ev) = ev {
+                    let _ = ev.send(ProviderEvent::Daily(tracks));
                 }
             }
             ProviderCmd::LoginQr => {
@@ -775,6 +791,44 @@ impl Netease {
             .cloned()
             .unwrap_or_default();
         Ok(songs.iter().filter_map(parse_track).collect())
+    }
+
+    /// Daily recommendations (the original's `recommend_songs` +
+    /// `recommend_resource` pair): `/api/v3/discover/recommend` when signed
+    /// in, guest fallback `/api/personalized/newsong`.
+    async fn daily(&mut self) -> Result<Vec<Track>> {
+        let csrf = self.ensure_csrf();
+        let v = self
+            .weapi_post("/api/v3/discover/recommend", json!({ "csrf_token": csrf }), &[])
+            .await?;
+        let songs = v
+            .pointer("/data/dailySongs")
+            .or_else(|| v.pointer("/recommend"))
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        let tracks: Vec<Track> = songs.iter().filter_map(parse_track).collect();
+        if !tracks.is_empty() {
+            return Ok(tracks);
+        }
+        // Guests have no daily mix; the personalized new-song feed is the
+        // original's public substitute.
+        let v2 = self
+            .weapi_post(
+                "/api/personalized/newsong",
+                json!({ "type": "recommend" }),
+                &[],
+            )
+            .await?;
+        let list = v2
+            .get("result")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        Ok(list
+            .iter()
+            .filter_map(|item| parse_track(item.get("song").unwrap_or(item)))
+            .collect())
     }
 
     async fn song_url(&mut self, id: &str, quality: &str) -> Result<String> {

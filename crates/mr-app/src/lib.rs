@@ -874,6 +874,34 @@ impl AppCore {
                     self.ui.login_ok = true;
                     self.ui.toast("网易云音乐登录成功");
                 }
+                mr_providers::ProviderEvent::Daily(tracks) => {
+                    self.ui.daily_loading = false;
+                    self.ui.search_loading = false;
+                    self.provider_tracks = tracks.clone();
+                    self.ui.search_tracks = tracks
+                        .iter()
+                        .map(|t| ui::DemoTrack {
+                            title: t.title.clone(),
+                            artist: if t.artist.is_empty() {
+                                "未知艺人".to_string()
+                            } else {
+                                t.artist.clone()
+                            },
+                            duration: t.duration_secs.max(1),
+                            hue: (t.id.bytes().fold(0u32, |a, b| {
+                                a.wrapping_mul(31).wrapping_add(b as u32)
+                            }) % 360) as f32
+                                / 360.0,
+                            source: t.source.tag(),
+                        })
+                        .collect();
+                    self.ui.search_results = true;
+                    if tracks.is_empty() {
+                        self.ui.toast("每日推荐暂时不可用");
+                    } else {
+                        self.ui.toast(format!("每日推荐已更新：{} 首", tracks.len()));
+                    }
+                }
                 mr_providers::ProviderEvent::Error(msg) => {
                     self.ui.search_loading = false;
                     self.ui.login_status = msg.clone();
@@ -1077,6 +1105,15 @@ impl AppCore {
                 } else if source.is_some() {
                     self.ui.toast("音源服务未启动");
                 }
+            }
+        }
+        if self.ui.daily_request {
+            self.ui.daily_request = false;
+            if let Some(p) = &self.provider {
+                p.daily();
+            } else {
+                self.ui.daily_loading = false;
+                self.ui.toast("音源服务未启动");
             }
         }
         if let Some(idx) = self.ui.play_request.take() {

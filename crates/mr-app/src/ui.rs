@@ -202,6 +202,9 @@ pub struct UiState {
     pub lyric_timing_open: bool,
     pub search_submit: bool,
     pub search_loading: bool,
+    /// Home "每日推荐" / "平台推荐": fetch the daily mix.
+    pub daily_request: bool,
+    pub daily_loading: bool,
     pub search_tracks: Vec<DemoTrack>,
     pub play_request: Option<usize>,
     pub login_open: bool,
@@ -302,6 +305,8 @@ impl UiState {
             lyric_timing_open: false,
             search_submit: false,
             search_loading: false,
+            daily_request: false,
+            daily_loading: false,
             search_tracks: Vec::new(),
             play_request: None,
             login_open: false,
@@ -1412,10 +1417,15 @@ fn draw_home(
         );
         if enabled && resp.clicked() {
             match i {
-                0 | 2 => {
+                0 => {
                     s.playing = true;
                     s.home = false;
-                    s.toast("演示播放已开始；音频将在 M2 接入");
+                    s.toast("开始播放");
+                }
+                2 => {
+                    s.daily_request = true;
+                    s.daily_loading = true;
+                    s.toast("正在获取每日推荐…");
                 }
                 1 => {
                     s.playlist_open = true;
@@ -1808,7 +1818,9 @@ fn draw_entry_card(
     painter.circle_stroke(c, 14.0, Stroke::new(1.0, white_a((40.0 + 60.0 * hover) as u8)));
     text_c(painter, c, "›", 16.0, lerp_color(white_a(130), ink(), hover));
     if enabled && resp.clicked() {
-        s.toast("平台推荐将在 M4 接入");
+        s.daily_request = true;
+        s.daily_loading = true;
+        s.toast("正在获取每日推荐…");
     }
 }
 
