@@ -377,7 +377,13 @@ impl LyricStage {
         let slice = buffer.slice(..);
         slice.map_async(wgpu::MapMode::Read, |_| {});
         let _ = device.poll(wgpu::PollType::wait_indefinitely());
-        let data = slice.get_mapped_range().to_vec();
+        let data = match slice.get_mapped_range() {
+            Ok(view) => view.to_vec(),
+            Err(err) => {
+                tracing::warn!(?err, "lyric mask readback map failed");
+                return None;
+            }
+        };
         buffer.unmap();
         Some((data, width, height))
     }
