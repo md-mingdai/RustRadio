@@ -1,11 +1,21 @@
 //! Real-time audio playback for RustRadio.
 //!
-//! M2 uses symphonia for decoding and cpal for output. The engine decodes a
-//! local file into stereo f32, resamples to the device rate, and feeds a cpal
-//! callback. A rustfft analyser derives the bass/mid/treble envelope used by
-//! the camera and particle stage.
+//! Symphonia decodes audio into stereo f32, the engine resamples it to the
+//! device rate and a cpal callback renders it. A rustfft analyser derives the
+//! bass/mid/treble envelope used by the camera and particle stage.
+//!
+//! On top of the legacy single-track engine this crate provides the dual-deck
+//! cuefield primitives ([`deck`]: deck A + deck B with the prepared-graph
+//! filter/echo chain found in `public/js/modules/05-playback/`) and the
+//! offline beat analysis used to fill cuefield camera beats ([`beat`], port of
+//! `public/js/modules/03-beat/`).
 
-use std::collections::VecDeque;
+pub mod beat;
+pub mod deck;
+
+pub use beat::{AnalyzedBeat, BeatAnalysis, analyze_beats};
+pub use deck::{DeckControl, DeckId, FilterKind, GainCurve};
+
 use std::path::Path;
 use std::sync::Arc;
 
@@ -23,15 +33,29 @@ use symphonia::core::io::MediaSourceStream;
 use symphonia::core::meta::MetadataOptions;
 use symphonia::core::probe::Hint;
 
-const HISTORY: usize = 8192;
+use crate::deck::Mixer;
+
+/// Frames kept in the analyser history (~170 ms at 48 kHz).
+pub(crate) const HISTORY: usize = 8192;
 const FFT_SIZE: usize = 2048;
 
 /// Decode audio bytes to interleaved stereo f32 without touching an output
-/// device. Used by smoke tests and future gapless preloading.
+/// device. Used by smoke tests and gapless preloading.
 pub fn decode_bytes(bytes: Vec<u8>) -> Result<(Vec<f32>, u32)> {
     let mss = MediaSourceStream::new(Box::new(std::io::Cursor::new(bytes)), Default::default());
     let decoded = decode_media_source(mss, Hint::new()).context("decode bytes")?;
     Ok((decoded.samples, decoded.sample_rate))
+}
+
+/// Decode audio bytes and resample them to `device_rate`, returning the
+/// interleaved stereo samples and the duration in seconds.
+pub(crate) fn decode_resampled(bytes: Vec<u8>, device_rate: u32) -> Result<(Vec<f32>, f64)> {
+    let mss = MediaSourceStream::new(Box::new(std::io::Cursor::new(bytes)), Default::default());
+    let decoded = decode_media_source(mss, Hint::new()).context("decode audio bytes")?;
+    let samples = resample_stereo(&decoded.samples, decoded.sample_rate, device_rate);
+    let frames = samples.len() / 2;
+    let duration = frames as f64 / device_rate as f64;
+    Ok((samples, duration))
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -43,43 +67,33 @@ pub struct Bands {
     pub beat: f32,
 }
 
-struct Player {
-    samples: Vec<f32>,
-    pos: usize,
-    playing: bool,
-    volume: f32,
-    gain: f32,
-    duration: f64,
-    sample_rate: u32,
-    history: VecDeque<f32>,
-}
-
-impl Default for Player {
-    fn default() -> Self {
-        Self {
-            samples: Vec::new(),
-            pos: 0,
-            playing: false,
-            volume: 0.72,
-            gain: 0.0,
-            duration: 0.0,
-            sample_rate: 48_000,
-            history: VecDeque::with_capacity(HISTORY),
-        }
+/// Port of `beatBandRms(data, sampleRate, fftSize, hz0, hz1)`: RMS over the
+/// FFT bins covering `[hz0, hz1]`, normalised to 0..1.
+pub(crate) fn band_rms(
+    buf: &[Complex<f32>],
+    bin_hz: f32,
+    hz0: f32,
+    hz1: f32,
+    fft_size: usize,
+) -> f32 {
+    if buf.len() < 4 || !(bin_hz > 0.0) {
+        return 0.0;
     }
-}
-
-impl Player {
-    fn push_history(&mut self, v: f32) {
-        if self.history.len() == HISTORY {
-            self.history.pop_front();
-        }
-        self.history.push_back(v);
+    let a = ((hz0 / bin_hz) as usize).max(1);
+    let b = ((hz1 / bin_hz).ceil() as usize).min(buf.len() / 2 - 1);
+    if a > b {
+        return 0.0;
     }
+    let sum: f32 = buf[a..=b]
+        .iter()
+        .map(|c| c.norm() / fft_size as f32)
+        .map(|v| v * v)
+        .sum();
+    sum.sqrt()
 }
 
 pub struct AudioEngine {
-    player: Arc<Mutex<Player>>,
+    mixer: Arc<Mutex<Mixer>>,
     _stream: cpal::Stream,
     device_rate: u32,
     plan: Arc<dyn Fft<f32>>,
@@ -98,21 +112,18 @@ impl AudioEngine {
             .context("default output config")?;
         let config: cpal::StreamConfig = supported.config();
         let device_rate = config.sample_rate;
-        let player = Arc::new(Mutex::new(Player {
-            sample_rate: device_rate,
-            ..Default::default()
-        }));
+        let mixer = Arc::new(Mutex::new(Mixer::new(device_rate)));
         let stream = match supported.sample_format() {
-            cpal::SampleFormat::F32 => build_stream::<f32>(&device, config, player.clone())?,
-            cpal::SampleFormat::I16 => build_stream::<i16>(&device, config, player.clone())?,
-            cpal::SampleFormat::U16 => build_stream::<u16>(&device, config, player.clone())?,
+            cpal::SampleFormat::F32 => build_stream::<f32>(&device, config, mixer.clone())?,
+            cpal::SampleFormat::I16 => build_stream::<i16>(&device, config, mixer.clone())?,
+            cpal::SampleFormat::U16 => build_stream::<u16>(&device, config, mixer.clone())?,
             other => bail!("unsupported output sample format: {other:?}"),
         };
         stream.play().context("start output stream")?;
 
         let plan = FftPlanner::<f32>::new().plan_fft_forward(FFT_SIZE);
         Ok(Self {
-            player,
+            mixer,
             _stream: stream,
             device_rate,
             plan,
@@ -128,80 +139,103 @@ impl AudioEngine {
 
     /// Decodes already-downloaded audio bytes (e.g. a NetEase stream).
     pub fn load_bytes(&mut self, bytes: Vec<u8>) -> Result<f64> {
-        let mss = MediaSourceStream::new(Box::new(std::io::Cursor::new(bytes)), Default::default());
-        let decoded = decode_media_source(mss, Hint::new()).context("decode audio bytes")?;
-        Ok(self.adopt(decoded))
+        let (samples, duration) = decode_resampled(bytes, self.device_rate)?;
+        self.install_main(samples);
+        Ok(duration)
     }
 
-    fn adopt(&mut self, decoded: Decoded) -> f64 {
+    fn adopt(&self, decoded: Decoded) -> f64 {
         let samples = resample_stereo(&decoded.samples, decoded.sample_rate, self.device_rate);
         let frames = samples.len() / 2;
         let duration = frames as f64 / self.device_rate as f64;
-        let mut p = self.player.lock();
-        p.samples = samples;
-        p.pos = 0;
-        p.duration = duration;
-        p.sample_rate = self.device_rate;
-        p.history.clear();
-        p.gain = 0.0;
-        p.playing = true;
+        self.install_main(samples);
         duration
     }
 
+    /// Adopt decoded samples as the main track: deck A plays from zero with
+    /// the legacy soft fade-in, and any prepared cuefield deck is discarded
+    /// (`stopCuefieldPreparedAudio` on a track switch).
+    fn install_main(&self, samples: Vec<f32>) {
+        let mut m = self.mixer.lock();
+        m.deck_a.load(samples, String::new());
+        m.deck_a.legacy_play();
+        let master = m.master_volume;
+        m.deck_a.set_gain_slew(master);
+        m.deck_b.reset_idle();
+        m.history.clear();
+    }
+
     pub fn toggle(&self) {
-        let mut p = self.player.lock();
-        if !p.samples.is_empty() {
-            p.playing = !p.playing;
+        let mut m = self.mixer.lock();
+        if !m.deck_a.has_samples() {
+            return;
+        }
+        let playing = m.deck_a.is_playing();
+        let master = m.master_volume;
+        if playing {
+            m.deck_a.pause();
+            m.deck_a.set_gain_slew(0.0);
+        } else {
+            m.deck_a.legacy_play();
+            m.deck_a.set_gain_slew(master);
         }
     }
 
     pub fn play(&self) {
-        let mut p = self.player.lock();
-        if !p.samples.is_empty() {
-            if p.pos >= p.samples.len() {
-                p.pos = 0;
-            }
-            p.playing = true;
+        let mut m = self.mixer.lock();
+        if m.deck_a.has_samples() {
+            m.deck_a.legacy_play();
+            let master = m.master_volume;
+            m.deck_a.set_gain_slew(master);
         }
     }
 
     pub fn pause(&self) {
-        self.player.lock().playing = false;
+        let mut m = self.mixer.lock();
+        m.deck_a.pause();
+        m.deck_a.set_gain_slew(0.0);
     }
 
     pub fn is_playing(&self) -> bool {
-        self.player.lock().playing
+        self.mixer.lock().deck_a.is_playing()
     }
 
     pub fn has_track(&self) -> bool {
-        !self.player.lock().samples.is_empty()
+        self.mixer.lock().deck_a.has_samples()
     }
 
     pub fn position(&self) -> f64 {
-        let p = self.player.lock();
-        if p.sample_rate == 0 {
-            return 0.0;
-        }
-        (p.pos / 2) as f64 / p.sample_rate as f64
+        self.mixer.lock().deck_a.position_sec()
     }
 
     pub fn duration(&self) -> f64 {
-        self.player.lock().duration
+        self.mixer.lock().deck_a.duration_sec()
     }
 
     pub fn seek(&self, secs: f64) {
-        let mut p = self.player.lock();
-        let frame = (secs.max(0.0) * p.sample_rate as f64) as usize;
-        p.pos = (frame * 2).min(p.samples.len().saturating_sub(2));
-        p.history.clear();
+        let mut m = self.mixer.lock();
+        m.deck_a.seek_sec(secs);
+        m.history.clear();
     }
 
     pub fn set_volume(&self, volume: f32) {
-        self.player.lock().volume = volume.clamp(0.0, 1.0);
+        let volume = volume.clamp(0.0, 1.0);
+        let mut m = self.mixer.lock();
+        if (volume - m.last_volume_written).abs() < 1e-6 {
+            // The UI thread pushes the same volume every frame; avoid
+            // retriggering the gain ramp (and stomping a cuefield crossfade
+            // that owns deck A) when nothing changed.
+            m.master_volume = volume;
+            return;
+        }
+        m.master_volume = volume;
+        m.last_volume_written = volume;
+        let target = if m.deck_a.is_playing() { volume } else { 0.0 };
+        m.deck_a.set_gain_slew(target);
     }
 
     pub fn volume(&self) -> f32 {
-        self.player.lock().volume
+        self.mixer.lock().master_volume
     }
 
     pub fn set_position_fraction(&self, frac: f32) {
@@ -209,28 +243,107 @@ impl AudioEngine {
         self.seek(duration * frac.clamp(0.0, 1.0) as f64);
     }
 
-    /// Port of `beatBandRms(data, sampleRate, fftSize, hz0, hz1)`: RMS over
-    /// the FFT bins covering `[hz0, hz1]`, normalised to 0..1.
-    fn band_rms(&self, buf: &[Complex<f32>], bin_hz: f32, hz0: f32, hz1: f32) -> f32 {
-        let a = ((hz0 / bin_hz) as usize).max(1);
-        let b = ((hz1 / bin_hz).ceil() as usize).min(buf.len() / 2 - 1);
-        let span = b.saturating_sub(a) + 1;
-        if span < 1 {
-            return 0.0;
+    /// Handle for the cuefield dual-deck controls (see [`DeckControl`]).
+    pub fn decks(&self) -> DeckControl {
+        DeckControl {
+            mixer: self.mixer.clone(),
+            device_rate: self.device_rate,
         }
-        let sum: f32 = buf[a..=b].iter().map(|c| c.norm() / FFT_SIZE as f32).map(|v| v * v).sum();
-        sum.sqrt()
+    }
+
+    /// Start a deck at `at_sec` (negative keeps the position); the gain is
+    /// left untouched so cuefield can ramp it separately.
+    pub fn play_deck(&self, deck: DeckId, at_sec: f64) {
+        self.mixer.lock().deck_mut(deck).play_at(at_sec);
+    }
+
+    /// Stop a deck (pause + short gain fade).
+    pub fn stop_deck(&self, deck: DeckId) {
+        self.mixer.lock().deck_mut(deck).stop();
+    }
+
+    /// Ramp a deck gain to `gain` over `ramp_ms`.
+    pub fn set_gain(&self, deck: DeckId, gain: f32, ramp_ms: f32, curve: GainCurve) {
+        self.mixer
+            .lock()
+            .deck_mut(deck)
+            .set_gain(gain, ramp_ms, curve);
+    }
+
+    /// Set a deck's playback rate (clamped to 0.94..1.06 like the original).
+    pub fn set_rate(&self, deck: DeckId, rate: f32) {
+        self.mixer.lock().deck_mut(deck).set_rate(rate);
+    }
+
+    /// Set one filter stage of a deck's chain.
+    pub fn set_filter(&self, deck: DeckId, kind: FilterKind, freq: f32, gain_db: f32, q: f32) {
+        self.mixer
+            .lock()
+            .deck_mut(deck)
+            .set_filter(kind, freq, gain_db, q);
+    }
+
+    /// Set a deck's echo feedback (0..0.72) and wet (0..0.5).
+    pub fn set_echo(&self, deck: DeckId, feedback: f32, wet: f32) {
+        self.mixer.lock().deck_mut(deck).set_echo(feedback, wet);
+    }
+
+    /// Set a deck's echo delay time in seconds (0.04..2.0).
+    pub fn set_echo_delay(&self, deck: DeckId, delay_sec: f32) {
+        self.mixer
+            .lock()
+            .deck_mut(deck)
+            .set_echo_delay_sec(delay_sec);
+    }
+
+    /// Promote deck B to the main deck. Returns false when B has no audio.
+    pub fn handoff(&self) -> bool {
+        self.decks().handoff()
+    }
+
+    pub fn deck_position(&self, deck: DeckId) -> f64 {
+        self.mixer.lock().deck(deck).position_sec()
+    }
+
+    pub fn deck_duration(&self, deck: DeckId) -> f64 {
+        self.mixer.lock().deck(deck).duration_sec()
+    }
+
+    pub fn deck_is_playing(&self, deck: DeckId) -> bool {
+        self.mixer.lock().deck(deck).is_playing()
+    }
+
+    /// Current gain-envelope target of a deck (0..1).
+    pub fn deck_gain(&self, deck: DeckId) -> f32 {
+        self.mixer.lock().deck(deck).gain_target()
+    }
+
+    pub fn deck_rate(&self, deck: DeckId) -> f32 {
+        self.mixer.lock().deck(deck).rate()
+    }
+
+    /// Label passed to [`Self::load_into`] for a deck (empty when unlabelled).
+    pub fn deck_label(&self, deck: DeckId) -> String {
+        self.mixer.lock().deck(deck).label().to_string()
+    }
+
+    /// Decode `bytes` and load them into `deck` paused at zero gain. Returns
+    /// the duration in seconds. Unlike [`Self::load_bytes`] this does not
+    /// auto-play; the caller starts the deck with [`Self::play_deck`] and
+    /// ramps its gain, like the cuefield prepared-media flow.
+    pub fn load_into(&self, deck: DeckId, bytes: Vec<u8>, label: &str) -> Result<f64> {
+        self.decks().load_into(deck, bytes, label)
     }
 
     pub fn levels(&mut self) -> Bands {
         let (samples, rate) = {
-            let p = self.player.lock();
-            if p.history.is_empty() {
-                (Vec::new(), p.sample_rate)
+            let m = self.mixer.lock();
+            if m.history.is_empty() {
+                (Vec::new(), m.sample_rate)
             } else {
-                let mut v: Vec<f32> = p.history.iter().copied().collect();
+                let mut v: Vec<f32> = m.history.iter().copied().collect();
                 v.resize(HISTORY, 0.0);
-                (v, p.sample_rate)
+                (v, m.sample_rate)
             }
         };
         if samples.is_empty() {
@@ -251,11 +364,11 @@ impl AudioEngine {
 
         let bin_hz = rate as f32 / FFT_SIZE as f32;
         // Original five-band split (beat-camera runtime): sub/kick/body/vocal/snap.
-        let sub = self.band_rms(&buf, bin_hz, 38.0, 74.0);
-        let kick = self.band_rms(&buf, bin_hz, 52.0, 165.0);
-        let body = self.band_rms(&buf, bin_hz, 165.0, 420.0);
-        let vocal = self.band_rms(&buf, bin_hz, 420.0, 2600.0);
-        let snap = self.band_rms(&buf, bin_hz, 1800.0, 9200.0);
+        let sub = band_rms(&buf, bin_hz, 38.0, 74.0, FFT_SIZE);
+        let kick = band_rms(&buf, bin_hz, 52.0, 165.0, FFT_SIZE);
+        let body = band_rms(&buf, bin_hz, 165.0, 420.0, FFT_SIZE);
+        let vocal = band_rms(&buf, bin_hz, 420.0, 2600.0, FFT_SIZE);
+        let snap = band_rms(&buf, bin_hz, 1800.0, 9200.0, FFT_SIZE);
         let low = (kick * 0.86 + sub * 0.42).min(1.0);
 
         let mut bass = 0.0f32;
@@ -312,7 +425,7 @@ impl AudioEngine {
 fn build_stream<T>(
     device: &cpal::Device,
     config: cpal::StreamConfig,
-    player: Arc<Mutex<Player>>,
+    mixer: Arc<Mutex<Mixer>>,
 ) -> Result<cpal::Stream>
 where
     T: SizedSample + FromSample<f32>,
@@ -321,47 +434,44 @@ where
     device
         .build_output_stream::<T, _, _>(
             config,
-            move |data: &mut [T], _| render_into(&player, data, out_channels),
+            move |data: &mut [T], _| render_into(&mixer, data, out_channels),
             |err| tracing::error!(?err, "cpal stream error"),
             None,
         )
         .context("build output stream")
 }
 
-fn render_into<T>(player: &Arc<Mutex<Player>>, data: &mut [T], out_channels: usize)
+fn render_into<T>(mixer: &Arc<Mutex<Mixer>>, data: &mut [T], out_channels: usize)
 where
     T: FromSample<f32>,
 {
-    let mut p = player.lock();
-    if p.samples.len() < 2 {
+    let mut guard = mixer.lock();
+    let m = &mut *guard;
+    let frame_count = data.len() / out_channels.max(1);
+    if !m.deck_a.has_samples() && !m.deck_b.has_samples() {
         for s in data.iter_mut() {
             *s = T::from_sample_(0.0);
         }
         return;
     }
-    let frame_count = data.len() / out_channels.max(1);
-    // Soft fade in/out (~0.35 s time constant) matching the original player's
-    // eased gain instead of hard start/stop clicks.
-    let coeff = 0.00006f32;
+    m.pair_scratch.clear();
+    m.pair_scratch.resize(frame_count, (0.0, 0.0));
+    m.mix_scratch.clear();
+    m.mix_scratch.resize(frame_count, 0.0);
+    m.deck_a
+        .render(frame_count, &mut m.pair_scratch, &mut m.mix_scratch);
+    m.deck_b
+        .render(frame_count, &mut m.pair_scratch, &mut m.mix_scratch);
     for f in 0..frame_count {
-        let target = if p.playing { p.volume } else { 0.0 };
-        p.gain += (target - p.gain) * coeff;
-        let (l, r) = if (p.playing || p.gain > 0.0004) && p.pos + 1 < p.samples.len() {
-            let l = p.samples[p.pos];
-            let r = p.samples[p.pos + 1];
-            p.pos += 2;
-            (l, r)
-        } else {
-            (0.0, 0.0)
-        };
-        let g = p.gain;
-        p.push_history((l + r) * 0.5 * g);
+        let (l, r) = m.pair_scratch[f];
+        let mono = m.mix_scratch[f];
+        m.push_history(mono);
         let base = f * out_channels;
         if out_channels == 1 {
-            data[base] = T::from_sample_((l + r) * 0.5 * g);
+            data[base] = T::from_sample_((l + r) * 0.5);
         } else {
-            data[base] = T::from_sample_(l * g);
-            data[base + 1] = T::from_sample_(r * g);
+            data[base] = T::from_sample_(l);
+            data[base + 1] = T::from_sample_(r);
             for ch in 2..out_channels {
                 data[base + ch] = T::from_sample_(0.0);
             }
