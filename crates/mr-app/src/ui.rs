@@ -101,6 +101,22 @@ pub struct UiState {
     pub queue: Vec<DemoTrack>,
     pub quote_index: usize,
     pub toast: Option<(String, f64)>,
+    /// Latest release version when the background check found a newer build
+    /// (without the leading `v`); drives the glowing titlebar ring.
+    pub update_available: Option<String>,
+    /// A background version check is in flight.
+    pub update_checking: bool,
+    /// At least one check completed (drives the FX console 系统 tab copy).
+    pub update_checked: bool,
+    /// Human-readable result of the last check, shown in the 系统 tab.
+    pub update_note: Option<String>,
+    /// The titlebar ring / 系统 tab asked for a check; consumed by `AppCore`.
+    pub update_check_request: bool,
+    /// A click asked to open the GitHub releases page; consumed by `AppCore`.
+    pub update_open_request: bool,
+    /// The visible toast is the "new version" notice; clicking it opens the
+    /// releases page.
+    pub update_toast: bool,
     pub volume_open: bool,
     pub immersive: bool,
     pub fullscreen: bool,
@@ -118,6 +134,10 @@ pub struct UiState {
     pub login_open: bool,
     pub login_requested: bool,
     pub login_status: String,
+    /// A NetEase cookie is stored on disk (loaded at startup or set by a
+    /// successful QR/Cookie login this session). Drives the login modal's
+    /// "already signed in" state.
+    pub login_ok: bool,
     pub login_tab: usize,
     pub qr_texture: Option<egui::TextureHandle>,
     pub cookie_input: String,
@@ -187,6 +207,13 @@ impl UiState {
             ],
             quote_index: 0,
             toast: None,
+            update_available: None,
+            update_checking: false,
+            update_checked: false,
+            update_note: None,
+            update_check_request: false,
+            update_open_request: false,
+            update_toast: false,
             volume_open: false,
             immersive: false,
             fullscreen: false,
@@ -204,6 +231,7 @@ impl UiState {
             login_open: false,
             login_requested: false,
             login_status: String::new(),
+            login_ok: false,
             login_tab: 0,
             qr_texture: None,
             cookie_input: String::new(),
@@ -246,7 +274,15 @@ impl UiState {
         if !keep_visible {
             self.toast_start = self.now;
         }
+        // Any regular message replaces the clickable update notice.
+        self.update_toast = false;
         self.toast = Some((msg.into(), self.now + 2.6));
+    }
+
+    /// Show the "发现新版本" toast; clicking it opens the releases page.
+    pub fn toast_update(&mut self, msg: impl Into<String>) {
+        self.toast(msg);
+        self.update_toast = true;
     }
 
     /// Replay the shell entrance: the home dashboard settles in and the
@@ -881,11 +917,34 @@ fn draw_titlebar(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, fu
 
     let upd_resp = interact(ui, update, "update", Sense::click());
     let upd_h = hover_amount(ui, &upd_resp);
+    let has_update = s.update_available.is_some();
+    // Breathing clock for the "update available" halo / in-flight check.
+    let pulse = (0.5 + 0.5 * (s.now as f32 * 2.4).sin()).clamp(0.0, 1.0);
+    if has_update {
+        // Champagne halo, echoing the original update-entry glow.
+        painter.circle_filled(
+            update.center(),
+            14.0,
+            Color32::from_rgba_unmultiplied(244, 210, 138, (30.0 + 26.0 * pulse) as u8),
+        );
+        painter.circle_filled(
+            update.center(),
+            11.5,
+            Color32::from_rgba_unmultiplied(244, 210, 138, (24.0 + 22.0 * pulse) as u8),
+        );
+    }
     if upd_h > 0.005 {
         painter.circle_filled(update.center(), 15.0, white_a((14.0 * upd_h) as u8));
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
-    let upd_col = white_a((120.0 + 60.0 * upd_h) as u8);
+    let upd_col = if has_update {
+        lerp_color(champagne(), Color32::WHITE, 0.2 + 0.4 * upd_h)
+    } else if s.update_checking {
+        // A check is in flight: the ring breathes while waiting.
+        lerp_color(white_a(110), white_a(220), pulse)
+    } else {
+        white_a((120.0 + 60.0 * upd_h) as u8)
+    };
     painter.circle_stroke(update.center(), 9.0, Stroke::new(1.3, upd_col));
     painter.line_segment(
         [update.center() + Vec2::new(0.0, 5.0), update.center() + Vec2::new(0.0, -4.0)],
@@ -900,7 +959,10 @@ fn draw_titlebar(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, fu
         Stroke::new(1.3, upd_col),
     );
     if upd_resp.clicked() {
-        s.toast("已是最新版本");
+        // The ring is the manual update-check trigger; the "发现新版本" toast
+        // and the 系统 tab carry the "open releases" action once a newer
+        // version is known.
+        s.update_check_request = true;
     }
 
     let help_resp = interact(ui, help, "help", Sense::click());
@@ -2388,6 +2450,10 @@ fn draw_fx_panel(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, fu
         Pos2::new(rect.left() + 18.0, sep_y + 12.0),
         Pos2::new(rect.right() - 18.0, rect.bottom() - 16.0),
     );
+    if s.fx_tab == 5 {
+        draw_fx_system_tab(ui, painter, s, content);
+        return;
+    }
     let presets = preset_names();
     let cols = 2;
     let cw = (content.width() - 10.0) / cols as f32;
@@ -2466,6 +2532,154 @@ fn draw_fx_panel(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, fu
     }
 }
 
+/// 系统 tab: build information and the manual update check. The other tabs
+/// still share the preset grid; only this one has dedicated content.
+fn draw_fx_system_tab(
+    ui: &mut egui::Ui,
+    painter: &egui::Painter,
+    s: &mut UiState,
+    content: Rect,
+) {
+    let row_h = 56.0;
+    let gap = 6.0;
+    let mut y = content.top();
+    let current = env!("CARGO_PKG_VERSION");
+
+    // Static build row.
+    let version_rect =
+        Rect::from_min_size(Pos2::new(content.left(), y), Vec2::new(content.width(), row_h));
+    if version_rect.bottom() <= content.bottom() {
+        fx_system_card(
+            painter,
+            version_rect,
+            "当前版本",
+            &format!("Mineradio v{current}"),
+            false,
+            0.0,
+        );
+    }
+    y += row_h + gap;
+
+    let status = if s.update_checking {
+        "正在从 GitHub 获取最新版本…".to_string()
+    } else if let Some(latest) = &s.update_available {
+        format!("发现新版本 v{latest}")
+    } else if let Some(note) = &s.update_note {
+        note.clone()
+    } else if s.update_checked {
+        format!("当前已是最新版本 v{current}")
+    } else {
+        "从 GitHub Releases 获取最新版本".to_string()
+    };
+    let check_rect =
+        Rect::from_min_size(Pos2::new(content.left(), y), Vec2::new(content.width(), row_h));
+    if check_rect.bottom() <= content.bottom() {
+        let resp = interact(ui, check_rect, "fx-update-check", Sense::click());
+        let hover = hover_anim(ui, &resp, HOVER_FAST_S);
+        if resp.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        fx_system_card(painter, check_rect, "检查更新", &status, true, hover);
+        if resp.clicked() && !s.update_checking {
+            s.update_check_request = true;
+        }
+    }
+    y += row_h + gap;
+
+    // Only offered once a newer release is known; the toast disappears after
+    // a few seconds, this row keeps the download page reachable.
+    if let Some(latest) = s.update_available.clone() {
+        let open_rect =
+            Rect::from_min_size(Pos2::new(content.left(), y), Vec2::new(content.width(), row_h));
+        if open_rect.bottom() <= content.bottom() {
+            let resp = interact(ui, open_rect, "fx-update-open", Sense::click());
+            let hover = hover_anim(ui, &resp, HOVER_FAST_S);
+            if resp.hovered() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            }
+            fx_system_card(
+                painter,
+                open_rect,
+                "前往下载页面",
+                &format!("v{latest} · 在浏览器打开 GitHub Releases"),
+                true,
+                hover,
+            );
+            if resp.clicked() {
+                s.update_open_request = true;
+            }
+        }
+        y += row_h + gap;
+    }
+
+    if y + 26.0 < content.bottom() {
+        // Same promise as the original update panel: no local patching.
+        text_l(
+            painter,
+            Pos2::new(content.left(), y + 10.0),
+            "软件不会在本地下载或应用补丁，更新通过浏览器打开。",
+            9.0,
+            muted(),
+        );
+    }
+}
+
+/// One row of the 系统 tab, styled like a preset card.
+fn fx_system_card(
+    painter: &egui::Painter,
+    rect: Rect,
+    title: &str,
+    sub: &str,
+    interactive: bool,
+    hover: f32,
+) {
+    let base = Color32::from_rgba_unmultiplied(16, 19, 24, 230);
+    let lifted = Color32::from_rgba_unmultiplied(22, 26, 33, 238);
+    painter.rect_filled(rect, corner(12), lerp_color(base, lifted, hover));
+    if hover > 0.005 {
+        painter.rect_stroke(
+            rect,
+            corner(12),
+            Stroke::new(1.0, white_a((44.0 * hover) as u8)),
+            StrokeKind::Inside,
+        );
+    } else {
+        painter.rect_stroke(
+            rect,
+            corner(12),
+            Stroke::new(1.0, white_a(14)),
+            StrokeKind::Inside,
+        );
+    }
+    let title_col = if interactive { ink() } else { white_a(200) };
+    text_l(
+        painter,
+        Pos2::new(rect.left() + 14.0, rect.top() + 21.0),
+        title,
+        11.0,
+        title_col,
+    );
+    text_l(
+        painter,
+        Pos2::new(rect.left() + 14.0, rect.top() + 39.0),
+        truncate(sub, rect.width() - 48.0, 8.5),
+        8.5,
+        muted(),
+    );
+    if interactive {
+        let c = Pos2::new(rect.right() - 18.0, rect.center().y);
+        let col = lerp_color(white_a(90), ink(), hover);
+        painter.line_segment(
+            [c + Vec2::new(-2.0, -4.0), c + Vec2::new(2.0, 0.0)],
+            Stroke::new(1.2, col),
+        );
+        painter.line_segment(
+            [c + Vec2::new(2.0, 0.0), c + Vec2::new(-2.0, 4.0)],
+            Stroke::new(1.2, col),
+        );
+    }
+}
+
 // ---------------------------------------------------------------------------
 // login modal
 // ---------------------------------------------------------------------------
@@ -2491,12 +2705,17 @@ fn draw_login_modal(
     let painter = &painter_alpha(painter, panel_mix);
     panel(painter, rect, 20, Color32::from_rgba_unmultiplied(10, 12, 16, 250));
     text_l(painter, Pos2::new(rect.left() + 24.0, rect.top() + 30.0), "登录网易云音乐", 16.0, ink());
+    let subtitle = if s.login_ok {
+        "已登录，Cookie 已保存到本机配置目录"
+    } else {
+        "登录后解锁歌单同步、搜索与更高音质"
+    };
     text_l(
         painter,
         Pos2::new(rect.left() + 24.0, rect.top() + 52.0),
-        "登录后解锁歌单同步、搜索与更高音质",
+        subtitle,
         9.5,
-        muted(),
+        if s.login_ok { Color32::from_rgb(0, 245, 212) } else { muted() },
     );
     let close = Rect::from_min_size(Pos2::new(rect.right() - 38.0, rect.top() + 18.0), Vec2::new(22.0, 22.0));
     let close_resp = interact(ui, close, "login-close", Sense::click());
@@ -2522,7 +2741,34 @@ fn draw_login_modal(
         }
     }
 
-    if s.login_tab == 0 {
+    if s.login_ok {
+        // Signed in (cookie restored from disk or login completed this
+        // session): show the saved-session state instead of an unused QR.
+        let ok_rect = Rect::from_center_size(
+            Pos2::new(rect.center().x, rect.top() + 216.0),
+            Vec2::new(190.0, 120.0),
+        );
+        painter.rect_filled(ok_rect, corner(16), Color32::from_rgba_unmultiplied(16, 26, 26, 230));
+        painter.rect_stroke(ok_rect, corner(16), Stroke::new(1.0, white_a(18)), StrokeKind::Inside);
+        text_c(painter, ok_rect.center() - Vec2::new(0.0, 14.0), "✓", 30.0, Color32::from_rgb(0, 245, 212));
+        text_c(painter, ok_rect.center() + Vec2::new(0.0, 20.0), "网易云已登录", 13.0, ink());
+        text_c(
+            painter,
+            ok_rect.center() + Vec2::new(0.0, 42.0),
+            "重启应用后登录状态仍然有效",
+            9.5,
+            muted(),
+        );
+        let relogin = Rect::from_center_size(
+            Pos2::new(rect.center().x, ok_rect.bottom() + 64.0),
+            Vec2::new(120.0, 30.0),
+        );
+        if pill(ui, painter, relogin, "重新扫码登录", "login-refresh", false, true).clicked() {
+            s.login_ok = false;
+            s.login_requested = true;
+            s.login_status = "正在获取二维码…".to_string();
+        }
+    } else if s.login_tab == 0 {
         let qr = Rect::from_center_size(
             Pos2::new(rect.center().x, rect.top() + 216.0),
             Vec2::splat(190.0),
@@ -2611,9 +2857,9 @@ fn draw_toast(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, full:
     };
     if s.now > until {
         s.toast = None;
+        s.update_toast = false;
         return;
     }
-    let _ = ui;
     // 0.18s fade+slide in, 0.30s fade out at the end of the 2.6s lifetime.
     let age = (s.now - s.toast_start).max(0.0);
     let remaining = (until - s.now).max(0.0);
@@ -2629,4 +2875,16 @@ fn draw_toast(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, full:
     let p = painter_alpha(painter, alpha);
     panel(&p, rect, 17, Color32::from_rgba_unmultiplied(14, 17, 22, 242));
     text_c(&p, rect.center(), msg, 11.5, ink());
+    if s.update_toast {
+        // The "发现新版本" notice doubles as a shortcut to the release page.
+        let resp = interact(ui, rect, "toast-update", Sense::click());
+        if resp.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        if resp.clicked() {
+            s.update_open_request = true;
+            s.toast = None;
+            s.update_toast = false;
+        }
+    }
 }

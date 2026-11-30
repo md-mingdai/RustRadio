@@ -13,8 +13,10 @@ use mr_scene::{AudioLevels, CoverPixels, SceneCallback, SceneFrame, SceneFx, Sce
 
 mod anim;
 mod lyrics;
+pub mod persist;
 pub mod shelf;
 mod ui;
+mod update;
 pub use ui::UiState;
 use lyrics::Lyrics;
 
@@ -53,6 +55,21 @@ pub struct AppCore {
     pub(crate) desktop_lyrics: Arc<AtomicBool>,
     hotkeys: Option<GlobalHotKeyManager>,
     hotkey_ids: HotkeyIds,
+    /// In-flight background update check; polled once per frame.
+    update_rx: Option<std::sync::mpsc::Receiver<Option<String>>>,
+    /// The in-flight check was requested by the user (shows status toasts).
+    update_check_manual: bool,
+    /// Latest release version when it is newer than this build.
+    update_latest: Option<String>,
+    /// "发现新版本" notice held back while the splash is still on screen.
+    update_pending_toast: Option<String>,
+    /// Last settings snapshot known to be on disk; `maybe_persist` skips the
+    /// write when the fresh snapshot compares equal.
+    persisted: persist::PersistedState,
+    /// Wall clock of the last settings flush (debounce).
+    last_persist_at: f64,
+    /// Latest main-window client rect, fed by the eframe shell each frame.
+    window_rect: Option<persist::WindowRect>,
     pub ui: UiState,
 }
 
@@ -65,6 +82,23 @@ impl Default for AppCore {
 impl AppCore {
     pub fn new() -> Self {
         let hotkeys = install_hotkeys();
+        // Restore the previous session from `settings.json` (volume, preset,
+        // lyric offset, display modes, listening stats, window rect).
+        let saved = persist::load();
+        let mut ui = UiState::new();
+        ui.volume = saved.volume.clamp(0.0, 1.0);
+        ui.selected_preset = saved.selected_preset.min(12);
+        ui.lyric_timing_offset = saved.lyric_timing_offset.clamp(-10.0, 10.0);
+        ui.immersive = saved.immersive;
+        ui.desktop_lyrics = saved.desktop_lyrics;
+        if saved.listen_today == persist::today() {
+            ui.listen_today_secs = saved.listen_secs;
+            ui.listen_today_count = saved.listen_count;
+            ui.listen_last_artist = saved.listen_last_artist.clone();
+        }
+        // A stored NetEase cookie means the user is still signed in across
+        // restarts (the provider loads it lazily when it needs it).
+        ui.login_ok = mr_providers::has_stored_cookie();
         Self {
             start_time: None,
             main_start: None,
@@ -94,7 +128,14 @@ impl AppCore {
             desktop_lyrics: Arc::new(AtomicBool::new(false)),
             hotkeys: hotkeys.0,
             hotkey_ids: hotkeys.1,
-            ui: UiState::new(),
+            update_rx: None,
+            update_check_manual: false,
+            update_latest: None,
+            update_pending_toast: None,
+            persisted: saved,
+            last_persist_at: 0.0,
+            window_rect: None,
+            ui,
         }
     }
 
@@ -102,6 +143,50 @@ impl AppCore {
     pub fn force_main(&mut self) {
         self.forced_main = true;
         self.entered = true;
+    }
+
+    /// Snapshot of everything persisted to `settings.json`.
+    fn persist_snapshot(&self) -> persist::PersistedState {
+        persist::PersistedState {
+            version: persist::VERSION,
+            volume: self.ui.volume,
+            selected_preset: self.ui.selected_preset,
+            lyric_timing_offset: self.ui.lyric_timing_offset,
+            immersive: self.ui.immersive,
+            desktop_lyrics: self.ui.desktop_lyrics,
+            listen_today: persist::today(),
+            listen_secs: self.ui.listen_today_secs,
+            listen_count: self.ui.listen_today_count,
+            listen_last_artist: self.ui.listen_last_artist.clone(),
+            window: self.window_rect.or(self.persisted.window),
+        }
+    }
+
+    /// Debounced settings flush: writes at most once every 2 seconds, and
+    /// only when something actually changed. The eframe shell calls this once
+    /// per frame; the headless screenshot tool never does.
+    pub fn maybe_persist(&mut self, now: f64) {
+        if now - self.last_persist_at < 2.0 {
+            return;
+        }
+        self.last_persist_at = now;
+        let snapshot = self.persist_snapshot();
+        if snapshot != self.persisted {
+            persist::save(&snapshot);
+            self.persisted = snapshot;
+        }
+    }
+
+    /// Immediate flush (exit and tray-quit paths).
+    pub fn persist_now(&mut self) {
+        let snapshot = self.persist_snapshot();
+        persist::save(&snapshot);
+        self.persisted = snapshot;
+    }
+
+    /// Records the main-window client rect for persistence.
+    pub fn note_window_rect(&mut self, rect: persist::WindowRect) {
+        self.window_rect = Some(rect);
     }
 
     pub fn ui(&mut self, ui: &mut egui::Ui) {
@@ -118,10 +203,7 @@ impl AppCore {
             .show(ui, |ui| self.draw(ui));
 
         if ui.input(|i| i.key_pressed(egui::Key::L) && i.modifiers.alt) {
-            let on = !self.desktop_lyrics.load(Ordering::Relaxed);
-            self.desktop_lyrics.store(on, Ordering::Relaxed);
-            self.ui.desktop_lyrics = on;
-            self.ui.toast(if on { "桌面歌词已开启" } else { "桌面歌词已关闭" });
+            self.toggle_desktop_lyrics();
         }
         self.draw_desktop_lyrics(ui.ctx());
     }
@@ -254,6 +336,7 @@ impl AppCore {
         let full = ui.max_rect();
 
         self.poll_provider(ui.ctx());
+        self.poll_update_check();
 
         if self.entered {
             let main_start = *self.main_start.get_or_insert(now);
@@ -502,6 +585,7 @@ impl AppCore {
                     self.ui.login_open = false;
                     self.ui.qr_texture = None;
                     self.ui.login_status.clear();
+                    self.ui.login_ok = true;
                     self.ui.toast("网易云音乐登录成功");
                 }
                 mr_providers::ProviderEvent::Error(msg) => {
@@ -519,10 +603,7 @@ impl AppCore {
                 continue;
             }
             if event.id == self.hotkey_ids.play {
-                self.ui.playing = !self.ui.playing;
-                if self.ui.playing {
-                    self.ui.home = false;
-                }
+                self.toggle_play_pause();
             } else if event.id == self.hotkey_ids.prev {
                 self.ui.prev_track();
             } else if event.id == self.hotkey_ids.next {
@@ -532,10 +613,7 @@ impl AppCore {
             } else if event.id == self.hotkey_ids.volume_down {
                 self.ui.volume = (self.ui.volume - 0.05).clamp(0.0, 1.0);
             } else if event.id == self.hotkey_ids.lyrics {
-                let on = !self.desktop_lyrics.load(Ordering::Relaxed);
-                self.desktop_lyrics.store(on, Ordering::Relaxed);
-                self.ui.desktop_lyrics = on;
-                self.ui.toast(if on { "桌面歌词已开启" } else { "桌面歌词已关闭" });
+                self.toggle_desktop_lyrics();
             }
             if let Some(engine) = self.audio.as_ref() {
                 if engine.has_track() {
@@ -546,6 +624,121 @@ impl AppCore {
                     }
                     engine.set_volume(self.ui.volume);
                 }
+            }
+        }
+    }
+
+    /// Toggle playback exactly like the player bar's play button (and the
+    /// Ctrl+Alt+Space hotkey): starting playback leaves the home dashboard.
+    ///
+    /// The engine is nudged right away because `sync_ui_from_audio` runs
+    /// before `apply_ui_to_audio` next frame and would otherwise copy the old
+    /// engine state back over the fresh toggle (same reason the hotkey path
+    /// talks to the engine directly).
+    pub(crate) fn toggle_play_pause(&mut self) {
+        self.ui.playing = !self.ui.playing;
+        if self.ui.playing {
+            self.ui.home = false;
+        }
+        if let Some(engine) = self.audio.as_ref() {
+            if engine.has_track() {
+                if self.ui.playing {
+                    engine.play();
+                } else {
+                    engine.pause();
+                }
+            }
+        }
+    }
+
+    /// Toggle the desktop-lyrics overlay; shared by Alt+L, the global hotkey
+    /// and the tray menu.
+    pub(crate) fn toggle_desktop_lyrics(&mut self) {
+        let on = !self.desktop_lyrics.load(Ordering::Relaxed);
+        self.desktop_lyrics.store(on, Ordering::Relaxed);
+        self.ui.desktop_lyrics = on;
+        self.ui.toast(if on { "桌面歌词已开启" } else { "桌面歌词已关闭" });
+    }
+
+    /// Kick off one background version check.
+    ///
+    /// `manual` adds the "checking" toast; the startup check stays silent.
+    /// While a check is already in flight this is a no-op.
+    pub(crate) fn start_update_check(&mut self, manual: bool) {
+        if self.update_rx.is_some() {
+            if manual {
+                self.ui.toast("正在检查更新…");
+            }
+            return;
+        }
+        match update::spawn_check() {
+            Some(rx) => {
+                self.update_rx = Some(rx);
+                self.update_check_manual = manual;
+                self.ui.update_checking = true;
+                if manual {
+                    self.ui.toast("正在检查更新…");
+                }
+            }
+            None => {
+                self.ui.update_checking = false;
+                self.ui.update_checked = true;
+                self.ui.update_note = Some("暂时无法检查更新".to_string());
+            }
+        }
+    }
+
+    /// Drain the background update check once per frame (the same way
+    /// `poll_provider` drains the provider worker).
+    fn poll_update_check(&mut self) {
+        let Some(result) = self.update_rx.as_ref().map(|rx| rx.try_recv()) else {
+            return;
+        };
+        let tag = match result {
+            Ok(tag) => tag,
+            Err(std::sync::mpsc::TryRecvError::Empty) => return,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                self.update_rx = None;
+                self.update_check_manual = false;
+                self.ui.update_checking = false;
+                self.ui.update_checked = true;
+                self.ui.update_note = Some("暂时无法获取版本信息".to_string());
+                return;
+            }
+        };
+        let manual = std::mem::replace(&mut self.update_check_manual, false);
+        self.update_rx = None;
+        self.ui.update_checking = false;
+        self.ui.update_checked = true;
+        let current = env!("CARGO_PKG_VERSION");
+        match tag.as_deref().and_then(update::normalize_tag) {
+            Some(latest) if update::is_newer(&latest, current) => {
+                tracing::info!(%latest, current, "update check: newer release found");
+                self.update_latest = Some(latest.clone());
+                self.ui.update_available = Some(latest.clone());
+                self.ui.update_note = Some(format!("发现新版本 v{latest}"));
+                let msg = format!("发现新版本 v{latest}");
+                if self.entered {
+                    self.ui.toast_update(msg);
+                } else {
+                    // The splash still owns the screen: hold the notice until
+                    // the shell (and its toast layer) is visible.
+                    self.update_pending_toast = Some(msg);
+                }
+            }
+            Some(_) => {
+                self.update_latest = None;
+                self.ui.update_available = None;
+                self.ui.update_note = Some(format!("当前已是最新版本 v{current}"));
+                if manual {
+                    self.ui.toast(format!("当前已是最新版本 v{current}"));
+                }
+            }
+            None => {
+                // Private repository (404) or offline: no information is
+                // available. Debug log only — never an error toast.
+                tracing::debug!("update check: no version information available");
+                self.ui.update_note = Some("暂时无法获取版本信息".to_string());
             }
         }
     }
@@ -624,6 +817,22 @@ impl AppCore {
                 if let Some(p) = &self.provider {
                     p.set_cookie(cookie);
                     self.ui.login_status = "Cookie 已保存".to_string();
+                }
+            }
+        }
+        if std::mem::take(&mut self.ui.update_check_request) {
+            self.start_update_check(true);
+        }
+        if std::mem::take(&mut self.ui.update_open_request) {
+            let msg = match &self.update_latest {
+                Some(latest) => format!("已在浏览器打开 v{latest} 更新页面"),
+                None => "已在浏览器打开更新页面".to_string(),
+            };
+            match open::that(update::RELEASES_URL) {
+                Ok(()) => self.ui.toast(msg),
+                Err(err) => {
+                    tracing::warn!(?err, "open releases page");
+                    self.ui.toast("无法打开更新页面");
                 }
             }
         }
@@ -815,6 +1024,13 @@ impl AppCore {
             self.main_start = Some(now);
             self.enter_time = Some(now);
             self.ui.play_entrance();
+            // A check that finished during the splash was held back so the
+            // notice lands on the toast layer the user can actually see.
+            if let Some(msg) = self.update_pending_toast.take() {
+                // The toast clock has not advanced during the splash.
+                self.ui.set_now(now);
+                self.ui.toast_update(msg);
+            }
         }
     }
 
@@ -900,6 +1116,8 @@ pub fn install_theme(ctx: &egui::Context) {
 pub struct EframeApp {
     pub core: AppCore,
     tray: Option<tray_tray::TrayUi>,
+    /// Main-window visibility, toggled by the tray menu.
+    window_visible: bool,
 }
 
 impl EframeApp {
@@ -913,25 +1131,51 @@ impl EframeApp {
         mr_scene::install_in_render_state(rs);
         let mut core = AppCore::new();
         core.poll_provider(&cc.egui_ctx);
+        // One silent version check at startup; the manual triggers live on the
+        // titlebar update ring and in the FX console's 系统 tab.
+        core.start_update_check(false);
         let tray = tray_tray::TrayUi::new();
-        Ok(Self { core, tray })
+        Ok(Self {
+            core,
+            tray,
+            window_visible: true,
+        })
     }
 }
 
 impl eframe::App for EframeApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.core.ui(ui);
-        if let Some(tray) = &self.tray {
-            tray.handle_events();
+        // Feed the client rect to the persistence layer and flush settings at
+        // most once every 2 seconds (volume/preset/mode/geometry changes).
+        if let Some(rect) = ui.ctx().input(|i| i.viewport().inner_rect) {
+            self.core.note_window_rect(persist::WindowRect {
+                x: rect.min.x,
+                y: rect.min.y,
+                w: rect.width(),
+                h: rect.height(),
+            });
         }
-        // Keep the context repainting while the desktop-lyrics window exists.
+        let now = ui.input(|i| i.time);
+        self.core.maybe_persist(now);
+        if let Some(tray) = &mut self.tray {
+            tray.handle_events(&mut self.core, ui.ctx(), &mut self.window_visible);
+        }
+        // Keep the context repainting while the desktop-lyrics window exists
+        // or the main window is hidden (the tray only sets atomic flags, so
+        // the app must keep ticking to notice "显示主窗口").
         if self
             .core
             .desktop_lyrics
             .load(std::sync::atomic::Ordering::Relaxed)
+            || !self.window_visible
         {
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(120));
         }
+    }
+
+    fn save(&mut self, _storage: &mut dyn eframe::Storage) {
+        self.core.persist_now();
     }
 
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
@@ -939,6 +1183,12 @@ impl eframe::App for EframeApp {
     }
 }
 
+/// Native tray icon and menu.
+///
+/// Follows the Electron tray semantics from `desktop/main.js`
+/// (`createOrUpdateTray`): a disabled title row, a show/focus action and quit.
+/// The native shell also exposes playback and the desktop-lyrics overlay so
+/// the window can stay hidden while music keeps playing.
 mod tray_tray {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Arc;
@@ -946,11 +1196,25 @@ mod tray_tray {
     use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
     use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
 
+    use crate::AppCore;
+
     const ICON_PNG: &[u8] = include_bytes!("../../../assets/icon.png");
+
+    // Stable menu ids: muda matches clicks by id, not by label (labels change
+    // with the playback state and could be localised).
+    const ID_TOGGLE_WINDOW: &str = "mineradio-tray-toggle-window";
+    const ID_PLAY_PAUSE: &str = "mineradio-tray-play-pause";
+    const ID_DESKTOP_LYRICS: &str = "mineradio-tray-desktop-lyrics";
+    const ID_QUIT: &str = "mineradio-tray-quit";
 
     pub struct TrayUi {
         _tray: TrayIcon,
-        show: Arc<AtomicBool>,
+        /// Play/pause entry; its label mirrors the playback state.
+        play_item: MenuItem,
+        last_playing: bool,
+        toggle_window: Arc<AtomicBool>,
+        play_pause: Arc<AtomicBool>,
+        desktop_lyrics: Arc<AtomicBool>,
         quit: Arc<AtomicBool>,
     }
 
@@ -962,14 +1226,22 @@ mod tray_tray {
             let icon = Icon::from_rgba(rgba.into_raw(), w, h).ok()?;
 
             let menu = Menu::new();
-            let show = MenuItem::new("显示 Mineradio", true, None);
-            let sep = PredefinedMenuItem::separator();
-            let lyrics = MenuItem::new("桌面歌词", true, None);
-            let quit = MenuItem::new("退出", true, None);
-            let _ = menu.append(&show);
-            let _ = menu.append(&sep);
+            let header = MenuItem::with_id(
+                "mineradio-tray-version",
+                format!("Mineradio {}", env!("CARGO_PKG_VERSION")),
+                false,
+                None,
+            );
+            let toggle = MenuItem::with_id(ID_TOGGLE_WINDOW, "显示/隐藏主窗口", true, None);
+            let play = MenuItem::with_id(ID_PLAY_PAUSE, "播放", true, None);
+            let lyrics = MenuItem::with_id(ID_DESKTOP_LYRICS, "桌面歌词", true, None);
+            let quit = MenuItem::with_id(ID_QUIT, "退出", true, None);
+            let _ = menu.append(&header);
+            let _ = menu.append(&PredefinedMenuItem::separator());
+            let _ = menu.append(&toggle);
+            let _ = menu.append(&play);
             let _ = menu.append(&lyrics);
-            let _ = menu.append(&sep);
+            let _ = menu.append(&PredefinedMenuItem::separator());
             let _ = menu.append(&quit);
 
             let tray = TrayIconBuilder::new()
@@ -979,20 +1251,22 @@ mod tray_tray {
                 .build()
                 .ok()?;
 
-            let show_flag = Arc::new(AtomicBool::new(false));
-            let quit_flag = Arc::new(AtomicBool::new(false));
+            let toggle_flag = Arc::new(AtomicBool::new(false));
+            let play_flag = Arc::new(AtomicBool::new(false));
             let lyrics_flag = Arc::new(AtomicBool::new(false));
-            let show_thread = Arc::clone(&show_flag);
-            let quit_thread = Arc::clone(&quit_flag);
+            let quit_flag = Arc::new(AtomicBool::new(false));
+            let toggle_thread = Arc::clone(&toggle_flag);
+            let play_thread = Arc::clone(&play_flag);
             let lyrics_thread = Arc::clone(&lyrics_flag);
+            let quit_thread = Arc::clone(&quit_flag);
             std::thread::spawn(move || {
                 loop {
                     for event in MenuEvent::receiver().try_iter() {
-                        let text = event.id.0.clone();
-                        match text.as_str() {
-                            "显示 Mineradio" => show_thread.store(true, Ordering::Relaxed),
-                            "桌面歌词" => lyrics_thread.store(true, Ordering::Relaxed),
-                            "退出" => quit_thread.store(true, Ordering::Relaxed),
+                        match event.id.0.as_str() {
+                            ID_TOGGLE_WINDOW => toggle_thread.store(true, Ordering::Relaxed),
+                            ID_PLAY_PAUSE => play_thread.store(true, Ordering::Relaxed),
+                            ID_DESKTOP_LYRICS => lyrics_thread.store(true, Ordering::Relaxed),
+                            ID_QUIT => quit_thread.store(true, Ordering::Relaxed),
                             _ => {}
                         }
                     }
@@ -1002,16 +1276,49 @@ mod tray_tray {
 
             Some(Self {
                 _tray: tray,
-                show: show_flag,
+                play_item: play,
+                last_playing: false,
+                toggle_window: toggle_flag,
+                play_pause: play_flag,
+                desktop_lyrics: lyrics_flag,
                 quit: quit_flag,
             })
         }
 
-        pub fn handle_events(&self) {
+        /// Drain tray actions into the app and keep the play/pause label in
+        /// sync with playback. Runs on the UI thread because muda menu items
+        /// are not `Send`; the menu thread only flips atomic flags.
+        pub fn handle_events(
+            &mut self,
+            core: &mut AppCore,
+            ctx: &egui::Context,
+            window_visible: &mut bool,
+        ) {
             if self.quit.swap(false, Ordering::Relaxed) {
                 std::process::exit(0);
             }
-            let _ = self.show.swap(false, Ordering::Relaxed);
+            if self.toggle_window.swap(false, Ordering::Relaxed) {
+                *window_visible = !*window_visible;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(*window_visible));
+                if *window_visible {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                }
+            }
+            if self.play_pause.swap(false, Ordering::Relaxed) {
+                core.toggle_play_pause();
+            }
+            if self.desktop_lyrics.swap(false, Ordering::Relaxed) {
+                core.toggle_desktop_lyrics();
+            }
+            // Playback also changes from the player bar and the hotkeys, so
+            // mirror it into the menu label here. `set_text` re-publishes the
+            // DBus menu on the ksni backend and updates the native item
+            // elsewhere; rebuilding the menu is not needed.
+            if core.ui.playing != self.last_playing {
+                self.last_playing = core.ui.playing;
+                self.play_item
+                    .set_text(if self.last_playing { "暂停" } else { "播放" });
+            }
         }
     }
 }

@@ -35,6 +35,12 @@ fn main() -> eframe::Result {
             .with_inner_size(egui::vec2(1600.0, 900.0))
         .with_min_inner_size(egui::vec2(960.0, 540.0))
         .with_drag_and_drop(true);
+    // Restore the last window geometry recorded in `settings.json`.
+    if let Some(rect) = mr_app::persist::load().window {
+        viewport = viewport
+            .with_position(egui::pos2(rect.x, rect.y))
+            .with_inner_size(egui::vec2(rect.w.max(960.0), rect.h.max(540.0)));
+    }
     if let Some(icon) = icon {
         viewport = viewport.with_icon(icon);
     }

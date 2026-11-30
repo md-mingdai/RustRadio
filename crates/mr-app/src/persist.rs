@@ -1,0 +1,190 @@
+//! Disk persistence for the shell.
+//!
+//! The Electron original kept settings, listening stats and the window
+//! geometry in `localStorage`; the native rewrite mirrors them as one JSON
+//! document in the per-user config directory (`settings.json`, next to the
+//! NetEase cookie file). Reads tolerate a missing or corrupt file (defaults
+//! win); writes are atomic (`settings.json.tmp` + rename) so a crash never
+//! truncates the file, and they are debounced by the caller so a slider drag
+//! does not fsync once per frame.
+
+use std::path::PathBuf;
+
+use serde::{Deserialize, Serialize};
+
+/// Schema version of `settings.json`. Incremented when fields are renamed or
+/// change meaning; unknown/old versions fall back to defaults on load.
+pub const VERSION: u32 = 1;
+
+/// Everything the shell remembers between runs.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PersistedState {
+    pub version: u32,
+    pub volume: f32,
+    pub selected_preset: u32,
+    pub lyric_timing_offset: f32,
+    pub immersive: bool,
+    pub desktop_lyrics: bool,
+    /// Local calendar day (`YYYY-MM-DD`) the listening stats belong to.
+    pub listen_today: String,
+    /// Seconds listened on `listen_today`.
+    pub listen_secs: u32,
+    /// Songs started on `listen_today`.
+    pub listen_count: u32,
+    pub listen_last_artist: Option<String>,
+    /// Client-area geometry of the main window.
+    pub window: Option<WindowRect>,
+}
+
+impl Default for PersistedState {
+    fn default() -> Self {
+        Self {
+            version: VERSION,
+            volume: 0.72,
+            selected_preset: 0,
+            lyric_timing_offset: 0.0,
+            immersive: false,
+            desktop_lyrics: false,
+            listen_today: String::new(),
+            listen_secs: 0,
+            listen_count: 0,
+            listen_last_artist: None,
+            window: None,
+        }
+    }
+}
+
+/// Client-area rectangle of the main window, in logical points.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct WindowRect {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+}
+
+/// Per-user config directory (`%APPDATA%/RustRadio`, macOS Application
+/// Support, or `$XDG_CONFIG_HOME/RustRadio`). Mirrors the resolver in
+/// `mr-providers` so cookies and settings share one folder.
+pub fn config_dir() -> Option<PathBuf> {
+    if cfg!(windows) {
+        std::env::var("APPDATA")
+            .ok()
+            .map(|p| PathBuf::from(p).join("RustRadio"))
+    } else if cfg!(target_os = "macos") {
+        std::env::var("HOME")
+            .ok()
+            .map(|p| PathBuf::from(p).join("Library/Application Support/RustRadio"))
+    } else {
+        let base = std::env::var("XDG_CONFIG_HOME")
+            .ok()
+            .map(PathBuf::from)
+            .or_else(|| {
+                std::env::var("HOME")
+                    .ok()
+                    .map(|p| PathBuf::from(p).join(".config"))
+            })?;
+        Some(base.join("RustRadio"))
+    }
+}
+
+fn settings_path() -> Option<PathBuf> {
+    config_dir().map(|dir| dir.join("settings.json"))
+}
+
+/// Today's local calendar day (`YYYY-MM-DD`).
+pub fn today() -> String {
+    chrono::Local::now().format("%Y-%m-%d").to_string()
+}
+
+/// Loads the persisted state. Missing file -> defaults; unreadable or
+/// malformed file -> defaults with a warning (never blocks startup).
+pub fn load() -> PersistedState {
+    let Some(path) = settings_path() else {
+        return PersistedState::default();
+    };
+    match std::fs::read_to_string(&path) {
+        Ok(text) => match serde_json::from_str::<PersistedState>(&text) {
+            Ok(mut state) => {
+                if state.version != VERSION {
+                    // Unknown newer schema: keep the fields that still parse
+                    // but do not trust the rest.
+                    state = PersistedState {
+                        version: VERSION,
+                        ..PersistedState::default()
+                    };
+                }
+                tracing::info!(path = %path.display(), "settings loaded");
+                state
+            }
+            Err(err) => {
+                tracing::warn!(?err, path = %path.display(), "settings parse failed; using defaults");
+                PersistedState::default()
+            }
+        },
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => PersistedState::default(),
+        Err(err) => {
+            tracing::warn!(?err, path = %path.display(), "settings read failed; using defaults");
+            PersistedState::default()
+        }
+    }
+}
+
+/// Atomically writes `state` to `settings.json`.
+pub fn save(state: &PersistedState) {
+    let Some(path) = settings_path() else {
+        return;
+    };
+    let Some(dir) = path.parent() else {
+        return;
+    };
+    if let Err(err) = std::fs::create_dir_all(dir) {
+        tracing::warn!(?err, path = %dir.display(), "settings dir create failed");
+        return;
+    }
+    let tmp = path.with_extension("json.tmp");
+    let encoded = match serde_json::to_vec_pretty(state) {
+        Ok(bytes) => bytes,
+        Err(err) => {
+            tracing::warn!(?err, "settings encode failed");
+            return;
+        }
+    };
+    if let Err(err) = std::fs::write(&tmp, &encoded) {
+        tracing::warn!(?err, path = %tmp.display(), "settings write failed");
+        return;
+    }
+    if let Err(err) = std::fs::rename(&tmp, &path) {
+        tracing::warn!(?err, path = %path.display(), "settings rename failed");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn defaults_roundtrip() {
+        let state = PersistedState::default();
+        let text = serde_json::to_string(&state).unwrap();
+        let mut back: PersistedState = serde_json::from_str(&text).unwrap();
+        back.version = VERSION;
+        assert_eq!(back.volume, state.volume);
+    }
+
+    #[test]
+    fn missing_fields_default() {
+        let back: PersistedState = serde_json::from_str("{\"volume\":0.5}").unwrap();
+        assert_eq!(back.volume, 0.5);
+        assert_eq!(back.selected_preset, 0);
+        assert_eq!(back.version, 0);
+    }
+
+    #[test]
+    fn today_is_iso_date() {
+        let day = today();
+        assert_eq!(day.len(), 10);
+        assert_eq!(day.as_bytes()[4], b'-');
+    }
+}
