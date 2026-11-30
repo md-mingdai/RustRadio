@@ -333,6 +333,55 @@ impl LyricStage {
         !self.rows.is_empty()
     }
 
+    /// Copies the first row's mask texture into a staging buffer and returns
+    /// (bytes, width, height) after a device poll. Diagnostic only: proves
+    /// what the GPU actually holds after `set_payload`.
+    pub fn first_row_mask_readback(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+    ) -> Option<(Vec<u8>, u32, u32)> {
+        let row = self.rows.first()?;
+        let (width, height) = (row.mask_tex.width(), row.mask_tex.height());
+        let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("mr.lyrics.mask.readback"),
+            size: (width as u64) * (height as u64),
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("mr.lyrics.mask.readback.enc"),
+        });
+        encoder.copy_texture_to_buffer(
+            wgpu::TexelCopyTextureInfo {
+                texture: &row.mask_tex,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::TexelCopyBufferInfo {
+                buffer: &buffer,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(width),
+                    rows_per_image: Some(height),
+                },
+            },
+            wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+        );
+        queue.submit([encoder.finish()]);
+        let slice = buffer.slice(..);
+        slice.map_async(wgpu::MapMode::Read, |_| {});
+        let _ = device.poll(wgpu::PollType::wait_indefinitely());
+        let data = slice.get_mapped_range().to_vec();
+        buffer.unmap();
+        Some((data, width, height))
+    }
+
     /// Rebuilds textures/meshes when `rev` changed; otherwise no-op.
     pub fn set_payload(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, payload: &LyricPayload) {
         if payload.rev == self.rev && !self.rows.is_empty() {

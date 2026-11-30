@@ -300,6 +300,17 @@ pub fn install(
         .insert(SceneResources::new(device, queue, target_format));
 }
 
+/// Reads the installed [`LyricStage`] back out (diagnostics in `mr-shot`).
+pub fn with_lyric_stage<R>(
+    renderer: &mut egui_wgpu::Renderer,
+    f: impl FnOnce(&mut lyrics::LyricStage) -> R,
+) -> Option<R> {
+    renderer
+        .callback_resources
+        .get_mut::<lyrics::LyricStage>()
+        .map(f)
+}
+
 pub fn install_in_render_state(rs: &RenderState) {
     let mut renderer = rs.renderer.write();
     install(&mut renderer, &rs.device, &rs.queue, rs.target_format);

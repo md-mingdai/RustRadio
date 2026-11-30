@@ -206,8 +206,7 @@ async fn run() -> Result<()> {
                     if let Ok(mut writer) = encoder.write_header() {
                         let _ = writer.write_image_data(&canvas.to_u8());
                     }
-                }
-            }
+                }            }
         }
         other => anyhow::bail!("unknown scenario: {other}"),
     }
@@ -303,6 +302,29 @@ async fn run() -> Result<()> {
     device
         .poll(wgpu::PollType::wait_indefinitely())
         .context("device poll")?;
+
+    // lyrics3d diagnostics: dump what the GPU holds for the first row mask.
+    if scenario == "lyrics3d" {
+        let readback = mr_scene::with_lyric_stage(&mut renderer, |stage| {
+            stage.first_row_mask_readback(&device, &queue)
+        });
+        if let Some((bytes, w, h)) = readback.flatten() {
+            let ink = bytes.iter().filter(|v| **v > 64).count();
+            tracing::info!(w, h, ink, "gpu mask readback");
+            if let Some(dir) = Path::new(&out).parent() {
+                let _ = std::fs::create_dir_all(dir);
+                if let Ok(file) = std::fs::File::create(dir.join("lyrics3d-gpu-mask.png")) {
+                    let mut encoder = png::Encoder::new(std::io::BufWriter::new(file), w, h);
+                    encoder.set_color(png::ColorType::Grayscale);
+                    encoder.set_depth(png::BitDepth::Eight);
+                    if let Ok(mut writer) = encoder.write_header() {
+                        let _ = writer.write_image_data(&bytes);
+                    }
+                }
+            }
+        }
+    }
+
     readback_png(&device, &queue, &target, width, height, &out)?;
     tracing::info!(path = %out, "wrote screenshot");
     Ok(())
