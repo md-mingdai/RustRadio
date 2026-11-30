@@ -662,9 +662,9 @@ mod tests {
         assert_eq!(result.chunk_count, 1);
         // The whole rewritten MP4 must contain both plaintext samples and the
         // `enca` -> `mp4a` rename.
-        let window = result.buffer.windows(samples[0].len());
+        let mut window = result.buffer.windows(samples[0].len());
         assert!(window.any(|w| w == samples[0]));
-        let window = result.buffer.windows(samples[1].len());
+        let mut window = result.buffer.windows(samples[1].len());
         assert!(window.any(|w| w == samples[1]));
         assert!(result
             .buffer
