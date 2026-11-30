@@ -191,6 +191,8 @@ fn fs_read(v: VsOut, @builtin(front_facing) front_face: bool) -> @location(0) ve
 }
 
 // Additive glow quad (row glow texture, or the sun bloom in the original).
+// Premultiplied: rgb already carries the glow falloff so the One/One blend
+// adds nothing where the texture is black (the whole plane must not lighten).
 @fragment
 fn fs_glow(v: VsOut, @builtin(front_facing) front_face: bool) -> @location(0) vec4<f32> {
     var uv = v.uv;
@@ -198,5 +200,6 @@ fn fs_glow(v: VsOut, @builtin(front_facing) front_face: bool) -> @location(0) ve
         uv = vec2<f32>(1.0 - uv.x, uv.y);
     }
     let glow = textureSampleLevel(t_glow, samp, uv, 0.0).r;
-    return vec4<f32>(u.base_color.rgb, glow * u.p1.x);
+    let amount = glow * u.p1.x;
+    return vec4<f32>(u.base_color.rgb * amount, amount);
 }
