@@ -16,6 +16,9 @@ use serde_json::{json, Value};
 
 pub mod kugou;
 pub mod qishui;
+pub mod qishui_audio;
+#[cfg(feature = "qishui-browser")]
+pub mod qishui_browser;
 pub mod qq;
 
 use kugou::{KugouProvider, KugouTrack};
@@ -163,6 +166,9 @@ struct Netease {
     client: ApiClient,
     http: reqwest::Client,
     cookie_jar: BTreeMap<String, String>,
+    /// Cookie header last written to disk; `absorb_cookies` skips the write
+    /// when a server rotation did not change anything we track.
+    saved_cookie: String,
     events: Option<Sender<ProviderEvent>>,
     qq: QqProvider,
     kugou: KugouProvider,
@@ -180,6 +186,7 @@ impl Netease {
                 }
             }
         }
+        let saved_cookie = cookie_header_of(&cookie_jar);
         let http = reqwest::Client::builder()
             .user_agent(
                 "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 \
@@ -191,6 +198,7 @@ impl Netease {
             client: ApiClient::new(cookie),
             http,
             cookie_jar,
+            saved_cookie,
             events: None,
             qq: QqProvider::new(),
             kugou: KugouProvider::new(),
@@ -212,6 +220,24 @@ impl Netease {
                 }
             }
             ProviderCmd::Play { track, quality } => {
+                // With the `qishui-browser` feature a captured Qishui session
+                // is preferred over the NetEase cross-source fallback. Any
+                // failure (missing session, API error, decrypt error) logs and
+                // silently keeps the fallback below.
+                #[cfg(feature = "qishui-browser")]
+                if track.source == Source::Qishui {
+                    if let Some((bytes, cover)) = self.try_qishui_signed_play(&track).await {
+                        if let Some(ev) = ev.clone() {
+                            let _ = ev.send(ProviderEvent::Audio {
+                                track: track.clone(),
+                                bytes,
+                                quality: quality.clone(),
+                                cover,
+                            });
+                        }
+                        return Ok(());
+                    }
+                }
                 let (url, referer, out_track) = match track.source {
                     Source::Netease => (
                         self.song_url(&track.id, &quality).await?,
@@ -312,6 +338,7 @@ impl Netease {
                 let header = self.cookie_header();
                 self.client.set_cookie(header.clone());
                 save_cookie(&header);
+                self.saved_cookie = header;
                 if let Some(ev) = ev {
                     let _ = ev.send(ProviderEvent::LoginOk);
                 }
@@ -320,12 +347,60 @@ impl Netease {
         Ok(())
     }
 
+    /// Qishui signed-session playback: resolve the Luna PC stream from the
+    /// persisted session, fetch and decrypt it. `None` on any error so the
+    /// caller keeps the existing NetEase cross-source fallback.
+    #[cfg(feature = "qishui-browser")]
+    async fn try_qishui_signed_play(&self, track: &Track) -> Option<(Vec<u8>, Option<Vec<u8>>)> {
+        let session = qishui_browser::load_session()?;
+        let stream = match self.qishui.session_song_url(&track.id, &session).await {
+            Ok(stream) => stream,
+            Err(err) => {
+                tracing::warn!(
+                    ?err,
+                    "qishui signed song_url failed; using cross-source fallback"
+                );
+                return None;
+            }
+        };
+        tracing::info!(
+            quality = %stream.quality,
+            level = stream.level(),
+            trial = stream.trial,
+            "qishui signed stream resolved"
+        );
+        let decrypted = match self
+            .qishui
+            .download_decrypted(&stream.url_with_auth())
+            .await
+        {
+            Ok(audio) => audio,
+            Err(err) => {
+                tracing::warn!(
+                    ?err,
+                    "qishui encrypted audio fetch/decrypt failed; using cross-source fallback"
+                );
+                return None;
+            }
+        };
+        tracing::info!(
+            extension = %decrypted.extension,
+            bytes = decrypted.buffer.len(),
+            samples = decrypted.sample_count,
+            "qishui signed stream decrypted"
+        );
+        let cover = match &track.cover_url {
+            Some(url) => self
+                .download_with(url, "https://www.qishui.com/")
+                .await
+                .ok(),
+            None => None,
+        };
+        Some((decrypted.buffer, cover))
+    }
+
     fn cookie_header(&self) -> String {
-        self.cookie_jar
-            .iter()
-            .map(|(k, v)| format!("{k}={v}"))
-            .collect::<Vec<_>>()
-            .join("; ")
+        cookie_header_of(&self.cookie_jar)
     }
 
     async fn login_qr(&mut self, ev: Option<Sender<ProviderEvent>>) -> Result<()> {
@@ -447,6 +522,7 @@ impl Netease {
                 803 => {
                     let header = self.cookie_header();
                     save_cookie(&header);
+                    self.saved_cookie = header;
                     send(ProviderEvent::LoginOk);
                     return Ok(());
                 }
@@ -473,7 +549,14 @@ impl Netease {
         }
         let header = self.cookie_header();
         if !header.is_empty() {
-            self.client.set_cookie(header);
+            self.client.set_cookie(header.clone());
+        }
+        // NetEase rotates `MUSIC_U`/`MUSIC_A`/`__csrf` on some responses; keep
+        // the persisted login Cookie in sync so a restart resumes the session
+        // instead of the stale token. Only signed-in jars are persisted.
+        if self.cookie_jar.contains_key("MUSIC_U") && header != self.saved_cookie {
+            save_cookie(&header);
+            self.saved_cookie = header;
         }
     }
 
@@ -891,26 +974,39 @@ fn lyric_to_lrc(text: &str) -> String {
 }
 
 
-fn cookie_path() -> Option<PathBuf> {
-    if let Ok(p) = std::env::var("MINERADIO_NETEASE_COOKIE") {
-        return Some(PathBuf::from(p));
-    }
+/// Per-user config directory (`%APPDATA%/RustRadio`, macOS Application
+/// Support, or `$XDG_CONFIG_HOME/RustRadio`). Shared by the NetEase cookie
+/// and the persisted Qishui session.
+pub(crate) fn config_dir() -> Option<PathBuf> {
     if cfg!(windows) {
         std::env::var("APPDATA")
             .ok()
-            .map(|p| PathBuf::from(p).join("RustRadio").join("netease-cookie.txt"))
+            .map(|p| PathBuf::from(p).join("RustRadio"))
     } else if cfg!(target_os = "macos") {
-        std::env::var("HOME").ok().map(|p| {
-            PathBuf::from(p)
-                .join("Library/Application Support/RustRadio/netease-cookie.txt")
-        })
+        std::env::var("HOME")
+            .ok()
+            .map(|p| PathBuf::from(p).join("Library/Application Support/RustRadio"))
     } else {
         let base = std::env::var("XDG_CONFIG_HOME")
             .ok()
             .map(PathBuf::from)
             .or_else(|| std::env::var("HOME").ok().map(|p| PathBuf::from(p).join(".config")))?;
-        Some(base.join("RustRadio").join("netease-cookie.txt"))
+        Some(base.join("RustRadio"))
     }
+}
+
+fn cookie_header_of(jar: &BTreeMap<String, String>) -> String {
+    jar.iter()
+        .map(|(k, v)| format!("{k}={v}"))
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
+fn cookie_path() -> Option<PathBuf> {
+    if let Ok(p) = std::env::var("MINERADIO_NETEASE_COOKIE") {
+        return Some(PathBuf::from(p));
+    }
+    config_dir().map(|dir| dir.join("netease-cookie.txt"))
 }
 
 fn load_cookie() -> Option<String> {
@@ -921,15 +1017,36 @@ fn load_cookie() -> Option<String> {
         .filter(|s| !s.is_empty())
 }
 
+/// True when a signed-in NetEase cookie (`MUSIC_U`) is stored on disk. The
+/// shell uses this at startup to restore the visible login state without
+/// waiting for a provider round-trip.
+pub fn has_stored_cookie() -> bool {
+    load_cookie()
+        .map(|c| c.contains("MUSIC_U="))
+        .unwrap_or(false)
+}
+
+/// Persists the Cookie header atomically (tmp + rename) so an interrupted
+/// write never leaves a truncated file the next launch would fail to parse.
 fn save_cookie(header: &str) {
     let Some(path) = cookie_path() else {
+        tracing::warn!("no config directory available; netease cookie not persisted");
         return;
     };
     if let Some(parent) = path.parent() {
-        let _ = std::fs::create_dir_all(parent);
+        if let Err(err) = std::fs::create_dir_all(parent) {
+            tracing::warn!(?err, path = %parent.display(), "cookie dir create failed");
+            return;
+        }
     }
-    if let Err(err) = std::fs::write(&path, header) {
-        tracing::warn!(?err, "save netease cookie");
+    let tmp = path.with_extension("txt.tmp");
+    if let Err(err) = std::fs::write(&tmp, header) {
+        tracing::warn!(?err, path = %tmp.display(), "cookie write failed");
+        return;
+    }
+    match std::fs::rename(&tmp, &path) {
+        Ok(()) => tracing::info!(path = %path.display(), bytes = header.len(), "netease cookie persisted"),
+        Err(err) => tracing::warn!(?err, path = %path.display(), "cookie rename failed"),
     }
 }
 

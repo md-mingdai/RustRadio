@@ -16,7 +16,20 @@ base64 = "0.22"
 sha1 = "0.10"
 md-5 = "0.10"
 hex = "0.4"
+aes = "0.8"
+ctr = "0.9"
 qrcode = { version = "0.14", default-features = false }
 png.workspace = true
 anyhow.workspace = true
 tracing.workspace = true
+
+# Headless Chrome CDP driver used only by the `qishui-browser` feature; the
+# default build never touches a browser.
+chromiumoxide = { version = "0.7", optional = true, default-features = false, features = ["tokio-runtime"] }
+# chromiumoxide's CDP event loop is polled through `futures::StreamExt`.
+futures = { version = "0.3", optional = true }
+
+[features]
+# Signed Qishui session capture + page-context API calls via a system
+# Chrome/Chromium/Edge (see src/qishui_browser.rs). Off by default.
+qishui-browser = ["dep:chromiumoxide", "dep:futures"]
