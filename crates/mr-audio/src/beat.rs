@@ -159,6 +159,7 @@ fn analyze_mono(mono: &[f32], sample_rate: u32) -> BeatAnalysis {
     }
     let analysis_sec = envelope.len() as f64 * hop_sec;
     let (grid_step, phase) = estimate_grid(&envelope, hop_sec, analysis_sec);
+    let phase = refine_phase(&envelope, hop_sec, grid_step, phase);
     build_beats(
         mono,
         sample_rate,
@@ -311,6 +312,29 @@ fn best_phase_for(envelope: &[f32], hop_sec: f64, step: f64, analysis_sec: f64) 
 }
 
 /// Mean onset-envelope peak (within +/-2 frames) along the grid.
+/// Re-anchors the lattice on the strongest onset peak (mod one beat). Two
+/// equivalent lattices can tie within noise in [`grid_score`]; snapping the
+/// phase to the global flux maximum keeps the first beat on a real onset so a
+/// click track anchored at the origin reports beats at 0, 0.5, 1.0, …
+fn refine_phase(envelope: &[f32], hop_sec: f64, step: f64, fallback: f64) -> f64 {
+    if !(step > 0.0) || envelope.is_empty() {
+        return fallback;
+    }
+    let mut best_idx = 0usize;
+    let mut best_val = f32::MIN;
+    for (i, value) in envelope.iter().enumerate() {
+        if *value > best_val {
+            best_val = *value;
+            best_idx = i;
+        }
+    }
+    if best_val <= 1e-6 {
+        return fallback;
+    }
+    let peak_t = best_idx as f64 * hop_sec;
+    peak_t.rem_euclid(step)
+}
+
 fn grid_score(envelope: &[f32], hop_sec: f64, step: f64, phase: f64, analysis_sec: f64) -> f32 {
     if !(step > 0.0) || !step.is_finite() {
         return f32::NEG_INFINITY;

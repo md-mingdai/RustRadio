@@ -7,8 +7,10 @@ on:
         description: "Generate and commit Cargo.lock (skips the build jobs)"
         type: boolean
         default: false
+  # Release builds run on demand (workflow_dispatch) or on version tags; the
+  # per-push signal is ci.yml only, so the private runner quota is not burned
+  # by a 4-target matrix on every commit.
   push:
-    branches: ["**"]
     tags: ["v*"]
 
 concurrency:
