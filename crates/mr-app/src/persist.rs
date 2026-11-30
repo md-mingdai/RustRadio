@@ -186,7 +186,8 @@ mod tests {
         let back: PersistedState = serde_json::from_str("{\"volume\":0.5}").unwrap();
         assert_eq!(back.volume, 0.5);
         assert_eq!(back.selected_preset, 0);
-        assert_eq!(back.version, 0);
+        // Missing fields fall back to the Default impl (current schema).
+        assert_eq!(back.version, VERSION);
     }
 
     #[test]
