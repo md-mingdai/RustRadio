@@ -205,6 +205,8 @@ pub struct UiState {
     /// Home "每日推荐" / "平台推荐": fetch the daily mix.
     pub daily_request: bool,
     pub daily_loading: bool,
+    /// 每日热评 (content, byline) — real NetEase hot comment when available.
+    pub quote: Option<(String, String)>,
     pub search_tracks: Vec<DemoTrack>,
     pub play_request: Option<usize>,
     pub login_open: bool,
@@ -307,6 +309,7 @@ impl UiState {
             search_loading: false,
             daily_request: false,
             daily_loading: false,
+            quote: None,
             search_tracks: Vec::new(),
             play_request: None,
             login_open: false,
@@ -1487,7 +1490,10 @@ fn draw_home_hero(
     );
 
     let (date, time, _day, quote_idx) = home_now();
-    let q = QUOTES[(quote_idx + s.quote_index) % QUOTES.len()];
+    let q = s.quote.clone().unwrap_or_else(|| {
+        let (content, tag) = QUOTES[(quote_idx + s.quote_index) % QUOTES.len()];
+        (content.to_string(), tag.to_string())
+    });
     text_l(
         painter,
         Pos2::new(rect.left() + 28.0, rect.top() + 46.0),

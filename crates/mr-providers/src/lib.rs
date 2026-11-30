@@ -62,6 +62,9 @@ pub enum ProviderEvent {
     /// Daily recommendations (signed-in `/api/v3/discover/recommend`, guest
     /// fallback `/api/personalized/newsong`).
     Daily(Vec<Track>),
+    /// Hot comment for the current track (`/api/v1/resource/comments/R_SO_4_`
+    /// + track id): (content, nickname, liked count).
+    HotComment(Option<(String, String, u64)>),
     Audio {
         track: Track,
         bytes: Vec<u8>,
@@ -89,6 +92,7 @@ enum ProviderCmd {
         track: Track,
     },
     Daily,
+    HotComment { track_id: String },
     LoginQr,
     SetCookie(String),
 }
@@ -153,6 +157,13 @@ impl ProviderHandle {
     /// cookie is stored).
     pub fn daily(&self) {
         let _ = self.tx.send(ProviderCmd::Daily);
+    }
+
+    /// Requests the hot comment for a track (music.163.com style).
+    pub fn hot_comment(&self, track_id: &str) {
+        let _ = self.tx.send(ProviderCmd::HotComment {
+            track_id: track_id.to_string(),
+        });
     }
 
     pub fn start_login_qr(&self) {
@@ -330,6 +341,15 @@ impl Netease {
                 let tracks = self.daily().await?;
                 if let Some(ev) = ev {
                     let _ = ev.send(ProviderEvent::Daily(tracks));
+                }
+            }
+            ProviderCmd::HotComment { track_id } => {
+                let comment = self.hot_comment(&track_id).await.unwrap_or_else(|err| {
+                    tracing::debug!(?err, track_id = %track_id, "hot comment fetch failed");
+                    None
+                });
+                if let Some(ev) = ev {
+                    let _ = ev.send(ProviderEvent::HotComment(comment));
                 }
             }
             ProviderCmd::LoginQr => {
@@ -829,6 +849,43 @@ impl Netease {
             .iter()
             .filter_map(|item| parse_track(item.get("song").unwrap_or(item)))
             .collect())
+    }
+
+    /// Hot comment for a NetEase song. Returns None when the request or
+    /// payload fails (comment walls are best-effort decorations).
+    async fn hot_comment(&mut self, track_id: &str) -> Result<Option<(String, String, u64)>> {
+        let csrf = self.ensure_csrf();
+        let path = format!("/api/v1/resource/comments/R_SO_4_{track_id}");
+        let body = json!({
+            "resourceId": format!("R_SO_4_{track_id}"),
+            "limit": 20,
+            "offset": 0,
+            "beforeTime": 0,
+            "csrf_token": csrf,
+        });
+        let v = self.weapi_post(&path, body, &[]).await?;
+        let hot = v
+            .pointer("/hotComments")
+            .or_else(|| v.pointer("/comments"))
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        Ok(hot
+            .iter()
+            .filter_map(|c| {
+                let content = c.get("content")?.as_str()?.trim().to_string();
+                if content.is_empty() {
+                    return None;
+                }
+                let nickname = c
+                    .pointer("/user/nickname")
+                    .and_then(Value::as_str)
+                    .unwrap_or("网易云听众")
+                    .to_string();
+                let liked = c.get("likedCount").and_then(Value::as_u64).unwrap_or(0);
+                Some((content, nickname, liked))
+            })
+            .max_by_key(|(_, _, liked)| *liked))
     }
 
     async fn song_url(&mut self, id: &str, quality: &str) -> Result<String> {

@@ -842,6 +842,9 @@ impl AppCore {
                             self.current_provider = Some(track.clone());
                             if let Some(p) = &self.provider {
                                 p.lyric_track(&track);
+                                if track.source == mr_providers::Source::Netease {
+                                    p.hot_comment(&track.id);
+                                }
                             }
                             self.ui.toast(format!("正在播放：{}", track.title));
                             if let Some(cover) = cover {
@@ -853,6 +856,13 @@ impl AppCore {
                         }
                     }
                 }
+                mr_providers::ProviderEvent::HotComment(comment) => match comment {
+                    Some((content, nickname, _liked)) => {
+                        self.ui.quote =
+                            Some((content, format!("热评 · {nickname}")));
+                    }
+                    None => {}
+                },
                 mr_providers::ProviderEvent::Lyric(text) => {
                     self.current_lrc = text.clone();
                     let parsed = lyrics::parse_lrc(&text);
