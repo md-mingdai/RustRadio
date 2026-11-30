@@ -4,12 +4,16 @@
 //! latePenalty − routePenalty + musicalAdj), terminal rescue classes
 //! (A/B/C), cadence fallback, MINIMUM_TERMINAL_OVERLAP 2.2.
 
+use crate::boundary_evidence::{
+    choose_end_crossfade_duration, evaluate_cadence_boundary, BoundaryEvidence, EndCrossfadeOptions,
+};
 use crate::contracts::{score_overlap_contract, LANDING_TOLERANCE_SEC};
 use crate::numeric::{ceil_millisecond, clamp01, floor_millisecond, round};
 use crate::recipe_planner::{plan_recipe_candidates, RecipeCandidate, RecipePlanOptions};
 use crate::section_candidates::{score_candidate_pair, score_exit, score_late_exit, ScoredPair};
 use crate::types::{
-    Candidate, CueProfile, Evaluation, RoutePolicy, StructureMap, TimelineAction, TrackMeta, Window,
+    Candidate, CueProfile, Evaluation, Metrics, RoutePolicy, StructureMap, TimelineAction,
+    TrackMeta, Window,
 };
 
 pub const MINIMUM_TERMINAL_OVERLAP: f64 = 2.2;
@@ -101,9 +105,12 @@ pub fn normalize_entry(candidate: &Candidate) -> Candidate {
     } else {
         candidate.time
     };
+    // JS: toNumber(candidate.playFrom, toNumber(candidate.time, landingAt)).
+    // playFrom 0 is a real value (source-zero entries), so an absent
+    // playFrom (0.0) falls back to time whenever time is finite.
     let play_from = if candidate.play_from != 0.0 {
         candidate.play_from
-    } else if candidate.time != 0.0 {
+    } else if candidate.time.is_finite() {
         candidate.time
     } else {
         landing_at
@@ -645,7 +652,7 @@ pub struct RecipeCandidateSummary {
     pub window_overlap: f64,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Default, Serialize)]
 pub struct CadenceFallback {
     pub mode: String,
     pub confidence: f64,
@@ -654,6 +661,16 @@ pub struct CadenceFallback {
     pub audible_end: Option<f64>,
     pub container_end: f64,
     pub b_source_at: f64,
+    /// JS `bPreRollDuration`; only the end-of-track mode sets it.
+    pub b_pre_roll_duration: Option<f64>,
+}
+
+/// One rejected cadence exit in the fallback diagnostics (JS
+/// `cadenceRejected` entries: `{ time, reasons }`).
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct CadenceRejection {
+    pub time: f64,
+    pub reasons: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -668,6 +685,27 @@ pub struct Diagnostics {
     pub musical_compatibility: Option<f64>,
     pub overlap_evidence: bool,
     pub overlap_evidence_reasons: Vec<String>,
+    /// Cadence exits that failed `evaluateCadenceBoundary` (JS
+    /// `diagnostics.cadenceRejected`).
+    pub cadence_rejected: Vec<CadenceRejection>,
+    /// Mode of the selected cadence fallback (JS
+    /// `diagnostics.cadenceFallbackMode`).
+    pub cadence_fallback_mode: Option<String>,
+}
+
+/// Tail evidence for the cadence / end-of-track fallbacks (JS
+/// `opts.tailEvidence`, produced by mineradio-bridge.js
+/// `buildLiveTailEvidence` from cached edge evidence and normalized by
+/// `normalizeTailEvidence`).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct TailEvidence {
+    pub audible_end: Option<f64>,
+    pub container_end: Option<f64>,
+    pub to_audible_start: Option<f64>,
+    pub requested_duration: Option<f64>,
+    pub from_vocal_state: String,
+    pub to_vocal_state: String,
+    pub confidence: Option<f64>,
 }
 
 pub struct WindowPlan {
@@ -1213,6 +1251,571 @@ pub fn class_c_intro_trim(to_analysis: &TrackAnalysis, to_profile: &CueProfile, 
     }
 }
 
+// ---- cadence fallback ----
+
+fn evidence_for_time<'a>(records: &'a [BoundaryEvidence], time: f64) -> Option<&'a BoundaryEvidence> {
+    records.iter().find(|record| {
+        record
+            .time
+            .filter(|record_time| record_time.is_finite())
+            .map(|record_time| (record_time - time).abs() <= LANDING_TOLERANCE_SEC)
+            .unwrap_or(false)
+    })
+}
+
+fn overlaps_window(windows: &[Window], start: f64, end: f64) -> bool {
+    windows.iter().any(|window| window.end > start && window.start < end)
+}
+
+/// Port of cadencePolicy: the clean-boundary policy awarded to a verified
+/// cadence exit.
+pub fn cadence_policy(protected_until: f64, duration: f64) -> RoutePolicy {
+    RoutePolicy {
+        route: "clean-boundary-handoff".to_string(),
+        compatibility_class: "conservative".to_string(),
+        contrast_direction: "unknown".to_string(),
+        preferred_exit_range: vec![clamp(protected_until / duration.max(1.0)), 1.0],
+        entry_policy: "natural-entry".to_string(),
+        overlap_class: "none".to_string(),
+        recipe: "clean-boundary-handoff".to_string(),
+        reasons: vec!["cadence-evidence-verified".to_string()],
+        metrics: Metrics::default(),
+    }
+}
+
+/// Port of strictFallbackPolicy: the conservative end-of-track policy used
+/// when no cadence boundary or trusted outro/intro pair is available.
+pub fn strict_fallback_policy(reasons: &[String]) -> RoutePolicy {
+    let mut unique: Vec<String> = Vec::new();
+    for reason in reasons {
+        if !unique.contains(reason) {
+            unique.push(reason.clone());
+        }
+    }
+    unique.truncate(4);
+    RoutePolicy {
+        route: "cadence-fallback".to_string(),
+        compatibility_class: "conservative".to_string(),
+        contrast_direction: "unknown".to_string(),
+        preferred_exit_range: vec![0.8, 1.0],
+        entry_policy: "source-zero".to_string(),
+        overlap_class: "short".to_string(),
+        recipe: "end-of-track-crossfade".to_string(),
+        reasons: unique,
+        metrics: Metrics::default(),
+    }
+}
+
+/// Global musical compatibility between the two analyses (JS
+/// `musicalEvidenceFor`).
+pub fn musical_evidence_for(
+    from_analysis: &TrackAnalysis,
+    to_analysis: &TrackAnalysis,
+) -> Option<crate::musical_profile::MusicalComparison> {
+    let reliable = |profile: &crate::types::MusicalProfile| {
+        profile.confidence >= 0.55 && profile.note_count >= 12.0
+    };
+    match (
+        &from_analysis.cue_profile.musical_profile,
+        &to_analysis.cue_profile.musical_profile,
+    ) {
+        (Some(first), Some(second)) if reliable(first) && reliable(second) => {
+            Some(crate::musical_profile::compare_musical_profiles(first, second))
+        }
+        _ => None,
+    }
+}
+
+/// Local musical evidence around the exit/landing window (JS
+/// `localMusicalEvidenceFor`).
+pub fn local_musical_evidence_for(
+    from_analysis: &TrackAnalysis,
+    to_analysis: &TrackAnalysis,
+    exit: &Candidate,
+    entry: &Candidate,
+) -> Option<crate::musical_profile::LocalMusicalEvidence> {
+    crate::musical_profile::compare_local_musical_windows(
+        from_analysis.cue_profile.musical_profile.as_ref(),
+        to_analysis.cue_profile.musical_profile.as_ref(),
+        exit.time,
+        if entry.play_from.is_finite() { entry.play_from } else { entry.landing_at },
+    )
+}
+
+/// One exit x cadence-evidence decision (JS `decisions` entries).
+#[derive(Debug, Clone)]
+pub struct CadenceDecision {
+    pub exit: Candidate,
+    pub result: crate::boundary_evidence::CadenceBoundaryEvaluation,
+}
+
+/// Port of cadenceCompleteResult: pick the earliest eligible cadence exit and
+/// plan a clean-boundary-handoff around it.
+#[allow(clippy::too_many_arguments)]
+pub fn cadence_complete_result(
+    from_analysis: &TrackAnalysis,
+    to_analysis: &TrackAnalysis,
+    from_profile: &CueProfile,
+    to_profile: &CueProfile,
+    protected_until: f64,
+    exits: &[Candidate],
+    entries: &[Candidate],
+    decisions: &[CadenceDecision],
+    recent_recipes: &[String],
+) -> Option<(RankedWindow, RoutePolicy)> {
+    let mut accepted: Vec<&CadenceDecision> = decisions
+        .iter()
+        .filter(|decision| decision.result.eligible)
+        .collect();
+    accepted.sort_by(|a, b| {
+        a.exit.time
+            .partial_cmp(&b.exit.time)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    let entry = entries.iter().find(|candidate| {
+        ["start", "intro", "drop"].contains(&landing_kind(candidate).as_str())
+            && candidate.confidence >= 0.65
+    })?;
+    if accepted.is_empty() {
+        return None;
+    }
+    for decision in accepted {
+        let exit = Candidate {
+            kind: "cadence-boundary".to_string(),
+            confidence: if decision.exit.confidence.is_finite() {
+                decision.exit.confidence.min(decision.result.confidence)
+            } else {
+                decision.result.confidence
+            },
+            ..decision.exit.clone()
+        };
+        let policy = cadence_policy(protected_until, from_profile.duration);
+        let scored = score_candidate_pair(
+            &exit,
+            entry,
+            from_profile.duration,
+            &from_analysis.track,
+            &to_analysis.track,
+            score_window_exit,
+            exits,
+        );
+        let mut section_choice = scored.clone();
+        section_choice.score = clamp(scored.score);
+        section_choice.entry = recipe_section_entry(entry);
+        let recipe_plan = plan_recipe_candidates(
+            from_profile,
+            to_profile,
+            &RecipePlanOptions {
+                exit_time: Some(exit.time),
+                section_exit: Some(&section_choice.exit),
+                section_entry: Some(&section_choice.entry),
+                section_tier: &section_choice.evaluation.tier,
+                section_risks: &section_choice.evaluation.risks,
+                route: &policy.route,
+                recent_recipes,
+            },
+        );
+        let Some(recipe_candidate) = recipe_plan
+            .candidates
+            .iter()
+            .find(|candidate| candidate.recipe == "clean-boundary-handoff" && candidate.eligible)
+        else {
+            continue;
+        };
+        let local_musical = local_musical_evidence_for(from_analysis, to_analysis, &exit, entry);
+        let musical = musical_evidence_for(from_analysis, to_analysis);
+        let mut chosen = rank_window(&RankInput {
+            exit: &exit,
+            entry,
+            section_choice: &section_choice,
+            recipe_candidate,
+            beat_grid_trusted: Some(recipe_plan.diagnostics.beat_grid_trusted),
+            from_profile,
+            to_profile,
+            policy: &policy,
+            energy_score: recipe_plan.diagnostics.energy_score,
+            bpm_score: recipe_plan.diagnostics.bpm_score,
+            bass_score: recipe_plan.diagnostics.bass_score,
+            musical_evidence: musical.as_ref(),
+            local_musical_evidence: local_musical.as_ref(),
+        });
+        chosen.cadence_fallback = Some(CadenceFallback {
+            mode: "cadence-complete".to_string(),
+            confidence: decision.result.confidence,
+            reasons: Vec::new(),
+            crossfade_duration: 0.0,
+            audible_end: None,
+            container_end: crate::numeric::finite_or(from_profile.duration, 0.0),
+            b_source_at: crate::numeric::finite_or(entry.play_from, crate::numeric::finite_or(entry.time, entry.landing_at)),
+            b_pre_roll_duration: None,
+        });
+        chosen.route_fallback_used = false;
+        chosen.policy = Some(policy.clone());
+        return Some((chosen, policy));
+    }
+    None
+}
+
+/// Port of trustedFullOutroIntro: late outro exit blended with a full trusted
+/// intro when the measured audible end leaves room for it.
+#[allow(clippy::too_many_arguments)]
+pub fn trusted_full_outro_intro(
+    from_analysis: &TrackAnalysis,
+    to_analysis: &TrackAnalysis,
+    from_profile: &CueProfile,
+    to_profile: &CueProfile,
+    protected_until: f64,
+    exits: &[Candidate],
+    entries: &[Candidate],
+    cadence_reasons: &[String],
+    tail_evidence: Option<&TailEvidence>,
+) -> Option<(RankedWindow, RoutePolicy)> {
+    let source_duration = from_profile.duration.max(0.0);
+    let target_duration = to_profile.duration.max(0.0);
+    let measured_end = tail_evidence
+        .and_then(|evidence| evidence.audible_end)
+        .unwrap_or(f64::NAN);
+    let audible_end = if measured_end.is_finite() {
+        measured_end.max(0.0).min(source_duration)
+    } else {
+        source_duration
+    };
+    let outgoing = exits
+        .iter()
+        .filter(|candidate| {
+            ["outro", "natural-tail"].contains(&candidate.kind.to_lowercase().as_str())
+                && candidate.confidence >= 0.65
+                && candidate.time >= protected_until
+        })
+        .min_by(|a, b| a.time.partial_cmp(&b.time).unwrap_or(std::cmp::Ordering::Equal))?
+        .clone();
+    let incoming = entries
+        .iter()
+        .find(|candidate| {
+            let play_from = if candidate.play_from.is_finite() {
+                candidate.play_from
+            } else {
+                candidate.time
+            };
+            let landing_at = if candidate.landing_at.is_finite() {
+                candidate.landing_at
+            } else {
+                candidate.time
+            };
+            candidate.kind.to_lowercase() == "intro"
+                && candidate.confidence >= 0.65
+                && play_from.abs() <= 0.001
+                && landing_at >= 0.8
+                && landing_at <= 6.0
+                && landing_at <= target_duration
+        })?
+        .clone();
+    let intro_duration = if incoming.landing_at.is_finite() {
+        incoming.landing_at
+    } else {
+        incoming.time
+    };
+    let mix_start = round(audible_end - intro_duration);
+    if mix_start < outgoing.time || mix_start < protected_until {
+        return None;
+    }
+    if overlaps_window(&from_analysis.structure_map.vocal_windows, mix_start, audible_end)
+        || overlaps_window(&to_analysis.structure_map.vocal_windows, 0.0, intro_duration)
+    {
+        return None;
+    }
+    let fade_ms = (intro_duration * 1000.0).round();
+    let timeline = vec![
+        play_action(0.0, 0.0),
+        volume_action(0.0, "A", 0.0, fade_ms, "equal-power-out"),
+        volume_action(0.0, "B", 1.0, fade_ms, "equal-power-in"),
+        TimelineAction::new(intro_duration, "B", "handoff"),
+    ];
+    let mut policy = strict_fallback_policy(cadence_reasons);
+    policy.entry_policy = "full-intro".to_string();
+    policy.overlap_class = "medium".to_string();
+    policy.recipe = "intro-outro-long-blend".to_string();
+    let rejection_reasons: Vec<String> = cadence_reasons.iter().take(4).cloned().collect();
+    let entry = Candidate {
+        play_from: 0.0,
+        ..incoming.clone()
+    };
+    let chosen = RankedWindow {
+        exit: Candidate {
+            time: mix_start,
+            ..outgoing.clone()
+        },
+        entry,
+        section_choice: None,
+        recipe_candidate: RecipeCandidateSummary {
+            recipe: "intro-outro-long-blend".to_string(),
+            score: 0.0,
+            variant: None,
+            rescue_class: None,
+            rescue_reason: None,
+            timeline: timeline.clone(),
+            window_overlap: intro_duration,
+        },
+        timeline,
+        mix_start,
+        handoff_at: audible_end,
+        audible_overlap: intro_duration,
+        pre_roll_duration: 0.0,
+        exit_ratio: round(mix_start / source_duration.max(1.0)),
+        energy_continuity: 0.5,
+        groove_continuity: 0.5,
+        tempo_compatibility: 0.5,
+        overlap_fit: 0.0,
+        local_musical_evidence: None,
+        score: 0.0,
+        rejection_reasons: rejection_reasons.clone(),
+        route_fallback_used: true,
+        policy: Some(policy.clone()),
+        evaluation: None,
+        cadence_fallback: Some(CadenceFallback {
+            mode: "full-outro-intro".to_string(),
+            confidence: outgoing.confidence.min(incoming.confidence),
+            reasons: rejection_reasons,
+            crossfade_duration: intro_duration,
+            audible_end: Some(audible_end),
+            container_end: source_duration,
+            b_source_at: 0.0,
+            b_pre_roll_duration: None,
+        }),
+        rescue_class: String::new(),
+        rescue_reason: String::new(),
+        effective_source_end: audible_end,
+        technical_failure: false,
+        error_code: String::new(),
+    };
+    Some((chosen, policy))
+}
+
+/// Port of endOfTrackCrossfade: the conservative source-zero fallback with a
+/// foreground-safe crossfade at the end of the outgoing track.
+pub fn end_of_track_crossfade(
+    from_profile: &CueProfile,
+    to_profile: &CueProfile,
+    _protected_until: f64,
+    cadence_reasons: &[String],
+    tail_evidence: Option<&TailEvidence>,
+) -> (RankedWindow, RoutePolicy) {
+    let source_duration = from_profile.duration.max(0.0);
+    let target_duration = to_profile.duration.max(0.0);
+    let measured_end = tail_evidence
+        .and_then(|evidence| evidence.audible_end)
+        .unwrap_or(f64::NAN);
+    let audible_end = if measured_end.is_finite() {
+        measured_end.max(0.0).min(source_duration)
+    } else {
+        source_duration
+    };
+    let fade_sec = choose_end_crossfade_duration(&EndCrossfadeOptions {
+        from_available: Some(audible_end),
+        to_duration: Some(target_duration),
+        requested_duration: tail_evidence.and_then(|evidence| evidence.requested_duration),
+        from_vocal_state: tail_evidence
+            .map(|evidence| evidence.from_vocal_state.clone())
+            .unwrap_or_default(),
+        to_vocal_state: tail_evidence
+            .map(|evidence| evidence.to_vocal_state.clone())
+            .unwrap_or_default(),
+    });
+    let b_pre_roll_duration = round(
+        tail_evidence
+            .and_then(|evidence| evidence.to_audible_start)
+            .unwrap_or(0.0)
+            .max(0.0)
+            .min(5.0)
+            .min(target_duration),
+    );
+    let mix_start = round((audible_end - fade_sec).max(0.0));
+    let fade_ms = (fade_sec * 1000.0).round();
+    let b_play_at = if b_pre_roll_duration > 0.0 { -b_pre_roll_duration } else { 0.0 };
+    let timeline = vec![
+        play_action(b_play_at, 0.0),
+        volume_action(0.0, "A", 0.0, fade_ms, "equal-power-out"),
+        volume_action(0.0, "B", 1.0, fade_ms, "equal-power-in"),
+        TimelineAction::new(fade_sec, "B", "handoff"),
+    ];
+    let mut reasons: Vec<String> = Vec::new();
+    for reason in cadence_reasons
+        .iter()
+        .cloned()
+        .chain(std::iter::once("outro-or-intro-untrusted".to_string()))
+    {
+        if !reasons.contains(&reason) {
+            reasons.push(reason);
+        }
+    }
+    reasons.truncate(4);
+    let policy = strict_fallback_policy(&reasons);
+    let exit = Candidate {
+        kind: "terminal-boundary".to_string(),
+        role: "exit".to_string(),
+        source: "fallback".to_string(),
+        time: mix_start,
+        confidence: 1.0,
+        ..DefaultCandidate::default_candidate()
+    };
+    let entry = Candidate {
+        kind: "start".to_string(),
+        role: "entry".to_string(),
+        source: "fallback".to_string(),
+        time: 0.0,
+        play_from: 0.0,
+        landing_at: 0.0,
+        landing_type: "start".to_string(),
+        confidence: 1.0,
+        ..DefaultCandidate::default_candidate()
+    };
+    let chosen = RankedWindow {
+        exit,
+        entry,
+        section_choice: None,
+        recipe_candidate: RecipeCandidateSummary {
+            recipe: "end-of-track-crossfade".to_string(),
+            score: 0.0,
+            variant: None,
+            rescue_class: None,
+            rescue_reason: None,
+            timeline: timeline.clone(),
+            window_overlap: fade_sec,
+        },
+        timeline,
+        mix_start,
+        handoff_at: audible_end,
+        audible_overlap: fade_sec,
+        pre_roll_duration: b_pre_roll_duration,
+        exit_ratio: round(mix_start / source_duration.max(1.0)),
+        energy_continuity: 0.5,
+        groove_continuity: 0.5,
+        tempo_compatibility: 0.5,
+        overlap_fit: 0.0,
+        local_musical_evidence: None,
+        score: 0.0,
+        rejection_reasons: reasons.clone(),
+        route_fallback_used: true,
+        policy: Some(policy.clone()),
+        evaluation: None,
+        cadence_fallback: Some(CadenceFallback {
+            mode: "end-of-track-crossfade".to_string(),
+            confidence: 1.0,
+            reasons,
+            crossfade_duration: fade_sec,
+            audible_end: Some(audible_end),
+            container_end: source_duration,
+            b_source_at: 0.0,
+            b_pre_roll_duration: Some(b_pre_roll_duration),
+        }),
+        rescue_class: String::new(),
+        rescue_reason: String::new(),
+        effective_source_end: audible_end,
+        technical_failure: false,
+        error_code: String::new(),
+    };
+    (chosen, policy)
+}
+
+/// Port of chooseCadenceFallbackWindow: verify cadence evidence per exit,
+/// then try cadence-complete -> trusted full outro/intro -> end-of-track
+/// crossfade.
+#[allow(clippy::too_many_arguments)]
+pub fn choose_cadence_fallback_window(
+    from_analysis: &TrackAnalysis,
+    to_analysis: &TrackAnalysis,
+    opts: &WindowPlanOptions<'_, '_>,
+    from_profile: &CueProfile,
+    to_profile: &CueProfile,
+    protected_until: f64,
+    source_exit_options: &[Candidate],
+    entries: &[Candidate],
+    recent_recipes: &[String],
+) -> WindowPlan {
+    let decisions: Vec<CadenceDecision> = source_exit_options
+        .iter()
+        .map(|exit| {
+            let evidence = evidence_for_time(opts.boundary_evidence, exit.time);
+            let timed_vocal_section = overlaps_window(
+                &from_analysis.structure_map.vocal_windows,
+                exit.time - LANDING_TOLERANCE_SEC,
+                exit.time + LANDING_TOLERANCE_SEC,
+            );
+            CadenceDecision {
+                exit: exit.clone(),
+                result: match evidence {
+                    Some(evidence) => evaluate_cadence_boundary(evidence, timed_vocal_section),
+                    None => evaluate_cadence_boundary(&BoundaryEvidence::default(), timed_vocal_section),
+                },
+            }
+        })
+        .collect();
+    let cadence_rejected: Vec<CadenceRejection> = decisions
+        .iter()
+        .filter(|decision| !decision.result.eligible)
+        .map(|decision| CadenceRejection {
+            time: decision.exit.time,
+            reasons: decision.result.reasons.iter().take(4).cloned().collect(),
+        })
+        .collect();
+    let mut cadence_reasons: Vec<String> = Vec::new();
+    for rejection in &cadence_rejected {
+        for reason in &rejection.reasons {
+            if !cadence_reasons.contains(reason) {
+                cadence_reasons.push(reason.clone());
+            }
+        }
+    }
+    cadence_reasons.truncate(4);
+    let (chosen, policy) = cadence_complete_result(
+        from_analysis,
+        to_analysis,
+        from_profile,
+        to_profile,
+        protected_until,
+        source_exit_options,
+        entries,
+        &decisions,
+        recent_recipes,
+    )
+    .or_else(|| {
+        trusted_full_outro_intro(
+            from_analysis,
+            to_analysis,
+            from_profile,
+            to_profile,
+            protected_until,
+            source_exit_options,
+            entries,
+            &cadence_reasons,
+            opts.tail_evidence,
+        )
+    })
+    .unwrap_or_else(|| {
+        end_of_track_crossfade(from_profile, to_profile, protected_until, &cadence_reasons, opts.tail_evidence)
+    });
+    let cadence_fallback_mode = chosen
+        .cadence_fallback
+        .as_ref()
+        .map(|fallback| fallback.mode.clone());
+    WindowPlan {
+        chosen,
+        candidates: Vec::new(),
+        rejected: Vec::new(),
+        diagnostics: Diagnostics {
+            protected_until,
+            source_exit_count: exit_source_candidates(from_analysis).len(),
+            source_landing_count: source_landings(to_analysis).len(),
+            considered_exit_count: source_exit_options.len(),
+            considered_landing_count: entries.len(),
+            cadence_rejected,
+            cadence_fallback_mode,
+            ..Diagnostics::default()
+        },
+        policy,
+    }
+}
+
 // ---- top-level window planning ----
 
 /// The per-track analysis bundle the planner consumes.
@@ -1245,20 +1848,28 @@ pub fn terminal_rescue_policy(policy: &RoutePolicy, from_profile: &CueProfile, p
     }
 }
 
-pub struct WindowPlanOptions<'a> {
+pub struct WindowPlanOptions<'a, 'evidence> {
     pub recent_recipes: &'a [String],
     pub enable_clean_boundary: bool,
     pub enable_cadence_fallback: bool,
+    /// Boundary evidence records consumed by the cadence fallback
+    /// (JS: `opts.boundaryEvidence`).
+    pub boundary_evidence: &'evidence [BoundaryEvidence],
+    /// Tail evidence for cadence / end-of-track fallbacks
+    /// (JS: `opts.tailEvidence`).
+    pub tail_evidence: Option<&'evidence TailEvidence>,
     /// BPM delta guard from the bridge (PlanError semantics).
     pub max_bpm_delta_ratio: f64,
 }
 
-impl<'a> Default for WindowPlanOptions<'a> {
+impl<'a, 'evidence> Default for WindowPlanOptions<'a, 'evidence> {
     fn default() -> Self {
         Self {
             recent_recipes: &[],
             enable_clean_boundary: false,
             enable_cadence_fallback: false,
+            boundary_evidence: &[],
+            tail_evidence: None,
             max_bpm_delta_ratio: 1.0,
         }
     }
@@ -1267,7 +1878,7 @@ impl<'a> Default for WindowPlanOptions<'a> {
 pub struct PlanInputs<'a> {
     pub from_analysis: &'a TrackAnalysis,
     pub to_analysis: &'a TrackAnalysis,
-    pub opts: &'a WindowPlanOptions<'a>,
+    pub opts: &'a WindowPlanOptions<'a, 'a>,
 }
 
 /// Port of chooseTransitionWindow. When cadence fallback is disabled this
@@ -1283,6 +1894,22 @@ pub fn choose_transition_window(inputs: &PlanInputs) -> WindowPlan {
     let protected_until = from_analysis.structure_map.protected_until;
     let source_exit_options = source_exits(from_analysis, protected_until);
     let entries = landing_options(to_analysis);
+
+    // Cadence dispatch (JS: opts.enableCadenceFallback === true routes here
+    // before any route classification happens).
+    if opts.enable_cadence_fallback {
+        return choose_cadence_fallback_window(
+            from_analysis,
+            to_analysis,
+            opts,
+            from_profile,
+            to_profile,
+            protected_until,
+            &source_exit_options,
+            &entries,
+            &recent_recipes,
+        );
+    }
 
     // Tempo guard (bridge-level BPM_DELTA_TOO_LARGE semantics).
     if opts.max_bpm_delta_ratio < 1.0 && from_profile.bpm > 0.0 && to_profile.bpm > 0.0 {
@@ -1327,6 +1954,8 @@ pub fn choose_transition_window(inputs: &PlanInputs) -> WindowPlan {
                     musical_compatibility: None,
                     overlap_evidence: false,
                     overlap_evidence_reasons: vec!["bpm-delta".to_string()],
+                    cadence_rejected: Vec::new(),
+                    cadence_fallback_mode: None,
                 },
                 policy,
             };
@@ -1354,14 +1983,7 @@ pub fn choose_transition_window(inputs: &PlanInputs) -> WindowPlan {
         entries.clone()
     };
     let beat_grid_trusted = trusted_grid(from_profile, to_profile, None);
-    let musical_evidence: Option<crate::musical_profile::MusicalComparison> = {
-        match (&from_profile.musical_profile, &to_profile.musical_profile) {
-            (Some(first), Some(second)) if first.confidence >= 0.55 && first.note_count >= 12.0 && second.confidence >= 0.55 && second.note_count >= 12.0 => {
-                Some(crate::musical_profile::compare_musical_profiles(first, second))
-            }
-            _ => None,
-        }
-    };
+    let musical_evidence = musical_evidence_for(from_analysis, to_analysis);
 
     if policy.route == "terminal-rescue" {
         let chosen = terminal_rescue(&TerminalRescueInput {
@@ -1389,6 +2011,8 @@ pub fn choose_transition_window(inputs: &PlanInputs) -> WindowPlan {
                 musical_compatibility: musical_evidence.map(|e| e.score),
                 overlap_evidence: false,
                 overlap_evidence_reasons: Vec::new(),
+                cadence_rejected: Vec::new(),
+                cadence_fallback_mode: None,
             },
             policy,
         };
@@ -1516,6 +2140,8 @@ pub fn choose_transition_window(inputs: &PlanInputs) -> WindowPlan {
             musical_compatibility: musical_evidence.map(|e| e.score),
             overlap_evidence: false,
             overlap_evidence_reasons: Vec::new(),
+            cadence_rejected: Vec::new(),
+            cadence_fallback_mode: None,
         },
         policy: selected_policy,
     }

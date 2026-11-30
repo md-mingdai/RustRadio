@@ -64,6 +64,25 @@ pub struct BeatMap {
     pub camelot: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub key: Option<String>,
+    /// Measured audible edges of the cached file (JS: `map.edgeEvidence`,
+    /// consumed by mineradio-bridge.js `cachedEdgeEvidence`).
+    #[serde(default, alias = "edgeEvidence", skip_serializing_if = "Option::is_none")]
+    pub edge_evidence: Option<EdgeEvidence>,
+}
+
+/// Audible-edge measurement stored alongside a beat map (JS
+/// `edgeEvidence`): where sound actually starts/ends inside the container.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct EdgeEvidence {
+    #[serde(default)]
+    pub audible_start: Option<f64>,
+    #[serde(default)]
+    pub audible_end: Option<f64>,
+    #[serde(default)]
+    pub container_end: Option<f64>,
+    #[serde(default)]
+    pub confidence: Option<f64>,
 }
 
 /// Raw beat tuple as stored in packed beat-map JSON v1.

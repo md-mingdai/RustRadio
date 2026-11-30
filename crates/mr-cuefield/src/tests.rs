@@ -111,6 +111,7 @@ fn synthetic_beat_map(duration: f64) -> BeatMap {
         }),
         camelot: None,
         key: None,
+        edge_evidence: None,
     }
 }
 
@@ -486,6 +487,8 @@ fn plan_transition_happy_path() {
         minimum_listen_until: f64::NAN,
         enable_live_end_crossfade_fallback: false,
         enable_cadence_fallback: false,
+        boundary_evidence: Vec::new(),
+        tail_evidence: None,
     };
     let result = plan_transition(&req).expect("plan should succeed");
     assert!(result.ok);
@@ -540,4 +543,313 @@ fn round_matches_js_semantics() {
     assert_eq!(round(1.2344), 1.234);
     assert_eq!(round(1.2346), 1.235);
     assert_eq!(round(0.5), 0.5);
+}
+
+// ---- cadence fallback (boundary-evidence.js + planner cadence region) ----
+
+fn transition_point(
+    kind: &str,
+    role: &str,
+    source: &str,
+    time: f64,
+    confidence: f64,
+    play_from: f64,
+    landing_at: f64,
+) -> Candidate {
+    Candidate {
+        kind: kind.to_string(),
+        role: role.to_string(),
+        source: source.to_string(),
+        time,
+        confidence,
+        play_from,
+        landing_at,
+        landing_type: if role == "entry" {
+            kind.to_string()
+        } else {
+            String::new()
+        },
+        ..Default::default()
+    }
+}
+
+/// Synthetic analysis with hand-built structure candidates and no vocals.
+fn analysis_with_transition_points(
+    duration: f64,
+    protected_until: f64,
+    exits: Vec<Candidate>,
+    entries: Vec<Candidate>,
+) -> crate::transition_window_planner::TrackAnalysis {
+    let mut analysis = minimal_analysis(duration);
+    analysis.structure_map.protected_until = protected_until;
+    analysis.structure_map.exit_candidates = exits;
+    analysis.structure_map.entry_candidates = entries;
+    analysis.structure_map.vocal_windows = Vec::new();
+    analysis
+}
+
+fn cadence_evidence(time: f64) -> crate::boundary_evidence::BoundaryEvidence {
+    crate::boundary_evidence::BoundaryEvidence {
+        time: Some(time),
+        audio_boundary_distance: Some(0.02),
+        bar_boundary_distance: Some(0.03),
+        level_before_db: Some(-10.0),
+        level_after_db: Some(-50.0),
+        confidence: Some(0.9),
+        vocal_state: "ended".to_string(),
+        sources: vec![
+            "audio-envelope".to_string(),
+            "beat-grid".to_string(),
+            "section".to_string(),
+        ],
+        ..Default::default()
+    }
+}
+
+#[test]
+fn cadence_fallback_complete_boundary() {
+    use crate::transition_window_planner::{
+        choose_transition_window, PlanInputs, WindowPlanOptions,
+    };
+
+    let from_analysis = analysis_with_transition_points(
+        100.0,
+        40.0,
+        vec![transition_point(
+            "outro",
+            "exit",
+            "structure",
+            92.0,
+            0.8,
+            0.0,
+            f64::NAN,
+        )],
+        Vec::new(),
+    );
+    let to_analysis = analysis_with_transition_points(
+        80.0,
+        0.0,
+        Vec::new(),
+        vec![transition_point(
+            "start",
+            "entry",
+            "structure",
+            0.0,
+            0.8,
+            0.0,
+            0.0,
+        )],
+    );
+    let evidence = vec![cadence_evidence(92.0)];
+    let opts = WindowPlanOptions {
+        enable_cadence_fallback: true,
+        boundary_evidence: &evidence,
+        ..WindowPlanOptions::default()
+    };
+    let plan = choose_transition_window(&PlanInputs {
+        from_analysis: &from_analysis,
+        to_analysis: &to_analysis,
+        opts: &opts,
+    });
+    let cadence = plan
+        .chosen
+        .cadence_fallback
+        .as_ref()
+        .expect("cadence fallback should be populated");
+    assert_eq!(cadence.mode, "cadence-complete");
+    assert_eq!(cadence.crossfade_duration, 0.0);
+    assert!(cadence.audible_end.is_none());
+    assert_eq!(cadence.container_end, 100.0);
+    assert_eq!(cadence.confidence, 0.9);
+    assert_eq!(plan.policy.route, "clean-boundary-handoff");
+    assert_eq!(plan.chosen.recipe_candidate.recipe, "clean-boundary-handoff");
+    assert!(!plan.chosen.timeline.is_empty());
+    assert_eq!(
+        plan.diagnostics.cadence_fallback_mode.as_deref(),
+        Some("cadence-complete")
+    );
+}
+
+#[test]
+fn cadence_trusted_full_outro_intro() {
+    use crate::transition_window_planner::{
+        choose_transition_window, PlanInputs, TailEvidence, WindowPlanOptions,
+    };
+
+    let from_analysis = analysis_with_transition_points(
+        100.0,
+        40.0,
+        vec![transition_point(
+            "outro",
+            "exit",
+            "structure",
+            90.0,
+            0.8,
+            0.0,
+            f64::NAN,
+        )],
+        Vec::new(),
+    );
+    let to_analysis = analysis_with_transition_points(
+        80.0,
+        0.0,
+        Vec::new(),
+        vec![transition_point(
+            "intro",
+            "entry",
+            "structure",
+            0.0,
+            0.8,
+            0.0,
+            2.0,
+        )],
+    );
+    let tail = TailEvidence {
+        audible_end: Some(97.0),
+        container_end: Some(100.0),
+        to_audible_start: Some(0.0),
+        requested_duration: Some(1.6),
+        from_vocal_state: "unknown".to_string(),
+        to_vocal_state: "unknown".to_string(),
+        confidence: Some(0.8),
+    };
+    let opts = WindowPlanOptions {
+        enable_cadence_fallback: true,
+        boundary_evidence: &[],
+        tail_evidence: Some(&tail),
+        ..WindowPlanOptions::default()
+    };
+    let plan = choose_transition_window(&PlanInputs {
+        from_analysis: &from_analysis,
+        to_analysis: &to_analysis,
+        opts: &opts,
+    });
+    let cadence = plan
+        .chosen
+        .cadence_fallback
+        .as_ref()
+        .expect("full outro/intro fallback should be populated");
+    assert_eq!(cadence.mode, "full-outro-intro");
+    assert_eq!(cadence.crossfade_duration, 2.0);
+    assert_eq!(cadence.confidence, 0.8);
+    assert_eq!(cadence.audible_end, Some(97.0));
+    assert_eq!(plan.chosen.recipe_candidate.recipe, "intro-outro-long-blend");
+    assert_eq!(plan.policy.entry_policy, "full-intro");
+    assert_eq!(plan.policy.overlap_class, "medium");
+    assert_eq!(plan.chosen.mix_start, 95.0);
+    assert_eq!(plan.chosen.handoff_at, 97.0);
+    assert!(plan.chosen.timeline.iter().any(|action| action.op == "handoff"));
+}
+
+#[test]
+fn cadence_end_of_track_crossfade_has_handoff() {
+    use crate::transition_window_planner::{
+        choose_transition_window, PlanInputs, TailEvidence, WindowPlanOptions,
+    };
+
+    // No exits at all -> cadence-complete and full outro/intro both bail and
+    // the end-of-track crossfade must produce an executable timeline.
+    let from_analysis = analysis_with_transition_points(100.0, 40.0, Vec::new(), Vec::new());
+    let to_analysis = analysis_with_transition_points(80.0, 0.0, Vec::new(), Vec::new());
+    let tail = TailEvidence {
+        audible_end: Some(96.0),
+        container_end: Some(100.0),
+        to_audible_start: Some(0.5),
+        requested_duration: Some(1.6),
+        from_vocal_state: "inactive".to_string(),
+        to_vocal_state: "inactive".to_string(),
+        confidence: Some(0.9),
+    };
+    let opts = WindowPlanOptions {
+        enable_cadence_fallback: true,
+        boundary_evidence: &[],
+        tail_evidence: Some(&tail),
+        ..WindowPlanOptions::default()
+    };
+    let plan = choose_transition_window(&PlanInputs {
+        from_analysis: &from_analysis,
+        to_analysis: &to_analysis,
+        opts: &opts,
+    });
+    let cadence = plan
+        .chosen
+        .cadence_fallback
+        .as_ref()
+        .expect("end-of-track crossfade should be populated");
+    assert_eq!(cadence.mode, "end-of-track-crossfade");
+    assert_eq!(cadence.crossfade_duration, 1.6);
+    assert_eq!(cadence.b_pre_roll_duration, Some(0.5));
+    assert_eq!(cadence.audible_end, Some(96.0));
+    assert_eq!(plan.policy.route, "cadence-fallback");
+    assert_eq!(plan.chosen.recipe_candidate.recipe, "end-of-track-crossfade");
+    assert_eq!(plan.chosen.mix_start, 94.4);
+    assert_eq!(plan.chosen.handoff_at, 96.0);
+    let handoff = plan
+        .chosen
+        .timeline
+        .iter()
+        .find(|action| action.op == "handoff")
+        .expect("timeline must contain a handoff");
+    assert_eq!(handoff.t, 1.6);
+    let play = plan
+        .chosen
+        .timeline
+        .iter()
+        .find(|action| action.deck == "B" && action.op == "play")
+        .expect("timeline must start the incoming deck");
+    assert_eq!(play.at, Some(0.0));
+    assert_eq!(play.t, -0.5);
+}
+
+#[test]
+fn cadence_fallback_disabled_keeps_legacy_plan() {
+    use crate::transition_window_planner::{
+        choose_transition_window, PlanInputs, WindowPlanOptions,
+    };
+
+    let from_analysis = analysis_with_transition_points(
+        100.0,
+        40.0,
+        vec![transition_point(
+            "outro",
+            "exit",
+            "structure",
+            92.0,
+            0.8,
+            0.0,
+            f64::NAN,
+        )],
+        Vec::new(),
+    );
+    let to_analysis = analysis_with_transition_points(
+        80.0,
+        0.0,
+        Vec::new(),
+        vec![transition_point(
+            "start",
+            "entry",
+            "structure",
+            0.0,
+            0.8,
+            0.0,
+            0.0,
+        )],
+    );
+    let evidence = vec![cadence_evidence(92.0)];
+    // enable_cadence_fallback defaults to false: the evidence payload is
+    // ignored and the legacy route/window planning runs unchanged.
+    let opts = WindowPlanOptions {
+        boundary_evidence: &evidence,
+        ..WindowPlanOptions::default()
+    };
+    let plan = choose_transition_window(&PlanInputs {
+        from_analysis: &from_analysis,
+        to_analysis: &to_analysis,
+        opts: &opts,
+    });
+    assert!(plan.chosen.cadence_fallback.is_none());
+    assert!(plan.diagnostics.cadence_fallback_mode.is_none());
+    assert!(plan.diagnostics.cadence_rejected.is_empty());
+    assert_ne!(plan.policy.route, "cadence-fallback");
+    assert!(!plan.chosen.technical_failure);
 }

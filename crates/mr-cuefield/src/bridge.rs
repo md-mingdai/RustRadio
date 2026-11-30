@@ -4,6 +4,11 @@
 //! recipe/score/evaluation/exit/entry/protectedUntil/timeline/mixStart/
 //! handoffAt/audibleOverlap/rejectionReasons/policy.
 //!
+//! Cadence fallback plumbing: `opts.boundaryEvidence` / `opts.tailEvidence`
+//! normalization, the enableCadenceFallback base options, and the live
+//! end-crossfade retry that re-plans once with cadence fallback enabled and
+//! tail evidence built from cached edge evidence.
+//!
 //! Error codes ported: BEATMAP_CACHE_MISS / INVALID_DURATION /
 //! BPM_DELTA_TOO_LARGE / TERMINAL_RESCUE_* surface as PlanError variants.
 
@@ -12,6 +17,7 @@ use sha1::{Digest, Sha1};
 
 use crate::adapter::{normalize_beat_map, BeatMap};
 pub use crate::adapter::ExitBias;
+use crate::boundary_evidence::{exact_known_vocal_state, BoundaryEvidence};
 use crate::contracts::{resolve_listening_floor, LANDING_TOLERANCE_SEC};
 use crate::cue_profile::{build_cue_profile, CueProfileInput};
 use crate::lrc_anchors::{parse_lrc, LrcLine};
@@ -19,7 +25,8 @@ use crate::numeric::{finite_or_null, round};
 use crate::section_candidates::analyze_section_candidates;
 use crate::structure_map::build_structure_map;
 use crate::transition_window_planner::{
-    choose_transition_window, landing_kind, WindowPlanOptions, TrackAnalysis,
+    choose_transition_window, landing_kind, CadenceFallback, TailEvidence, TrackAnalysis,
+    WindowPlan, WindowPlanOptions,
 };
 use crate::types::{Candidate, RoutePolicy, TimelineAction, TrackMeta};
 
@@ -37,6 +44,13 @@ pub struct TransitionRequest<'a> {
     pub minimum_listen_until: f64,
     pub enable_live_end_crossfade_fallback: bool,
     pub enable_cadence_fallback: bool,
+    /// Cadence boundary evidence (JS: `opts.boundaryEvidence`); consumed only
+    /// when `enable_cadence_fallback` is true.
+    pub boundary_evidence: Vec<BoundaryEvidence>,
+    /// Outgoing/incoming tail evidence (JS: `opts.tailEvidence`); consumed
+    /// only when `enable_cadence_fallback` is true (the live end crossfade
+    /// fallback builds its own from cached edge evidence).
+    pub tail_evidence: Option<TailEvidence>,
 }
 
 impl<'a> TransitionRequest<'a> {
@@ -52,6 +66,8 @@ impl<'a> TransitionRequest<'a> {
             minimum_listen_until: f64::NAN,
             enable_live_end_crossfade_fallback: false,
             enable_cadence_fallback: false,
+            boundary_evidence: Vec::new(),
+            tail_evidence: None,
         }
     }
 }
@@ -112,6 +128,23 @@ pub struct ChosenPlan {
     pub route_fallback_used: bool,
     pub technical_failure: bool,
     pub error_code: String,
+    /// Audible end of the outgoing track (JS `chosen.effectiveSourceEnd`).
+    pub effective_source_end: Option<f64>,
+    /// Present only when a cadence route produced the plan (JS
+    /// `chosen.cadenceFallback`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cadence_fallback: Option<CadenceFallback>,
+}
+
+/// Live end-crossfade retry diagnostics (JS `diagnostics.liveEndCrossfade`).
+#[derive(Debug, Clone, Serialize)]
+pub struct LiveEndCrossfadeDiagnostics {
+    /// 'preserved-current-plan' | 'end-of-track-crossfade' | '' on failure.
+    pub mode: String,
+    pub duration: Option<f64>,
+    pub pre_roll_duration: Option<f64>,
+    pub evidence_confidence: Option<f64>,
+    pub failure_code: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -143,6 +176,13 @@ pub struct PlanDiagnostics {
     pub recipe_candidates_considered: usize,
     pub rejected_windows: usize,
     pub candidate_windows: usize,
+    /// Cadence fallback summary (JS `diagnostics.cadenceFallback`; null when
+    /// no cadence route ran).
+    pub cadence_fallback: Option<CadenceFallback>,
+    /// Present only when the live end-crossfade fallback ran (JS
+    /// `diagnostics.liveEndCrossfade`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub live_end_crossfade: Option<LiveEndCrossfadeDiagnostics>,
 }
 
 fn compact_transition_point(candidate: Option<&Candidate>) -> Option<TransitionPoint> {
@@ -167,6 +207,152 @@ fn analysis_summary(analysis: &TrackAnalysis) -> AnalysisSummary {
         exit_candidate_count: analysis.structure_map.exit_candidates.len(),
         entry_candidate_count: analysis.structure_map.entry_candidates.len(),
     }
+}
+
+/// JS `finiteOrNull` on an already-typed optional number.
+fn finite_opt(value: Option<f64>) -> Option<f64> {
+    value.filter(|number| number.is_finite())
+}
+
+/// Port of mineradio-bridge.js normalizeBoundaryEvidence: compact numeric
+/// fields, exact vocal-state membership, canonical source labels.
+fn normalize_boundary_evidence(value: &[BoundaryEvidence]) -> Vec<BoundaryEvidence> {
+    value
+        .iter()
+        .take(16)
+        .map(|item| BoundaryEvidence {
+            time: finite_opt(item.time),
+            audio_boundary_distance: finite_opt(item.audio_boundary_distance),
+            bar_boundary_distance: finite_opt(item.bar_boundary_distance),
+            level_before_db: finite_opt(item.level_before_db),
+            level_after_db: finite_opt(item.level_after_db),
+            level_drop_db: finite_opt(item.level_drop_db),
+            spectral_change: finite_opt(item.spectral_change),
+            sustain_ratio: finite_opt(item.sustain_ratio),
+            silence_after_ms: finite_opt(item.silence_after_ms),
+            silence_after_db: finite_opt(item.silence_after_db),
+            confidence: finite_opt(item.confidence),
+            vocal_state: exact_known_vocal_state(&item.vocal_state),
+            sources: {
+                let mut labels: Vec<String> = Vec::new();
+                for source in &item.sources {
+                    let label = source.trim().to_lowercase();
+                    if crate::boundary_evidence::BOUNDARY_SOURCE_LABELS.contains(&label.as_str())
+                        && !labels.contains(&label)
+                    {
+                        labels.push(label);
+                    }
+                }
+                labels.truncate(5);
+                labels
+            },
+        })
+        .collect()
+}
+
+/// Port of mineradio-bridge.js normalizeTailEvidence.
+fn normalize_tail_evidence(value: &TailEvidence) -> TailEvidence {
+    TailEvidence {
+        audible_end: finite_opt(value.audible_end),
+        container_end: finite_opt(value.container_end),
+        to_audible_start: finite_opt(value.to_audible_start),
+        requested_duration: finite_opt(value.requested_duration),
+        from_vocal_state: exact_known_vocal_state(&value.from_vocal_state),
+        to_vocal_state: exact_known_vocal_state(&value.to_vocal_state),
+        confidence: finite_opt(value.confidence),
+    }
+}
+
+/// Validated edge evidence of one cached map (JS cachedEdgeEvidence).
+struct CachedEdgeEvidence {
+    audible_start: f64,
+    audible_end: f64,
+    container_end: f64,
+    confidence: f64,
+}
+
+fn cached_edge_evidence(map: &BeatMap) -> Option<CachedEdgeEvidence> {
+    let source = map.edge_evidence.as_ref()?;
+    let duration = finite_or_null(map.duration)?;
+    let audible_start = finite_opt(source.audible_start)?;
+    let audible_end = finite_opt(source.audible_end)?;
+    let container_end = finite_opt(source.container_end)?;
+    let confidence = finite_opt(source.confidence)?;
+    if duration <= 0.0
+        || audible_start < 0.0
+        || audible_start > 5.05
+        || audible_end < audible_start
+        || container_end <= 0.0
+        || audible_end > container_end + 0.05
+        || (container_end - duration).abs() > 0.5
+        || confidence < 0.5
+        || confidence > 1.0
+    {
+        return None;
+    }
+    Some(CachedEdgeEvidence {
+        audible_start,
+        audible_end: audible_end.min(container_end).min(duration),
+        container_end: container_end.min(duration),
+        confidence,
+    })
+}
+
+/// Port of mineradio-bridge.js buildLiveTailEvidence (exported in JS): tail
+/// evidence built from the measured audible edges of both cached beat maps.
+pub fn build_live_tail_evidence(from_map: &BeatMap, to_map: &BeatMap) -> Option<TailEvidence> {
+    let from = cached_edge_evidence(from_map)?;
+    let to = cached_edge_evidence(to_map)?;
+    Some(TailEvidence {
+        audible_end: Some(from.audible_end),
+        container_end: Some(from.container_end),
+        to_audible_start: Some(to.audible_start),
+        requested_duration: Some(1.6),
+        from_vocal_state: "unknown".to_string(),
+        to_vocal_state: "unknown".to_string(),
+        confidence: Some(round(from.confidence.min(to.confidence))),
+    })
+}
+
+/// Port of mineradio-bridge.js trustedExecutableWindowPlan.
+fn trusted_executable_window_plan(plan: &WindowPlan) -> bool {
+    let chosen = &plan.chosen;
+    let recipe = chosen.recipe_candidate.recipe.as_str();
+    let tier = chosen
+        .section_choice
+        .as_ref()
+        .and_then(|section| section.evaluation.as_ref())
+        .map(|evaluation| evaluation.tier.as_str())
+        .unwrap_or("");
+    let trusted_tier = ["magic", "usable", "usable_but_not_magic"].contains(&tier);
+    !chosen.technical_failure
+        && !recipe.is_empty()
+        && recipe != "technical-failure"
+        && recipe != "honest-start-fallback"
+        && trusted_tier
+        && chosen.timeline.iter().any(|action| action.op == "handoff")
+}
+
+/// Port of mineradio-bridge.js validLiveEndCrossfadeWindow.
+fn valid_live_end_crossfade_window(plan: &WindowPlan) -> bool {
+    let chosen = &plan.chosen;
+    let play: Vec<&TimelineAction> = chosen
+        .timeline
+        .iter()
+        .filter(|action| action.deck == "B" && action.op == "play")
+        .collect();
+    let duration = chosen
+        .cadence_fallback
+        .as_ref()
+        .and_then(|fallback| finite_or_null(fallback.crossfade_duration));
+    !chosen.technical_failure
+        && chosen.recipe_candidate.recipe == "end-of-track-crossfade"
+        && play.len() == 1
+        && play[0].at.and_then(finite_or_null) == Some(0.0)
+        && duration.map(|value| value > 0.0).unwrap_or(false)
+        && finite_or_null(chosen.mix_start).is_some()
+        && finite_or_null(chosen.handoff_at).is_some()
+        && chosen.handoff_at > chosen.mix_start
 }
 
 /// Analyze one side: packed beat map + LRC -> TrackAnalysis.
@@ -273,10 +459,25 @@ pub fn plan_transition(req: &TransitionRequest) -> Result<PlanResult, PlanError>
     // Entry-time cap from max_entry_time (entries beyond it are dropped).
     let max_entry_time = req.max_entry_time.max(8.0).min(32.0);
 
+    // Cadence fallback inputs (JS: baseWindowOptions carries the evidence
+    // payloads only when enableCadenceFallback is true).
+    let cadence_fallback_enabled = req.enable_cadence_fallback;
+    let boundary_evidence = if cadence_fallback_enabled {
+        normalize_boundary_evidence(&req.boundary_evidence)
+    } else {
+        Vec::new()
+    };
+    let tail_evidence = if cadence_fallback_enabled {
+        req.tail_evidence.as_ref().map(normalize_tail_evidence)
+    } else {
+        None
+    };
     let opts = WindowPlanOptions {
         recent_recipes: &req.recent_recipes,
         enable_clean_boundary: false,
-        enable_cadence_fallback: req.enable_cadence_fallback,
+        enable_cadence_fallback: cadence_fallback_enabled,
+        boundary_evidence: &boundary_evidence,
+        tail_evidence: tail_evidence.as_ref(),
         max_bpm_delta_ratio: MAX_BPM_DELTA_RATIO,
     };
     let mut to_filtered = to.clone();
@@ -290,41 +491,66 @@ pub fn plan_transition(req: &TransitionRequest) -> Result<PlanResult, PlanError>
         opts: &opts,
     });
 
-    // Live end crossfade fallback: when no trusted executable plan exists and
-    // cadence fallback is disabled, retry through terminal rescue.
-    if req.enable_live_end_crossfade_fallback && !req.enable_cadence_fallback {
-        let trusted_tier = window_plan
-            .chosen
-            .section_choice
-            .as_ref()
-            .map(|section| {
-                ["magic", "usable", "usable_but_not_magic"].contains(&section.evaluation.as_ref().map(|e| e.tier.as_str()).unwrap_or(""))
-            })
-            .unwrap_or(false);
-        let has_handoff = window_plan.chosen.timeline.iter().any(|action| action.op == "handoff");
-        if !window_plan.chosen.technical_failure && (!trusted_tier || !has_handoff) {
-            // fall through to terminal rescue policy re-plan
-            let rescue_policy = crate::transition_window_planner::terminal_rescue_policy(
-                &window_plan.policy,
-                &from.cue_profile,
-                listen_floor,
-            );
-            let rescued = crate::transition_window_planner::terminal_rescue(
-                &crate::transition_window_planner::TerminalRescueInput {
+    // Live end crossfade fallback (JS: skipped when cadence fallback is
+    // already enabled): keep a trusted executable plan, otherwise re-plan once
+    // with enableCadenceFallback: true and tail evidence from the cached edge
+    // evidence, adopting the result only when it is a valid end-of-track
+    // crossfade window.
+    let mut live_end_crossfade: Option<LiveEndCrossfadeDiagnostics> = None;
+    if req.enable_live_end_crossfade_fallback && !cadence_fallback_enabled {
+        if trusted_executable_window_plan(&window_plan) {
+            live_end_crossfade = Some(LiveEndCrossfadeDiagnostics {
+                mode: "preserved-current-plan".to_string(),
+                duration: None,
+                pre_roll_duration: None,
+                evidence_confidence: None,
+                failure_code: String::new(),
+            });
+        } else if let Some(tail) = build_live_tail_evidence(req.from, req.to) {
+            let fallback_opts = WindowPlanOptions {
+                recent_recipes: &req.recent_recipes,
+                enable_clean_boundary: false,
+                enable_cadence_fallback: true,
+                boundary_evidence: &[],
+                tail_evidence: Some(&tail),
+                max_bpm_delta_ratio: MAX_BPM_DELTA_RATIO,
+            };
+            let fallback_plan =
+                choose_transition_window(&crate::transition_window_planner::PlanInputs {
                     from_analysis: &from,
                     to_analysis: &to_filtered,
-                    from_profile: &from.cue_profile,
-                    to_profile: &to_filtered.cue_profile,
-                    protected_until: listen_floor,
-                    policy: &rescue_policy,
-                    rejected: &window_plan.rejected,
-                    entries: &crate::transition_window_planner::landing_options(&to_filtered),
-                },
-            );
-            if !rescued.technical_failure {
-                window_plan.chosen = rescued;
-                window_plan.policy = rescue_policy;
+                    opts: &fallback_opts,
+                });
+            if valid_live_end_crossfade_window(&fallback_plan) {
+                live_end_crossfade = Some(LiveEndCrossfadeDiagnostics {
+                    mode: "end-of-track-crossfade".to_string(),
+                    duration: fallback_plan
+                        .chosen
+                        .cadence_fallback
+                        .as_ref()
+                        .and_then(|fallback| finite_or_null(fallback.crossfade_duration)),
+                    pre_roll_duration: finite_or_null(fallback_plan.chosen.pre_roll_duration),
+                    evidence_confidence: tail.confidence.and_then(finite_or_null),
+                    failure_code: String::new(),
+                });
+                window_plan = fallback_plan;
+            } else {
+                live_end_crossfade = Some(LiveEndCrossfadeDiagnostics {
+                    mode: String::new(),
+                    duration: None,
+                    pre_roll_duration: None,
+                    evidence_confidence: tail.confidence.and_then(finite_or_null),
+                    failure_code: "UNEXPECTED_FALLBACK_RECIPE".to_string(),
+                });
             }
+        } else {
+            live_end_crossfade = Some(LiveEndCrossfadeDiagnostics {
+                mode: String::new(),
+                duration: None,
+                pre_roll_duration: None,
+                evidence_confidence: None,
+                failure_code: "EDGE_EVIDENCE_UNAVAILABLE".to_string(),
+            });
         }
     }
 
@@ -368,6 +594,8 @@ pub fn plan_transition(req: &TransitionRequest) -> Result<PlanResult, PlanError>
         route_fallback_used: selected.route_fallback_used,
         technical_failure,
         error_code: selected.error_code.clone(),
+        effective_source_end: finite_or_null(selected.effective_source_end),
+        cadence_fallback: selected.cadence_fallback.clone(),
     };
 
     // Lyric link diagnostics.
@@ -423,6 +651,8 @@ pub fn plan_transition(req: &TransitionRequest) -> Result<PlanResult, PlanError>
             recipe_candidates_considered: window_plan.diagnostics.recipe_candidates_considered,
             rejected_windows: window_plan.rejected.len(),
             candidate_windows: window_plan.candidates.len(),
+            cadence_fallback: selected.cadence_fallback.clone(),
+            live_end_crossfade,
         },
     })
 }
