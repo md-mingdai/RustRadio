@@ -179,6 +179,35 @@ async fn run() -> Result<()> {
             app.ui.playing = true;
             app.load_lyrics_text(LYRICS3D_DEMO);
             app.ui.lyric_timing_offset = 9.6;
+            // Diagnostic: rasterize the active line exactly like the stage
+            // does and save the mask, so CI proves the CPU text pipeline has
+            // ink even when the 3D stage looks blank.
+            if let Some(dir) = Path::new(&out).parent() {
+                let _ = std::fs::create_dir_all(dir);
+                let raster = mr_scene::text::TextRaster::new();
+                let mut canvas = mr_scene::text::AlphaCanvas::new(512, 176);
+                raster.draw_centered(
+                    &mut canvas,
+                    "把心跳交给这一段旋律",
+                    96.0,
+                    0.0,
+                    256.0,
+                    133.0,
+                    1.0,
+                    750.0,
+                );
+                let ink = canvas.data.iter().filter(|v| **v > 0.25).count();
+                tracing::info!(ink, "lyrics3d mask diagnostics");
+                if let Ok(file) = std::fs::File::create(dir.join("lyrics3d-mask-debug.png")) {
+                    let mut encoder =
+                        png::Encoder::new(std::io::BufWriter::new(file), 512, 176);
+                    encoder.set_color(png::ColorType::Grayscale);
+                    encoder.set_depth(png::BitDepth::Eight);
+                    if let Ok(mut writer) = encoder.write_header() {
+                        let _ = writer.write_image_data(&canvas.to_u8());
+                    }
+                }
+            }
         }
         other => anyhow::bail!("unknown scenario: {other}"),
     }

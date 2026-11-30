@@ -389,6 +389,22 @@ impl LyricStage {
             }
             let glow = blur(&mask, 3, 5);
             let read = halo(&mask);
+            let ink = mask.data.iter().filter(|v| **v > 0.25).count();
+            if self.rows.is_empty() {
+                // Diagnostic: the shots job logs this to prove the CPU text
+                // pipeline produced ink (and how wide the measured row is).
+                tracing::info!(
+                    width,
+                    height,
+                    measure,
+                    ink,
+                    text = %row.text,
+                    "lyric row mask rasterized"
+                );
+            }
+            if ink == 0 {
+                tracing::warn!(text = %row.text, "lyric row mask is empty");
+            }
 
             let mask_tex = upload_mask(device, queue, "mr.lyrics.mask", width, height, &mask.to_u8());
             let read_tex = upload_mask(device, queue, "mr.lyrics.read", width, height, &read.to_u8());
@@ -533,6 +549,15 @@ impl LyricStage {
     pub fn render(&mut self, pass: &mut wgpu::RenderPass<'_>) {
         if self.draw_items.is_empty() {
             return;
+        }
+        static DIAG: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        if !DIAG.swap(true, std::sync::atomic::Ordering::Relaxed) {
+            tracing::info!(
+                items = self.draw_items.len(),
+                rows = self.rows.len(),
+                now = self.last_now,
+                "lyric stage render"
+            );
         }
         pass.set_vertex_buffer(0, self.vbo.slice(..));
         pass.set_index_buffer(self.ibo.slice(..), wgpu::IndexFormat::Uint16);
