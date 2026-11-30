@@ -78,12 +78,8 @@ pub(crate) fn spawn_plan(from: PlanSide, to: PlanSide) -> Receiver<Result<PlanRe
 }
 
 fn plan_blocking(from: PlanSide, to: PlanSide) -> Result<PlanResult, String> {
-    let (from_samples, from_rate) =
-        mr_audio::decode_bytes((*from.bytes).clone()).map_err(|e| format!("解码当前曲目失败：{e}"))?;
-    let from_analysis = mr_audio::beat::analyze_beats(&from_samples, from_rate);
-    let (to_samples, to_rate) =
-        mr_audio::decode_bytes((*to.bytes).clone()).map_err(|e| format!("解码下一曲失败：{e}"))?;
-    let to_analysis = mr_audio::beat::analyze_beats(&to_samples, to_rate);
+    let from_analysis = analyze_with_cache(&from.track, &from.bytes)?;
+    let to_analysis = analyze_with_cache(&to.track, &to.bytes)?;
 
     let from_map = beat_map_from(&from_analysis, &from.track);
     let to_map = beat_map_from(&to_analysis, &to.track);
@@ -107,9 +103,60 @@ fn plan_blocking(from: PlanSide, to: PlanSide) -> Result<PlanResult, String> {
     plan_transition(&req).map_err(|err| format!("规划失败：{err:?}"))
 }
 
+/// On-disk beat-analysis cache (the original keeps one too): keyed by
+/// source + track id under `<config>/RustRadio/beats/`. A corrupt or
+/// mismatched entry simply falls through to a fresh analysis.
+fn beat_cache_path(track: &mr_providers::Track) -> Option<std::path::PathBuf> {
+    let dir = crate::persist::config_dir()?.join("beats");
+    let key: String = track
+        .id
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+        .collect();
+    if key.is_empty() {
+        return None;
+    }
+    Some(dir.join(format!(
+        "{}-{key}.json",
+        track.source.tag().to_ascii_lowercase()
+    )))
+}
+
+/// Decodes + analyzes a side's bytes, reusing the cached analysis when the
+/// file already has one.
+fn analyze_with_cache(
+    track: &mr_providers::Track,
+    bytes: &Arc<Vec<u8>>,
+) -> Result<mr_audio::beat::BeatAnalysis, String> {
+    let path = beat_cache_path(track);
+    if let Some(path) = &path {
+        if let Ok(text) = std::fs::read_to_string(path) {
+            if let Ok(cached) = serde_json::from_str::<mr_audio::beat::BeatAnalysis>(&text) {
+                tracing::info!(path = %path.display(), "beat map cache hit");
+                return Ok(cached);
+            }
+        }
+    }
+    let (samples, rate) =
+        mr_audio::decode_bytes((**bytes).clone()).map_err(|e| format!("解码失败：{e}"))?;
+    let analysis = mr_audio::beat::analyze_beats(&samples, rate);
+    if let Some(path) = &path {
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        if let Ok(json) = serde_json::to_string(&analysis) {
+            if let Err(err) = std::fs::write(path, json) {
+                tracing::warn!(?err, path = %path.display(), "beat map cache write failed");
+            } else {
+                tracing::info!(path = %path.display(), "beat map cached");
+            }
+        }
+    }
+    Ok(analysis)
+}
+
 /// Converts the offline analysis into the planner's packed beat map.
-pub(crate) fn beat_map_from(
-    analysis: &mr_audio::beat::BeatAnalysis,
+pub(crate) fn beat_map_from(    analysis: &mr_audio::beat::BeatAnalysis,
     track: &mr_providers::Track,
 ) -> BeatMap {
     BeatMap {
