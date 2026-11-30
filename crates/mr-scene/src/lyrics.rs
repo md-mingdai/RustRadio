@@ -856,7 +856,11 @@ fn build_grid() -> (Vec<LyricVertex>, Vec<u16>) {
             let u = x as f32 / GRID_X as f32;
             let v = y as f32 / GRID_Y as f32;
             verts.push(LyricVertex {
-                pos: [u - 0.5, v - 0.5, 0.0],
+                // The scene projection mirrors X relative to the egui overlay
+                // (verified by the CI screenshots: unflipped planes render
+                // mirrored text). Negating the plane X puts uv.x = 1 (the
+                // texture's right edge) on screen-right.
+                pos: [0.5 - u, v - 0.5, 0.0],
                 uv: [u, v],
             });
         }
