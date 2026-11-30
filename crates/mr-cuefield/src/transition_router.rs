@@ -149,9 +149,8 @@ pub fn classify_transition_route(opts: &RouterOptions) -> RoutePolicy {
         return terminal_policy(protected_ratio, vec!["invalid-bpm"], base_metrics);
     }
 
-    let exit = choose_exit(exits);
     let entry = choose_entry(entries);
-    let (Some((exit, exit_time)), Some((entry, _))) = (exit, entry) else {
+    let (Some((_, exit_time)), Some((entry, _))) = (choose_exit(exits), entry) else {
         return terminal_policy(protected_ratio, vec!["missing-structure"], base_metrics);
     };
 
@@ -167,7 +166,7 @@ pub fn classify_transition_route(opts: &RouterOptions) -> RoutePolicy {
     ]);
     let from_energy = from_bar.and_then(|b| finite(b.energy));
     let to_energy = to_bar.and_then(|b| finite(b.energy));
-    let (Some(from_bar), Some(to_bar), Some(from_snap), Some(to_snap), Some(from_energy), Some(to_energy)) =
+    let (Some(_from_bar), Some(_to_bar), Some(from_snap), Some(to_snap), Some(from_energy), Some(to_energy)) =
         (from_bar, to_bar, from_snap, to_snap, from_energy, to_energy)
     else {
         return terminal_policy(protected_ratio, vec!["missing-analysis"], base_metrics);

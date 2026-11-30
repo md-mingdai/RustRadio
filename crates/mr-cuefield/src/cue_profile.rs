@@ -3,7 +3,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::numeric::{average, clamp01, finite_or, round, round_digits};
+use crate::numeric::{average, finite_or, round, round_digits};
 use crate::types::{
     AudioMetrics, Bar, Beat, CuePoints, CueProfile, Downbeat, GridQuality, Phrase, ProfileWindows,
     TrackMeta, Window,

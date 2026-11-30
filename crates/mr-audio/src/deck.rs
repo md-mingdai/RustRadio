@@ -110,12 +110,6 @@ pub enum DeckId {
 }
 
 impl DeckId {
-    pub(crate) fn index(self) -> usize {
-        match self {
-            Self::A => 0,
-            Self::B => 1,
-        }
-    }
 }
 
 /// Biquad kinds the deck chain supports, mirroring the WebAudio nodes of the

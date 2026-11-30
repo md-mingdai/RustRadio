@@ -1982,7 +1982,6 @@ pub fn choose_transition_window(inputs: &PlanInputs) -> WindowPlan {
     } else {
         entries.clone()
     };
-    let beat_grid_trusted = trusted_grid(from_profile, to_profile, None);
     let musical_evidence = musical_evidence_for(from_analysis, to_analysis);
 
     if policy.route == "terminal-rescue" {

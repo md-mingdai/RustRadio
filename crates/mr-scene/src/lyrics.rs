@@ -130,9 +130,13 @@ struct LyricVertex {
 struct RowGpu {
     uniform: wgpu::Buffer,
     bind_group: wgpu::BindGroup,
+    /// The bind group holds the views; these fields keep the textures alive
+    /// (and give the readback diagnostic a handle on the first row's mask).
+    _mask_tex: wgpu::Texture,
+    _read_tex: wgpu::Texture,
+    _glow_tex: wgpu::Texture,
+    /// Separate handle for the readback diagnostic.
     mask_tex: wgpu::Texture,
-    read_tex: wgpu::Texture,
-    glow_tex: wgpu::Texture,
     /// `text_min` / `text_max` in UV space (padding excluded).
     text_min: f32,
     text_max: f32,
@@ -458,26 +462,11 @@ impl LyricStage {
             }
             let glow = blur(&mask, 3, 5);
             let read = halo(&mask);
-            // The scene pass composites X-mirrored relative to the egui layer
-            // (verified with CI screenshots: geometry flips cancel through the
-            // front-face uv branch), so the row textures are stored mirrored
-            // and the visible text reads left-to-right.
+            // Row textures are stored mirrored (see `mirror_canvas`).
             let mask = mirror_canvas(&mask);
             let read = mirror_canvas(&read);
             let glow = mirror_canvas(&glow);
             let ink = mask.data.iter().filter(|v| **v > 0.25).count();
-            if self.rows.is_empty() {
-                // Diagnostic: the shots job logs this to prove the CPU text
-                // pipeline produced ink (and how wide the measured row is).
-                tracing::info!(
-                    width,
-                    height,
-                    measure,
-                    ink,
-                    text = %row.text,
-                    "lyric row mask rasterized"
-                );
-            }
             if ink == 0 {
                 tracing::warn!(text = %row.text, "lyric row mask is empty");
             }
@@ -528,9 +517,10 @@ impl LyricStage {
             self.rows.push(RowGpu {
                 uniform,
                 bind_group,
+                _mask_tex: mask_tex.clone(),
+                _read_tex: read_tex,
+                _glow_tex: glow_tex,
                 mask_tex,
-                read_tex,
-                glow_tex,
                 // Padding is symmetric, so the sweep range is unchanged by the
                 // mirror.
                 text_min: pad_uv,
@@ -627,15 +617,6 @@ impl LyricStage {
     pub fn render(&mut self, pass: &mut wgpu::RenderPass<'_>) {
         if self.draw_items.is_empty() {
             return;
-        }
-        static DIAG: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-        if !DIAG.swap(true, std::sync::atomic::Ordering::Relaxed) {
-            tracing::info!(
-                items = self.draw_items.len(),
-                rows = self.rows.len(),
-                now = self.last_now,
-                "lyric stage render"
-            );
         }
         pass.set_vertex_buffer(0, self.vbo.slice(..));
         pass.set_index_buffer(self.ibo.slice(..), wgpu::IndexFormat::Uint16);

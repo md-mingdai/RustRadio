@@ -697,10 +697,6 @@ fn panel(painter: &egui::Painter, rect: Rect, radius: u8, fill: Color32) {
     );
 }
 
-fn glass_fill() -> Color32 {
-    Color32::from_rgba_unmultiplied(7, 9, 12, 214)
-}
-
 fn interact(ui: &mut egui::Ui, rect: Rect, id: &str, sense: Sense) -> egui::Response {
     ui.interact(rect, egui::Id::new(("mineradio", id)), sense)
 }

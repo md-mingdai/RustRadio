@@ -982,16 +982,6 @@ impl CallbackTrait for SceneCallback {
                     res.lyric_stage.set_payload(device, queue, payload);
                     res.lyric_stage.update(queue, payload, vp);
                     res.lyric_stage.render(&mut pass);
-                    static LYRIC_DIAG: std::sync::atomic::AtomicBool =
-                        std::sync::atomic::AtomicBool::new(false);
-                    if !LYRIC_DIAG.swap(true, std::sync::atomic::Ordering::Relaxed) {
-                        tracing::info!(
-                            rows = payload.rows.len(),
-                            opacity = payload.opacity,
-                            now = payload.now,
-                            "scene received lyric payload"
-                        );
-                    }
                 }
             }
         }

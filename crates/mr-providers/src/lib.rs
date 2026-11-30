@@ -883,27 +883,6 @@ impl Netease {
         Err(anyhow!("该歌曲暂无可播放音源（可能需要登录或会员）"))
     }
 
-    async fn download_cover(&self, url: &str) -> Result<Vec<u8>> {
-        let resp = self
-            .http
-            .get(url)
-            .header("Referer", "https://music.163.com/")
-            .send()
-            .await
-            .context("download cover")?
-            .error_for_status()
-            .context("cover HTTP status")?;
-        let bytes = resp.bytes().await.context("read cover body")?;
-        if bytes.len() < 256 || bytes.len() > 12 * 1024 * 1024 {
-            return Err(anyhow!("cover size out of range"));
-        }
-        Ok(bytes.to_vec())
-    }
-
-    async fn download(&self, url: &str) -> Result<Vec<u8>> {
-        self.download_with(url, "https://music.163.com/").await
-    }
-
     async fn download_with(&self, url: &str, referer: &str) -> Result<Vec<u8>> {
         let resp = self
             .http
