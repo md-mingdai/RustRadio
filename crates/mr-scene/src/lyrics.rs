@@ -865,13 +865,17 @@ fn build_grid() -> (Vec<LyricVertex>, Vec<u16>) {
     for y in 0..GRID_Y {
         for x in 0..GRID_X {
             let i = y * nx + x;
+            // Winding: the scene camera sits on the plane's +Z side and the
+            // stage may not be culled, but `front_facing` still picks which
+            // uv branch the shaders use. This order makes the camera-facing
+            // side the front face so the text is not mirrored.
             indices.extend_from_slice(&[
                 i as u16,
-                (i + 1) as u16,
                 (i + nx) as u16,
                 (i + 1) as u16,
+                (i + 1) as u16,
+                (i + nx) as u16,
                 (i + nx + 1) as u16,
-                (i + nx) as u16,
             ]);
         }
     }
