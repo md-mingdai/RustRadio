@@ -177,8 +177,22 @@ async fn run() -> Result<()> {
             app.force_main();
             app.ui.home = false;
             app.ui.playing = true;
-            app.load_lyrics_text(LYRICS3D_DEMO);
-            app.ui.lyric_timing_offset = 9.6;
+            if std::env::var("MR_SHOT_LYRIC2D").is_ok() {
+                // 2D-only variant: feed the egui fallback directly so the
+                // screenshot shows which path produced which pixels.
+                app.ui.lyrics = LYRICS3D_DEMO
+                    .lines()
+                    .filter_map(|l| {
+                        let rest = l.strip_prefix("[00:00.00]")?;
+                        Some(rest.to_string())
+                    })
+                    .collect();
+                app.ui.lyric_index = 3;
+                app.ui.lyrics_active = true;
+            } else {
+                app.load_lyrics_text(LYRICS3D_DEMO);
+                app.ui.lyric_timing_offset = 9.6;
+            }
             // Diagnostic: rasterize the active line exactly like the stage
             // does and save the mask, so CI proves the CPU text pipeline has
             // ink even when the 3D stage looks blank.

@@ -69,6 +69,9 @@ jobs:
               --scenario lyrics3d --size 1600x900 --time "$t" \
               --out "out/lyrics3d-$t.png"
           done
+          MR_SHOT_LYRIC2D=1 cargo run --release --locked -p mr-shot -- \
+            --scenario lyrics3d --size 1600x900 --time 2.4 \
+            --out out/lyrics3d-2donly.png
 
       - uses: actions/upload-artifact@v4
         if: always()
