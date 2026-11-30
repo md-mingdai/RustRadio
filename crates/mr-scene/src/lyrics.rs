@@ -856,14 +856,20 @@ fn halo(canvas: &AlphaCanvas) -> AlphaCanvas {
     out
 }
 
-/// Horizontal mirror of a coverage canvas (see the comment in `set_payload`).
+/// Horizontal+vertical mirror of a coverage canvas. The scene pass composites
+/// the stage mirrored in X relative to the egui layer, and the camera-facing
+/// plane face is determined by the V-flipped grid winding; both axes are
+/// mirrored at rasterization time so the visible text is upright and reads
+/// left-to-right (empirically settled via CI screenshot probes).
 fn mirror_canvas(canvas: &AlphaCanvas) -> AlphaCanvas {
     let width = canvas.width as usize;
+    let height = canvas.height as usize;
     let mut out = AlphaCanvas::new(canvas.width, canvas.height);
-    for y in 0..canvas.height as usize {
-        let row = y * width;
+    for y in 0..height {
+        let src_row = (height - 1 - y) * width;
+        let dst_row = y * width;
         for x in 0..width {
-            out.data[row + x] = canvas.data[row + (width - 1 - x)];
+            out.data[dst_row + x] = canvas.data[src_row + (width - 1 - x)];
         }
     }
     out
@@ -882,7 +888,7 @@ fn build_grid() -> (Vec<LyricVertex>, Vec<u16>) {
                 // (verified by the CI screenshots: unflipped planes render
                 // mirrored text). Negating the plane X puts uv.x = 1 (the
                 // texture's right edge) on screen-right.
-                pos: [0.5 - u, v - 0.5, 0.0],
+                pos: [0.5 - u, 0.5 - v, 0.0],
                 uv: [u, v],
             });
         }
