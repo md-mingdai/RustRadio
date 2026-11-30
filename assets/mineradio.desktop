@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Mineradio
+GenericName=Music Player
+Comment=Immersive music player (Rust rewrite)
+Exec=mineradio
+Icon=mineradio
+Terminal=false
+Categories=AudioVideo;Audio;Player;
+Keywords=music;player;lyrics;radio;
+StartupWMClass=mineradio

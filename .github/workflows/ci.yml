@@ -81,6 +81,13 @@ jobs:
         continue-on-error: true
         run: cargo run -p mr-providers --example qishui_smoke
 
+      - name: qishui browser feature check (advisory)
+        continue-on-error: true
+        run: |
+          LOCK=""
+          [ -f Cargo.lock ] && LOCK="--locked"
+          cargo check -p mr-providers --features qishui-browser $LOCK
+
       - name: clippy (advisory)
         continue-on-error: true
         run: |

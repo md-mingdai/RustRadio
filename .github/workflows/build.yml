@@ -103,10 +103,12 @@ jobs:
         if: matrix.pkg == 'tar.gz'
         shell: bash
         run: |
-          mkdir -p dist
-          tar -czf "dist/RustRadio-${{ matrix.name }}.tar.gz" \
-            -C target/release mineradio mr-shot
-          cp LICENSE NOTICE.md README.md dist/ 2>/dev/null || true
+          mkdir -p dist pkg
+          cp target/release/mineradio target/release/mr-shot pkg/
+          cp assets/mineradio.desktop pkg/ 2>/dev/null || true
+          cp assets/icon.png pkg/mineradio.png 2>/dev/null || true
+          cp LICENSE NOTICE.md README.md pkg/ 2>/dev/null || true
+          tar -czf "dist/RustRadio-${{ matrix.name }}.tar.gz" -C pkg .
 
       - name: package (windows)
         if: matrix.pkg == 'zip'
@@ -117,6 +119,17 @@ jobs:
             -Path target/release/mineradio.exe, target/release/mr-shot.exe, `
                   LICENSE, NOTICE.md, README.md `
             -DestinationPath "dist/RustRadio-${{ matrix.name }}.zip"
+
+      - name: installer (windows x64, Inno Setup)
+        if: matrix.name == 'windows-x64'
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (Test-Path $iscc) {
+            & $iscc installer\rustradio.iss
+          } else {
+            Write-Host "Inno Setup not found; skipping installer"
+          }
 
       - uses: actions/upload-artifact@v4
         with:

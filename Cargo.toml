@@ -3,7 +3,9 @@ resolver = "3"
 members = ["crates/mr-scene", "crates/mr-audio", "crates/mr-providers", "crates/mr-app", "crates/mr-shot", "crates/mr-cuefield"]
 
 [workspace.package]
-version = "0.1.0"
+# Matches the Mineradio release the UI is a faithful port of; the update check
+# compares this against the latest release tag.
+version = "2.2.0"
 edition = "2024"
 rust-version = "1.95"
 license = "GPL-3.0-only"

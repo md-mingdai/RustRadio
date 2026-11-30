@@ -14,3 +14,7 @@ bytemuck.workspace = true
 glam.workspace = true
 tracing.workspace = true
 anyhow.workspace = true
+# CPU glyph rasterization for the 3D lyric stage (CFF/OTF outlines via
+# ttf-parser). Ab_glyph 0.2 is already in the workspace lockfile through
+# sctk-adwaita, so this resolves without new transitive dependencies.
+ab_glyph = "0.2"

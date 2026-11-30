@@ -64,6 +64,11 @@ jobs:
             --scenario skull --size 1600x900 --time 3.2 --out out/skull-3.2.png
           cargo run --release --locked -p mr-shot -- \
             --scenario lyrics --size 1600x900 --time 3.2 --out out/lyrics-3.2.png
+          for t in 0.6 2.4 5.1; do
+            cargo run --release --locked -p mr-shot -- \
+              --scenario lyrics3d --size 1600x900 --time "$t" \
+              --out "out/lyrics3d-$t.png"
+          done
 
       - uses: actions/upload-artifact@v4
         if: always()
