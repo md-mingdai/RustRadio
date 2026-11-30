@@ -124,6 +124,9 @@ pub struct UiState {
     pub lyrics: Vec<String>,
     pub lyric_index: usize,
     pub lyrics_active: bool,
+    /// The 3D scene stage is rendering the current lyric sheet; the 2D egui
+    /// fallback then hides itself (desktop lyrics keep using it).
+    pub lyrics_3d_active: bool,
     pub seek_active: bool,
     pub lyric_timing_offset: f32,
     pub lyric_timing_open: bool,
@@ -221,6 +224,7 @@ impl UiState {
             lyrics: Vec::new(),
             lyric_index: 0,
             lyrics_active: false,
+            lyrics_3d_active: false,
             seek_active: false,
             lyric_timing_offset: 0.0,
             lyric_timing_open: false,
@@ -486,7 +490,7 @@ pub fn draw(ui: &mut egui::Ui, s: &mut UiState) {
     }
 
     let lyrics_stage = s.lyric_stage_mix.value();
-    if !s.lyrics.is_empty() && lyrics_stage > 0.01 {
+    if !s.lyrics_3d_active && !s.lyrics.is_empty() && lyrics_stage > 0.01 {
         let p = painter_alpha(&painter, lyrics_stage);
         draw_lyrics(&p, s, full, now);
     }

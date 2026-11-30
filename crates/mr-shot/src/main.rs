@@ -10,6 +10,16 @@ fn main() -> Result<()> {
     pollster::block_on(run())
 }
 
+/// Fixed lyric sheet for the `lyrics3d` scenario (timings chosen so the
+/// 9.6 s clock lands inside the fourth line).
+const LYRICS3D_DEMO: &str = "[00:00.00]穿过城市的灯火
+[00:03.20]夜色落在车窗上
+[00:06.40]我们沿着风的方向
+[00:09.20]把心跳交给这一段旋律
+[00:12.40]让世界慢一点
+[00:15.60]直到星光落满肩头
+";
+
 async fn run() -> Result<()> {
     let mut out = String::from("out/m0-splash.png");
     let mut width: u32 = 1600;
@@ -159,6 +169,16 @@ async fn run() -> Result<()> {
             ];
             app.ui.lyric_index = 3;
             app.ui.lyrics_active = true;
+        }
+        "lyrics3d" => {
+            // Drives the real parse -> payload -> wgpu stage path with a fixed
+            // LRC; the timing offset parks the karaoke clock mid-line so the
+            // screenshot shows a partially swept active line plus context.
+            app.force_main();
+            app.ui.home = false;
+            app.ui.playing = true;
+            app.load_lyrics_text(LYRICS3D_DEMO);
+            app.ui.lyric_timing_offset = 9.6;
         }
         other => anyhow::bail!("unknown scenario: {other}"),
     }

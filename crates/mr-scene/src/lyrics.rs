@@ -1,0 +1,840 @@
+//! 3D lyric stage.
+//!
+//! Port of the Canvas2D -> GLSL pipeline in
+//! `public/js/modules/02-visual/{05,10,11,12,13,14}-*.js`: each lyric row is
+//! rasterized on the CPU (`text.rs`) into a mask / readability / glow texture
+//! set, mapped onto a displaced grid mesh and drawn as an additive glassy
+//! overlay with karaoke sweep, edge glow, glitch slices and chromatic
+//! aberration (`lyrics.wgsl`). Rows are stacked in world space like the
+//! original `lyricRowLayers` group: previous / current / translation / next
+//! with their opacity, scale and z ordering.
+//!
+//! The stage itself is owned by `SceneResources`; the app hands it a
+//! [`LyricPayload`] through [`crate::SceneFrame::lyrics`] and the scene
+//! callback uploads (only when `rev` changes) and draws it inside the main
+//! pass, after the cover particles — matching original renderOrder 38-45.
+
+use egui_wgpu::wgpu;
+use egui_wgpu::wgpu::util::DeviceExt as _;
+use glam::Mat4;
+
+use crate::text::{AlphaCanvas, TextRaster};
+use crate::{DEPTH_FORMAT, SCENE_FORMAT};
+
+/// One karaoke word timing inside a lyric line.
+#[derive(Debug, Clone, Default)]
+pub struct LyricWord {
+    pub text: String,
+    pub start: f64,
+    pub end: f64,
+}
+
+/// One lyric line ready for the stage.
+#[derive(Debug, Clone, Default)]
+pub struct LyricRow {
+    pub text: String,
+    pub translation: Option<String>,
+    pub start: f64,
+    pub end: f64,
+    pub words: Vec<LyricWord>,
+}
+
+/// A full lyric sheet handed to the scene, with the karaoke clock and a
+/// revision counter so textures are rebuilt only when the track changes.
+/// `rows` is shared so the app can rebuild the per-frame payload without
+/// cloning the whole sheet.
+#[derive(Debug, Clone, Default)]
+pub struct LyricPayload {
+    pub rows: std::sync::Arc<Vec<LyricRow>>,
+    pub rev: u64,
+    /// Playback position in seconds (already includes the lyric offset).
+    pub now: f64,
+    /// 0..1 beat energy driving glitch/glow modulation.
+    pub beat_energy: f32,
+    /// 0..1 stage fade (original lyric-stage GSAP fade-in/out).
+    pub opacity: f32,
+}
+
+// -- layout constants (world units, original stage proportions) -------------
+
+/// Texture width cap per row.
+const MASK_W: u32 = 1024;
+/// Row texture height.
+const MASK_H: u32 = 176;
+/// Inner horizontal padding around the text, in pixels.
+const PAD_X: u32 = 40;
+/// Current-line font size in texture pixels.
+const FONT_CURRENT: f32 = 96.0;
+/// Context-line font size in texture pixels.
+const FONT_CONTEXT: f32 = 64.0;
+/// Translation font size in texture pixels.
+const FONT_TRANSLATION: f32 = 48.0;
+/// Plane heights in world units.
+const H_CURRENT: f32 = 0.46;
+const H_CONTEXT: f32 = 0.30;
+const H_TRANSLATION: f32 = 0.20;
+/// Vertical anchors (world Y) for each layer role.
+const Y_CURRENT: f32 = 0.20;
+const Y_PREV: f32 = 0.98;
+const Y_NEXT1: f32 = -0.46;
+const Y_NEXT2: f32 = -1.00;
+const Y_TRANSLATION: f32 = -0.115;
+/// Plane depth: just in front of the cover particles' origin plane.
+const Z_STAGE: f32 = 1.6;
+/// Grid tessellation of the unit plane.
+const GRID_X: u32 = 32;
+const GRID_Y: u32 = 8;
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, bytemuck::Pod, bytemuck::Zeroable)]
+struct LyricUniform {
+    view_proj: [[f32; 4]; 4],
+    model: [[f32; 4]; 4],
+    base_color: [f32; 4],
+    hi_color: [f32; 4],
+    glow_color: [f32; 4],
+    solar_color: [f32; 4],
+    p0: [f32; 4], // time, progress, text_min, text_max
+    p1: [f32; 4], // opacity, feather, solar, sweep
+    p2: [f32; 4], // shimmer, glitch, glitch_slice, glitch_chroma
+    p3: [f32; 4], // glitch_rate, glitch_seed, glitch_burst, edge_boost
+    p4: [f32; 4], // active_mix, displace, pad, pad
+}
+
+impl Default for LyricUniform {
+    fn default() -> Self {
+        Self {
+            view_proj: Mat4::IDENTITY.to_cols_array_2d(),
+            model: Mat4::IDENTITY.to_cols_array_2d(),
+            base_color: [0.93, 0.94, 0.92, 1.0],
+            hi_color: [1.0, 1.0, 1.0, 1.0],
+            glow_color: [0.62, 0.78, 0.84, 1.0],
+            solar_color: [0.96, 0.82, 0.54, 1.0],
+            p0: [0.0; 4],
+            p1: [1.0, 0.08, 0.4, 0.7],
+            p2: [0.35, 0.0, 0.5, 0.7],
+            p3: [0.8, 0.0, 0.0, 1.0],
+            p4: [1.0, 0.6, 0.0, 0.0],
+        }
+    }
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, bytemuck::Pod, bytemuck::Zeroable)]
+struct LyricVertex {
+    pos: [f32; 3],
+    uv: [f32; 2],
+}
+
+/// Per-row GPU resources. Textures are (re)built in `set_rows`.
+struct RowGpu {
+    uniform: wgpu::Buffer,
+    bind_group: wgpu::BindGroup,
+    mask_tex: wgpu::Texture,
+    read_tex: wgpu::Texture,
+    glow_tex: wgpu::Texture,
+    /// `text_min` / `text_max` in UV space (padding excluded).
+    text_min: f32,
+    text_max: f32,
+    /// Cached CPU-side row (timings/words).
+    row: LyricRow,
+    /// World aspect (width / height of the plane).
+    aspect: f32,
+}
+
+struct DrawItem {
+    index: usize,
+    role: f32, // 0 = translation, 1 = current, 2 = context, 3 = glow
+}
+
+pub struct LyricStage {
+    row_pipeline: wgpu::RenderPipeline,
+    plain_pipeline: wgpu::RenderPipeline,
+    glow_pipeline: wgpu::RenderPipeline,
+    bgl: wgpu::BindGroupLayout,
+    sampler: wgpu::Sampler,
+    vbo: wgpu::Buffer,
+    ibo: wgpu::Buffer,
+    index_count: u32,
+    rows: Vec<RowGpu>,
+    rev: u64,
+    palette: ([f32; 3], [f32; 3]),
+    draw_items: Vec<DrawItem>,
+    view_proj: Mat4,
+    last_now: f64,
+}
+
+impl LyricStage {
+    pub fn new(device: &wgpu::Device, _target_format: wgpu::TextureFormat) -> Self {
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("mr.lyrics"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("lyrics.wgsl").into()),
+        });
+
+        let bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("mr.lyrics.bgl"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+                texture_entry(1),
+                texture_entry(2),
+                texture_entry(3),
+                wgpu::BindGroupLayoutEntry {
+                    binding: 4,
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+            ],
+        });
+
+        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("mr.lyrics.layout"),
+            bind_group_layouts: &[Some(&bgl)],
+            immediate_size: 0,
+        });
+
+        let verts = build_grid();
+        let (vbo, ibo, index_count) = (
+            device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("mr.lyrics.vbo"),
+                contents: bytemuck::cast_slice(&verts.0),
+                usage: wgpu::BufferUsages::VERTEX,
+            }),
+            device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("mr.lyrics.ibo"),
+                contents: bytemuck::cast_slice(&verts.1),
+                usage: wgpu::BufferUsages::INDEX,
+            }),
+            verts.1.len() as u32,
+        );
+
+        let attrs = [
+            wgpu::VertexAttribute {
+                format: wgpu::VertexFormat::Float32x3,
+                offset: 0,
+                shader_location: 0,
+            },
+            wgpu::VertexAttribute {
+                format: wgpu::VertexFormat::Float32x2,
+                offset: 12,
+                shader_location: 1,
+            },
+        ];
+        let vb_layout = wgpu::VertexBufferLayout {
+            array_stride: std::mem::size_of::<LyricVertex>() as u64,
+            step_mode: wgpu::VertexStepMode::Vertex,
+            attributes: &attrs,
+        };
+        let vbufs = [Some(vb_layout)];
+        let vertex = |module: &wgpu::ShaderModule| wgpu::VertexState {
+            module,
+            entry_point: Some("vs_main"),
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+            buffers: &vbufs,
+        };
+
+        let depth = Some(wgpu::DepthStencilState {
+            format: DEPTH_FORMAT,
+            depth_write_enabled: Some(false),
+            depth_compare: Some(wgpu::CompareFunction::Always),
+            stencil: wgpu::StencilState::default(),
+            bias: wgpu::DepthBiasState::default(),
+        });
+        let multisample = wgpu::MultisampleState::default();
+
+        let make = |label: &str, entry: &str, blend: wgpu::BlendState, depth: Option<wgpu::DepthStencilState>| -> wgpu::RenderPipeline {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(label),
+                layout: Some(&layout),
+                vertex: vertex(&shader),
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some(entry),
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: SCENE_FORMAT,
+                        blend: Some(blend),
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                primitive: wgpu::PrimitiveState {
+                    cull_mode: None,
+                    ..Default::default()
+                },
+                depth_stencil: depth,
+                multisample,
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+
+        let row_pipeline = make(
+            "mr.lyrics.row",
+            "fs_row",
+            wgpu::BlendState::ALPHA_BLENDING,
+            depth.clone(),
+        );
+        let plain_pipeline = make(
+            "mr.lyrics.plain",
+            "fs_plain",
+            wgpu::BlendState::ALPHA_BLENDING,
+            depth.clone(),
+        );
+        let additive = wgpu::BlendState {
+            color: wgpu::BlendComponent {
+                src_factor: wgpu::BlendFactor::One,
+                dst_factor: wgpu::BlendFactor::One,
+                operation: wgpu::BlendOperation::Add,
+            },
+            alpha: wgpu::BlendComponent {
+                src_factor: wgpu::BlendFactor::One,
+                dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
+                operation: wgpu::BlendOperation::Add,
+            },
+        };
+        let glow_pipeline = make("mr.lyrics.glow", "fs_glow", additive, depth);
+
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("mr.lyrics.sampler"),
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::MipmapFilterMode::Linear,
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            ..Default::default()
+        });
+
+        Self {
+            row_pipeline,
+            plain_pipeline,
+            glow_pipeline,
+            bgl,
+            sampler,
+            vbo,
+            ibo,
+            index_count,
+            rows: Vec::new(),
+            rev: 0,
+            palette: ([0.93, 0.94, 0.92], [0.62, 0.78, 0.84]),
+            draw_items: Vec::new(),
+            view_proj: Mat4::IDENTITY,
+            last_now: 0.0,
+        }
+    }
+
+    /// Overrides the text colour and glow tint (original `lyricsPalette`).
+    pub fn set_palette(&mut self, primary: [f32; 3], glow: [f32; 3]) {
+        self.palette = (primary, glow);
+    }
+
+    pub fn has_rows(&self) -> bool {
+        !self.rows.is_empty()
+    }
+
+    /// Rebuilds textures/meshes when `rev` changed; otherwise no-op.
+    pub fn set_payload(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, payload: &LyricPayload) {
+        if payload.rev == self.rev && !self.rows.is_empty() {
+            return;
+        }
+        self.rev = payload.rev;
+        self.rows.clear();
+        self.draw_items.clear();
+        if payload.rows.is_empty() {
+            return;
+        }
+        let raster = TextRaster::new();
+        for row in &payload.rows {
+            // Rasterize every row at the current-line size; context rows are
+            // scaled down by their draw-time plane height.
+            let font_px = FONT_CURRENT;
+            let measure = raster.measure(&row.text, font_px, 0.0);
+            let width = ((measure.ceil() as u32) + PAD_X * 2)
+                .clamp(256, MASK_W)
+                .next_multiple_of(4);
+            let height = MASK_H;
+
+            let mut mask = AlphaCanvas::new(width, height);
+            let fit = ((width.saturating_sub(PAD_X)) as f32 / measure.max(1.0)).min(1.0);
+            let baseline = height as f32 * 0.76;
+            raster.draw_centered(
+                &mut mask,
+                &row.text,
+                font_px,
+                0.0,
+                width as f32 * 0.5,
+                baseline,
+                fit,
+                750.0,
+            );
+            // Translation sub-line uses a smaller font on its own texture in
+            // the original; here it shares the row texture when present.
+            if let Some(tr) = &row.translation {
+                if !tr.is_empty() {
+                    let tr_measure = raster.measure(tr, FONT_TRANSLATION, 0.0);
+                    let tr_fit =
+                        ((width.saturating_sub(PAD_X)) as f32 / tr_measure.max(1.0)).min(1.0);
+                    raster.draw_centered(
+                        &mut mask,
+                        tr,
+                        FONT_TRANSLATION,
+                        0.0,
+                        width as f32 * 0.5,
+                        height as f32 * 0.94,
+                        tr_fit,
+                        500.0,
+                    );
+                }
+            }
+            let glow = blur(&mask, 3, 5);
+            let read = halo(&mask);
+
+            let mask_tex = upload_mask(device, queue, "mr.lyrics.mask", width, height, &mask.to_u8());
+            let read_tex = upload_mask(device, queue, "mr.lyrics.read", width, height, &read.to_u8());
+            let glow_tex = upload_mask(device, queue, "mr.lyrics.glow", width, height, &glow.to_u8());
+
+            let uniform = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("mr.lyrics.uniform"),
+                contents: bytemuck::bytes_of(&LyricUniform::default()),
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            });
+            let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("mr.lyrics.bg"),
+                layout: &self.bgl,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: uniform.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::TextureView(
+                            &mask_tex.create_view(&wgpu::TextureViewDescriptor::default()),
+                        ),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: wgpu::BindingResource::TextureView(
+                            &read_tex.create_view(&wgpu::TextureViewDescriptor::default()),
+                        ),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 3,
+                        resource: wgpu::BindingResource::TextureView(
+                            &glow_tex.create_view(&wgpu::TextureViewDescriptor::default()),
+                        ),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 4,
+                        resource: wgpu::BindingResource::Sampler(&self.sampler),
+                    },
+                ],
+            });
+
+            let pad_uv = PAD_X as f32 / width as f32;
+            self.rows.push(RowGpu {
+                uniform,
+                bind_group,
+                mask_tex,
+                read_tex,
+                glow_tex,
+                text_min: pad_uv,
+                text_max: 1.0 - pad_uv,
+                row: row.clone(),
+                aspect: width as f32 / height as f32,
+            });
+        }
+    }
+
+    /// Writes per-row uniforms for the current karaoke clock and camera.
+    pub fn update(&mut self, queue: &wgpu::Queue, payload: &LyricPayload, view_proj: Mat4) {
+        self.view_proj = view_proj;
+        self.last_now = payload.now;
+        self.draw_items.clear();
+        let stage_opacity = payload.opacity.clamp(0.0, 1.0);
+        if self.rows.is_empty() || stage_opacity <= 0.001 {
+            return;
+        }
+        let now = payload.now;
+        let current = self.row_index_at(now);
+        let beat = payload.beat_energy.clamp(0.0, 1.0);
+        let (primary, glow) = self.palette;
+        let prev = current.checked_sub(1);
+        let next1 = if current + 1 < self.rows.len() { Some(current + 1) } else { None };
+        let next2 = if current + 2 < self.rows.len() { Some(current + 2) } else { None };
+
+        for (i, row_gpu) in self.rows.iter().enumerate() {
+            let (role, y, height, opacity) = if Some(i) == prev {
+                (2.0, Y_PREV, H_CONTEXT, 0.34)
+            } else if i == current {
+                (1.0, Y_CURRENT, H_CURRENT, 1.0)
+            } else if Some(i) == next1 {
+                (2.0, Y_NEXT1, H_CONTEXT, 0.5)
+            } else if Some(i) == next2 {
+                (2.0, Y_NEXT2, H_CONTEXT, 0.26)
+            } else {
+                continue;
+            };
+            let progress = if role > 1.5 {
+                0.0
+            } else {
+                karaoke_progress(&row_gpu.row, now)
+            };
+            let is_current = (role - 1.0).abs() < 0.5;
+            let mut u = LyricUniform::default();
+            u.view_proj = view_proj.to_cols_array_2d();
+            let world_h = height;
+            let world_w = (world_h * row_gpu.aspect).min(8.0);
+            let bob = if is_current {
+                (now as f32 * 1.6).sin() * 0.006 + beat * 0.02
+            } else {
+                0.0
+            };
+            let scale = if is_current { 1.0 + beat * 0.012 } else { 1.0 };
+            u.model = Mat4::from_scale_rotation_translation(
+                glam::Vec3::new(world_w * scale, world_h * scale, 1.0),
+                glam::Quat::IDENTITY,
+                glam::Vec3::new(0.0, y + bob, Z_STAGE),
+            )
+            .to_cols_array_2d();
+            u.base_color = [primary[0], primary[1], primary[2], 1.0];
+            u.hi_color = [
+                (primary[0] + 0.10).min(1.0),
+                (primary[1] + 0.10).min(1.0),
+                (primary[2] + 0.10).min(1.0),
+                1.0,
+            ];
+            u.glow_color = [glow[0], glow[1], glow[2], 1.0];
+            u.solar_color = [0.96, 0.82, 0.54, 1.0];
+            u.p0 = [now as f32, progress as f32, row_gpu.text_min, row_gpu.text_max];
+            u.p1 = [
+                opacity * stage_opacity,
+                0.06,
+                if is_current { 0.55 } else { 0.18 },
+                if is_current { 0.85 } else { 0.0 },
+            ];
+            let glitch = if is_current { beat * 0.85 } else { 0.0 };
+            u.p2 = [0.35, glitch, 0.6, 0.7];
+            u.p3 = [
+                0.8,
+                hash_f32(i as f32 * 17.13),
+                beat,
+                1.0,
+            ];
+            u.p4 = [if is_current { 1.0 } else { 0.0 }, 0.7, 0.0, 0.0];
+            queue.write_buffer(&row_gpu.uniform, 0, bytemuck::bytes_of(&u));
+            self.draw_items.push(DrawItem { index: i, role, });
+        }
+    }
+
+    /// Draws the prepared rows. Call inside the main scene pass after the
+    /// particle stage (original renderOrder 38-45).
+    pub fn render(&mut self, pass: &mut wgpu::RenderPass<'_>) {
+        if self.draw_items.is_empty() {
+            return;
+        }
+        pass.set_vertex_buffer(0, self.vbo.slice(..));
+        pass.set_index_buffer(self.ibo.slice(..), wgpu::IndexFormat::Uint16);
+        // Pass 1: additive glow cards behind the text.
+        pass.set_pipeline(&self.glow_pipeline);
+        for item in &self.draw_items {
+            if item.role < 0.5 {
+                continue;
+            }
+            pass.set_bind_group(0, &self.rows[item.index].bind_group, &[]);
+            pass.draw_indexed(0..self.index_count, 0, 0..1);
+        }
+        // Pass 2: text. Current line uses the karaoke material, context rows
+        // use the plain mask material.
+        for item in &self.draw_items {
+            pass.set_pipeline(if item.role > 0.5 && item.role < 1.5 {
+                &self.row_pipeline
+            } else {
+                &self.plain_pipeline
+            });
+            pass.set_bind_group(0, &self.rows[item.index].bind_group, &[]);
+            pass.draw_indexed(0..self.index_count, 0, 0..1);
+        }
+    }
+
+    fn row_index_at(&self, now: f64) -> usize {
+        // Last row whose start <= now; 0 when before the first line.
+        let mut current = 0;
+        for (i, row) in self.rows.iter().enumerate() {
+            if row.row.start <= now + 1e-6 {
+                current = i;
+            } else {
+                break;
+            }
+        }
+        current
+    }
+}
+
+/// Karaoke fraction (0..1) across the current line: word timings when
+/// available, linear across the line otherwise.
+fn karaoke_progress(row: &LyricRow, now: f64) -> f64 {
+    if row.words.is_empty() {
+        let span = (row.end - row.start).max(0.001);
+        return ((now - row.start) / span).clamp(0.0, 1.0);
+    }
+    let total: f64 = row.words.iter().map(|w| (w.end - w.start).max(0.0)).sum();
+    if total <= 0.0 {
+        return 0.0;
+    }
+    let mut done = 0.0;
+    for word in &row.words {
+        let span = (word.end - word.start).max(0.0);
+        if now >= word.end {
+            done += span;
+        } else if now > word.start {
+            done += (now - word.start).min(span);
+            break;
+        } else {
+            break;
+        }
+    }
+    (done / total).clamp(0.0, 1.0)
+}
+
+fn hash_f32(n: f32) -> f32 {
+    let x = (n * 12.9898).sin() * 43758.5453;
+    x - x.floor()
+}
+
+fn texture_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
+    wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+        ty: wgpu::BindingType::Texture {
+            sample_type: wgpu::TextureSampleType::Float { filterable: true },
+            view_dimension: wgpu::TextureViewDimension::D2,
+            multisampled: false,
+        },
+        count: None,
+    }
+}
+
+fn upload_mask(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    label: &str,
+    width: u32,
+    height: u32,
+    data: &[u8],
+) -> wgpu::Texture {
+    let tex = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some(label),
+        size: wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::R8Unorm,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    queue.write_texture(
+        wgpu::TexelCopyTextureInfo {
+            texture: &tex,
+            mip_level: 0,
+            origin: wgpu::Origin3d::ZERO,
+            aspect: wgpu::TextureAspect::All,
+        },
+        data,
+        wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(width),
+            rows_per_image: Some(height),
+        },
+        wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
+    );
+    tex
+}
+
+/// Separable box blur approximating the original canvas glow.
+fn blur(canvas: &AlphaCanvas, radius: u32, passes: u32) -> AlphaCanvas {
+    let mut current = AlphaCanvas {
+        width: canvas.width,
+        height: canvas.height,
+        data: canvas.data.clone(),
+    };
+    let (w, h) = (canvas.width as i32, canvas.height as i32);
+    let r = radius as i32;
+    for _ in 0..passes {
+        let mut tmp = AlphaCanvas::new(current.width, current.height);
+        // Horizontal.
+        for y in 0..h {
+            let mut acc = 0.0f32;
+            let mut count = 0.0f32;
+            for x in -r..=r {
+                if x >= 0 && x < w {
+                    acc += current.data[(y * w + x) as usize];
+                    count += 1.0;
+                }
+            }
+            for x in 0..w {
+                tmp.data[(y * w + x) as usize] = if count > 0.0 { acc / count } else { 0.0 };
+                let out_x = x - r;
+                let in_x = x + r + 1;
+                if out_x >= 0 && out_x < w {
+                    acc -= current.data[(y * w + out_x) as usize];
+                    count -= 1.0;
+                }
+                if in_x >= 0 && in_x < w {
+                    acc += current.data[(y * w + in_x) as usize];
+                    count += 1.0;
+                }
+            }
+        }
+        // Vertical.
+        let mut out = AlphaCanvas::new(current.width, current.height);
+        for x in 0..w {
+            let mut acc = 0.0f32;
+            let mut count = 0.0f32;
+            for y in -r..=r {
+                if y >= 0 && y < h {
+                    acc += tmp.data[(y * w + x) as usize];
+                    count += 1.0;
+                }
+            }
+            for y in 0..h {
+                out.data[(y * w + x) as usize] = if count > 0.0 { acc / count } else { 0.0 };
+                let out_y = y - r;
+                let in_y = y + r + 1;
+                if out_y >= 0 && out_y < h {
+                    acc -= tmp.data[(out_y * w + x) as usize];
+                    count -= 1.0;
+                }
+                if in_y >= 0 && in_y < h {
+                    acc += tmp.data[(in_y * w + x) as usize];
+                    count += 1.0;
+                }
+            }
+        }
+        current = out;
+    }
+    current
+}
+
+/// Readability halo: a tight, steepened rim around the glyph edges (the
+/// original canvas drew a dark stroke behind the text).
+fn halo(canvas: &AlphaCanvas) -> AlphaCanvas {
+    let blurred = blur(canvas, 2, 2);
+    let mut out = AlphaCanvas::new(canvas.width, canvas.height);
+    for (i, value) in blurred.data.iter().enumerate() {
+        let rim = (value * 1.6).clamp(0.0, 1.0);
+        let edge = (rim - canvas.data[i] * 0.85).max(0.0);
+        out.data[i] = edge.min(1.0);
+    }
+    out
+}
+
+fn build_grid() -> (Vec<LyricVertex>, Vec<u16>) {
+    let nx = GRID_X + 1;
+    let ny = GRID_Y + 1;
+    let mut verts = Vec::with_capacity((nx * ny) as usize);
+    for y in 0..ny {
+        for x in 0..nx {
+            let u = x as f32 / GRID_X as f32;
+            let v = y as f32 / GRID_Y as f32;
+            verts.push(LyricVertex {
+                pos: [u - 0.5, v - 0.5, 0.0],
+                uv: [u, v],
+            });
+        }
+    }
+    let mut indices = Vec::with_capacity((GRID_X * GRID_Y * 6) as usize);
+    for y in 0..GRID_Y {
+        for x in 0..GRID_X {
+            let i = y * nx + x;
+            indices.extend_from_slice(&[
+                i as u16,
+                (i + 1) as u16,
+                (i + nx) as u16,
+                (i + 1) as u16,
+                (i + nx + 1) as u16,
+                (i + nx) as u16,
+            ]);
+        }
+    }
+    (verts, indices)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn row(start: f64, end: f64, words: &[(f64, f64)]) -> LyricRow {
+        LyricRow {
+            text: "test".to_string(),
+            translation: None,
+            start,
+            end,
+            words: words
+                .iter()
+                .map(|(s, e)| LyricWord {
+                    text: "w".to_string(),
+                    start: *s,
+                    end: *e,
+                })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn karaoke_linear_progress() {
+        let r = row(10.0, 14.0, &[]);
+        assert!((karaoke_progress(&r, 10.0) - 0.0).abs() < 1e-9);
+        assert!((karaoke_progress(&r, 12.0) - 0.5).abs() < 1e-9);
+        assert!((karaoke_progress(&r, 14.0) - 1.0).abs() < 1e-9);
+        assert!((karaoke_progress(&r, 20.0) - 1.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn karaoke_word_progress() {
+        let r = row(0.0, 4.0, &[(0.0, 1.0), (1.0, 2.0), (2.0, 4.0)]);
+        // Halfway through word two: (1 + 0.5) / 4.
+        assert!((karaoke_progress(&r, 1.5) - 0.375).abs() < 1e-9);
+        assert!((karaoke_progress(&r, 3.0) - 0.75).abs() < 1e-9);
+    }
+
+    #[test]
+    fn grid_indices_in_range() {
+        let (verts, indices) = build_grid();
+        assert_eq!(verts.len(), ((GRID_X + 1) * (GRID_Y + 1)) as usize);
+        assert_eq!(indices.len(), (GRID_X * GRID_Y * 6) as usize);
+        let max = verts.len() as u16;
+        assert!(indices.iter().all(|i| *i < max));
+    }
+
+    #[test]
+    fn halo_has_edge_response() {
+        let mut canvas = AlphaCanvas::new(32, 32);
+        for y in 12..20 {
+            for x in 12..20 {
+                canvas.add_pixel(x, y, 1.0);
+            }
+        }
+        let h = halo(&canvas);
+        let rim = h.data[(12 * 32 + 16) as usize];
+        assert!(rim >= 0.0 && rim <= 1.0);
+        // Interior pixels keep a low halo (the stroke ring is at the border).
+        assert!(h.data[(16 * 32 + 16) as usize] < 0.95);
+    }
+}

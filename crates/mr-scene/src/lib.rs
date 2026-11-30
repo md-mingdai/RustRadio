@@ -7,9 +7,12 @@
 
 pub mod camera;
 pub mod cover;
+pub mod lyrics;
+pub mod text;
 
 pub use camera::OrbitCamera;
 pub use cover::CoverPixels;
+pub use lyrics::{LyricPayload, LyricRow, LyricStage, LyricWord};
 
 use std::sync::Arc;
 
@@ -99,6 +102,8 @@ pub struct SceneFrame {
     pub audio: AudioLevels,
     pub fx: SceneFx,
     pub cover: Option<Arc<CoverPixels>>,
+    /// Karaoke lyric sheet for the 3D stage; uploaded only when `rev` changes.
+    pub lyrics: Option<Arc<LyricPayload>>,
     pub star_opacity: f32,
     pub preset: u32,
 }
@@ -112,6 +117,7 @@ impl Default for SceneFrame {
             audio: AudioLevels::default(),
             fx: SceneFx::default(),
             cover: None,
+            lyrics: None,
             star_opacity: 0.34,
             preset: 0,
         }
@@ -278,6 +284,9 @@ pub struct SceneResources {
     dot_view: wgpu::TextureView,
     cover_rev: u64,
     last_cover: Vec<u8>,
+
+    /// 3D lyric stage, fed through `SceneFrame::lyrics`.
+    lyric_stage: lyrics::LyricStage,
 }
 
 pub fn install(
@@ -709,6 +718,7 @@ impl SceneResources {
             dot_view,
             cover_rev: 0,
             last_cover: vec![0u8; (COVER_SIZE * COVER_SIZE * 4) as usize],
+            lyric_stage: lyrics::LyricStage::new(device, target_format),
         }
     }
 
@@ -954,6 +964,13 @@ impl CallbackTrait for SceneCallback {
                     pass.set_bind_group(0, &res.particle_bg, &[]);
                     pass.set_vertex_buffer(0, res.particle_buffer.slice(..));
                     pass.draw(0..6, 0..res.particle_count);
+                }
+                // 3D lyric stage (original renderOrder 38-45): after the cover
+                // particles, additive, no depth writes.
+                if let Some(payload) = &self.frame.lyrics {
+                    res.lyric_stage.set_payload(device, queue, payload);
+                    res.lyric_stage.update(queue, payload, vp);
+                    res.lyric_stage.render(&mut pass);
                 }
             }
         }

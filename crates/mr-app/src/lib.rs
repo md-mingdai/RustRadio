@@ -38,6 +38,11 @@ pub struct AppCore {
     user_radius: f32,
     audio: Option<mr_audio::AudioEngine>,
     lyrics: Option<Lyrics>,
+    /// Revision counter bumping whenever the lyric sheet changes (the 3D
+    /// stage rebuilds its textures only when this changes).
+    lyric_rev: u64,
+    /// Pre-built stage rows shared with the scene each frame.
+    lyric_rows: Arc<Vec<mr_scene::LyricRow>>,
     provider: Option<mr_providers::ProviderHandle>,
     provider_tracks: Vec<mr_providers::Track>,
     current_provider: Option<mr_providers::Track>,
@@ -111,6 +116,8 @@ impl AppCore {
             user_radius: 6.6,
             audio: mr_audio::AudioEngine::new().ok(),
             lyrics: None,
+            lyric_rev: 0,
+            lyric_rows: Arc::new(Vec::new()),
             provider: Some(mr_providers::ProviderHandle::spawn(None)),
             provider_tracks: Vec::new(),
             current_provider: None,
@@ -187,6 +194,66 @@ impl AppCore {
     /// Records the main-window client rect for persistence.
     pub fn note_window_rect(&mut self, rect: persist::WindowRect) {
         self.window_rect = Some(rect);
+    }
+
+    /// Replaces the lyric sheet, bumps the 3D-stage revision and rebuilds the
+    /// cached stage rows for the next frame.
+    fn set_lyrics(&mut self, lyrics: Option<Lyrics>) {
+        self.lyrics = lyrics;
+        self.lyric_rev = self.lyric_rev.wrapping_add(1);
+        self.lyric_rows = Arc::new(self.build_lyric_rows());
+    }
+
+    fn build_lyric_rows(&self) -> Vec<mr_scene::LyricRow> {
+        let Some(l) = self.lyrics.as_ref() else {
+            return Vec::new();
+        };
+        let mut rows = Vec::with_capacity(l.lines.len());
+        for (i, line) in l.lines.iter().enumerate() {
+            let end = l
+                .lines
+                .get(i + 1)
+                .map(|next| next.time)
+                .unwrap_or(line.time + 4.0);
+            rows.push(mr_scene::LyricRow {
+                text: line.text.clone(),
+                translation: None,
+                start: line.time,
+                end,
+                words: Vec::new(),
+            });
+        }
+        rows
+    }
+
+    /// Builds the per-frame 3D stage payload (cheap: rows are shared through
+    /// an Arc and textures only rebuild when `rev` changes).
+    fn lyric_payload(&self, audio: AudioLevels) -> Option<Arc<mr_scene::LyricPayload>> {
+        if self.ui.home || self.lyric_rows.is_empty() {
+            return None;
+        }
+        let opacity = self.ui.lyric_stage_mix.value().clamp(0.0, 1.0);
+        if opacity <= 0.001 {
+            return None;
+        }
+        let now = self
+            .audio
+            .as_ref()
+            .map(|engine| engine.position() + self.ui.lyric_timing_offset as f64)
+            .unwrap_or(self.ui.lyric_timing_offset as f64);
+        Some(Arc::new(mr_scene::LyricPayload {
+            rows: self.lyric_rows.clone(),
+            rev: self.lyric_rev,
+            now,
+            beat_energy: audio.beat,
+            opacity,
+        }))
+    }
+
+    /// Parses and installs a lyric sheet (used by the headless screenshot
+    /// scenario and available to future import paths).
+    pub fn load_lyrics_text(&mut self, lrc: &str) {
+        self.set_lyrics(Some(lyrics::parse_lrc(lrc)));
     }
 
     pub fn ui(&mut self, ui: &mut egui::Ui) {
@@ -409,6 +476,8 @@ impl AppCore {
             }
             self.cam_punch *= 0.90;
 
+            let lyric_payload = self.lyric_payload(audio_levels);
+            self.ui.lyrics_3d_active = lyric_payload.is_some();
             let frame = SceneFrame {
                 mode: SceneMode::Main,
                 time: t,
@@ -424,6 +493,7 @@ impl AppCore {
                     ..Default::default()
                 },
                 cover: self.cover.clone(),
+                lyrics: lyric_payload,
                 star_opacity: 0.34,
                 preset: self.ui.selected_preset.min(12),
             };
@@ -538,7 +608,7 @@ impl AppCore {
                             self.ui.home = false;
                             self.ui.progress = 0.0;
                             self.ui.lyrics_active = false;
-                            self.lyrics = None;
+                            self.set_lyrics(None);
                             self.current_provider = Some(track.clone());
                             self.ui.listen_today_count += 1;
                             if let Some(p) = &self.provider {
@@ -557,7 +627,7 @@ impl AppCore {
                 mr_providers::ProviderEvent::Lyric(text) => {
                     let parsed = lyrics::parse_lrc(&text);
                     if !parsed.is_empty() {
-                        self.lyrics = Some(parsed);
+                        self.set_lyrics(Some(parsed));
                         self.ui.toast("歌词已加载");
                     }
                 }
@@ -944,7 +1014,7 @@ impl AppCore {
                 self.ui.playing = true;
                 self.ui.home = false;
                 self.ui.progress = 0.0;
-                self.lyrics = lyrics::load_sidecar(path);
+                self.set_lyrics(lyrics::load_sidecar(path));
                 self.ui.toast(format!("正在播放：{title}"));
             }
             Err(err) => {
