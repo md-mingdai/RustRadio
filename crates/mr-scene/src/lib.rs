@@ -286,7 +286,7 @@ pub struct SceneResources {
     last_cover: Vec<u8>,
 
     /// 3D lyric stage, fed through `SceneFrame::lyrics`.
-    lyric_stage: lyrics::LyricStage,
+    pub(crate) lyric_stage: lyrics::LyricStage,
 }
 
 pub fn install(
@@ -307,8 +307,8 @@ pub fn with_lyric_stage<R>(
 ) -> Option<R> {
     renderer
         .callback_resources
-        .get_mut::<lyrics::LyricStage>()
-        .map(f)
+        .get_mut::<SceneResources>()
+        .map(|resources| f(&mut resources.lyric_stage))
 }
 
 pub fn install_in_render_state(rs: &RenderState) {
