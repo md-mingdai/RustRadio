@@ -343,9 +343,14 @@ impl LyricStage {
     ) -> Option<(Vec<u8>, u32, u32)> {
         let row = self.rows.first()?;
         let (width, height) = (row.mask_tex.width(), row.mask_tex.height());
+        // Copy rows must respect the 256-byte alignment; pad and de-pad.
+        let unpadded = width as usize;
+        let padded = unpadded
+            .div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT)
+            * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
         let buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("mr.lyrics.mask.readback"),
-            size: (width as u64) * (height as u64),
+            size: (padded as u64) * (height as u64),
             usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
             mapped_at_creation: false,
         });
@@ -363,7 +368,7 @@ impl LyricStage {
                 buffer: &buffer,
                 layout: wgpu::TexelCopyBufferLayout {
                     offset: 0,
-                    bytes_per_row: Some(width),
+                    bytes_per_row: Some(padded as u32),
                     rows_per_image: Some(height),
                 },
             },
@@ -378,7 +383,15 @@ impl LyricStage {
         slice.map_async(wgpu::MapMode::Read, |_| {});
         let _ = device.poll(wgpu::PollType::wait_indefinitely());
         let data = match slice.get_mapped_range() {
-            Ok(view) => view.to_vec(),
+            Ok(view) => {
+                // De-pad: keep the first `width` bytes of every row.
+                let mut out = Vec::with_capacity(unpadded * height as usize);
+                for y in 0..height as usize {
+                    let start = y * padded;
+                    out.extend_from_slice(&view[start..start + unpadded]);
+                }
+                out
+            }
             Err(err) => {
                 tracing::warn!(?err, "lyric mask readback map failed");
                 return None;
