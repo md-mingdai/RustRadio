@@ -160,6 +160,21 @@ fn analyze_mono(mono: &[f32], sample_rate: u32) -> BeatAnalysis {
     let analysis_sec = envelope.len() as f64 * hop_sec;
     let (grid_step, phase) = estimate_grid(&envelope, hop_sec, analysis_sec);
     let phase = refine_phase(&envelope, hop_sec, grid_step, phase);
+    // The spectral flux of a window is attributed to its centre, so the
+    // lattice found from the envelope sits half a window early; shift it so
+    // beat times land on the onsets. Canonicalize into (-step/2, step/2] so a
+    // beat on the file origin (t=0) is part of the grid.
+    let lag = FFT_WINDOW as f64 * 0.5 / sample_rate as f64;
+    let phase = if grid_step > 0.0 {
+        let shifted = (phase + lag).rem_euclid(grid_step);
+        if shifted > grid_step * 0.5 {
+            shifted - grid_step
+        } else {
+            shifted
+        }
+    } else {
+        phase
+    };
     build_beats(
         mono,
         sample_rate,
