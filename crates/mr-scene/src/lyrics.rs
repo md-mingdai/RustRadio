@@ -458,6 +458,13 @@ impl LyricStage {
             }
             let glow = blur(&mask, 3, 5);
             let read = halo(&mask);
+            // The scene pass composites X-mirrored relative to the egui layer
+            // (verified with CI screenshots: geometry flips cancel through the
+            // front-face uv branch), so the row textures are stored mirrored
+            // and the visible text reads left-to-right.
+            let mask = mirror_canvas(&mask);
+            let read = mirror_canvas(&read);
+            let glow = mirror_canvas(&glow);
             let ink = mask.data.iter().filter(|v| **v > 0.25).count();
             if self.rows.is_empty() {
                 // Diagnostic: the shots job logs this to prove the CPU text
@@ -524,6 +531,8 @@ impl LyricStage {
                 mask_tex,
                 read_tex,
                 glow_tex,
+                // Padding is symmetric, so the sweep range is unchanged by the
+                // mirror.
                 text_min: pad_uv,
                 text_max: 1.0 - pad_uv,
                 row: row.clone(),
@@ -843,6 +852,19 @@ fn halo(canvas: &AlphaCanvas) -> AlphaCanvas {
         let rim = (value * 1.6).clamp(0.0, 1.0);
         let edge = (rim - canvas.data[i] * 0.85).max(0.0);
         out.data[i] = edge.min(1.0);
+    }
+    out
+}
+
+/// Horizontal mirror of a coverage canvas (see the comment in `set_payload`).
+fn mirror_canvas(canvas: &AlphaCanvas) -> AlphaCanvas {
+    let width = canvas.width as usize;
+    let mut out = AlphaCanvas::new(canvas.width, canvas.height);
+    for y in 0..canvas.height as usize {
+        let row = y * width;
+        for x in 0..width {
+            out.data[row + x] = canvas.data[row + (width - 1 - x)];
+        }
     }
     out
 }
