@@ -650,6 +650,7 @@ impl AppCore {
 
             self.handle_dropped_files(ui);
             self.sync_ui_from_audio();
+            self.sync_lyrics_ui();
 
             let preset = self.ui.selected_preset.min(12);
             if preset != self.last_preset {
@@ -1284,7 +1285,6 @@ impl AppCore {
             return;
         };
         if !engine.has_track() {
-            self.ui.lyrics_active = false;
             return;
         }
         let duration = engine.duration();
@@ -1308,14 +1308,26 @@ impl AppCore {
             let artist = self.ui.queue[idx].artist.clone();
             self.ui.listen_last_artist = Some(artist);
         }
-        if let Some(l) = &self.lyrics {
-            self.ui.lyrics = l.lines.iter().map(|line| line.text.clone()).collect();
-            let adjusted = engine.position() + self.ui.lyric_timing_offset as f64;
-            self.ui.lyric_index = l.index_at(adjusted);
-            self.ui.lyrics_active = !l.is_empty();
-        } else {
+    }
+
+    /// Lyric sheet state is independent of the audio device: the 3D stage and
+    /// the 2D fallback must light up as soon as a sheet is loaded (this also
+    /// keeps the headless screenshots working without an audio device).
+    fn sync_lyrics_ui(&mut self) {
+        let Some(l) = &self.lyrics else {
             self.ui.lyrics_active = false;
-        }
+            return;
+        };
+        self.ui.lyrics = l.lines.iter().map(|line| line.text.clone()).collect();
+        let position = self
+            .audio
+            .as_ref()
+            .filter(|engine| engine.has_track())
+            .map(|engine| engine.position())
+            .unwrap_or(0.0);
+        let adjusted = position + self.ui.lyric_timing_offset as f64;
+        self.ui.lyric_index = l.index_at(adjusted);
+        self.ui.lyrics_active = !l.is_empty();
     }
 
     fn apply_ui_to_audio(&mut self) {
