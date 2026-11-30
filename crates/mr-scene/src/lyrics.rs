@@ -882,7 +882,7 @@ fn build_grid() -> (Vec<LyricVertex>, Vec<u16>) {
                 // (verified by the CI screenshots: unflipped planes render
                 // mirrored text). Negating the plane X puts uv.x = 1 (the
                 // texture's right edge) on screen-right.
-                pos: [0.5 - u, 0.5 - v, 0.0],
+                pos: [0.5 - u, v - 0.5, 0.0],
                 uv: [u, v],
             });
         }
