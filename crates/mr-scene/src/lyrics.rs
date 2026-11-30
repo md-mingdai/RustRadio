@@ -342,15 +342,16 @@ impl LyricStage {
         queue: &wgpu::Queue,
     ) -> Option<(Vec<u8>, u32, u32)> {
         let row = self.rows.first()?;
-        let (width, height) = (row.mask_tex.width(), row.mask_tex.height());
+        let width = row.mask_tex.width();
+        let height = row.mask_tex.height();
         // Copy rows must respect the 256-byte alignment; pad and de-pad.
         let unpadded = width as usize;
         let padded = unpadded
-            .div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT)
-            * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+            .div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT as usize)
+            * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT as usize;
         let buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("mr.lyrics.mask.readback"),
-            size: (padded as u64) * (height as u64),
+            size: (padded * height as usize) as u64,
             usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
             mapped_at_creation: false,
         });
