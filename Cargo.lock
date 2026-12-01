@@ -2664,7 +2664,7 @@ dependencies = [
 
 [[package]]
 name = "mr-app"
-version = "2.2.2"
+version = "2.2.3"
 dependencies = [
  "anyhow",
  "chrono",
@@ -2690,7 +2690,7 @@ dependencies = [
 
 [[package]]
 name = "mr-audio"
-version = "2.2.2"
+version = "2.2.3"
 dependencies = [
  "anyhow",
  "cpal",
@@ -2704,7 +2704,7 @@ dependencies = [
 
 [[package]]
 name = "mr-cuefield"
-version = "2.2.2"
+version = "2.2.3"
 dependencies = [
  "hex",
  "serde",
@@ -2714,7 +2714,7 @@ dependencies = [
 
 [[package]]
 name = "mr-providers"
-version = "2.2.2"
+version = "2.2.3"
 dependencies = [
  "aes",
  "anyhow",
@@ -2737,7 +2737,7 @@ dependencies = [
 
 [[package]]
 name = "mr-scene"
-version = "2.2.2"
+version = "2.2.3"
 dependencies = [
  "ab_glyph",
  "anyhow",
@@ -2751,7 +2751,7 @@ dependencies = [
 
 [[package]]
 name = "mr-shot"
-version = "2.2.2"
+version = "2.2.3"
 dependencies = [
  "anyhow",
  "egui",
