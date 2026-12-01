@@ -5,7 +5,7 @@ members = ["crates/mr-scene", "crates/mr-audio", "crates/mr-providers", "crates/
 [workspace.package]
 # Matches the Mineradio release the UI is a faithful port of; the update check
 # compares this against the latest release tag.
-version = "2.2.1"
+version = "2.2.2"
 edition = "2024"
 rust-version = "1.95"
 license = "GPL-3.0-only"
