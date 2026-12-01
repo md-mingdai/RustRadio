@@ -56,7 +56,6 @@ pub struct Track {
     pub cover_url: Option<String>,
 }
 
-#[derive(Debug)]
 /// Signed-in NetEase account profile (nickname + avatar bytes).
 #[derive(Clone, Debug, Default)]
 pub struct AccountInfo {
@@ -67,6 +66,7 @@ pub struct AccountInfo {
     pub avatar: Option<Vec<u8>>,
 }
 
+#[derive(Debug)]
 pub enum ProviderEvent {
     Search(Vec<Track>),
     /// Signed-in account profile; `None` when not logged in or the request
