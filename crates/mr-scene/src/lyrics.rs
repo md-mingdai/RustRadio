@@ -532,12 +532,6 @@ impl LyricStage {
                     }
                 }
             }
-            // The stage composites V-flipped relative to the raster (verified
-            // with the CI corner marker: texture-top lands at plane-bottom,
-            // texture-left stays left), so rows are stored flipped vertically.
-            let mask = flip_vertical(&mask);
-            let read = flip_vertical(&read);
-            let glow = flip_vertical(&glow);
             let ink = mask.data.iter().filter(|v| **v > 0.25).count();
             if ink == 0 {
                 tracing::warn!(text = %row.text, "lyric row mask is empty");
@@ -905,19 +899,6 @@ fn halo(canvas: &AlphaCanvas) -> AlphaCanvas {
         let rim = (value * 1.6).clamp(0.0, 1.0);
         let edge = (rim - canvas.data[i] * 0.85).max(0.0);
         out.data[i] = edge.min(1.0);
-    }
-    out
-}
-
-/// Vertical mirror of a coverage canvas (see `set_payload`).
-fn flip_vertical(canvas: &AlphaCanvas) -> AlphaCanvas {
-    let width = canvas.width as usize;
-    let height = canvas.height as usize;
-    let mut out = AlphaCanvas::new(canvas.width, canvas.height);
-    for y in 0..height {
-        let src = (height - 1 - y) * width;
-        let dst = y * width;
-        out.data[dst..dst + width].copy_from_slice(&canvas.data[src..src + width]);
     }
     out
 }

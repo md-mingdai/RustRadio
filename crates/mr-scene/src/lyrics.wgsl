@@ -59,7 +59,9 @@ fn vs_main(v: VsIn) -> VsOut {
     p.x += sin(p.y * 9.7 + t * 1.7) * 0.002 * displace;
     var result: VsOut;
     result.clip_pos = u.view_proj * u.model * vec4<f32>(p, 1.0);
-    result.uv = v.uv;
+    // The scene composites V-flipped relative to the raster (verified with
+    // the CI corner marker), so sample the row texture upside-down.
+    result.uv = vec2<f32>(v.uv.x, 1.0 - v.uv.y);
     return result;
 }
 
