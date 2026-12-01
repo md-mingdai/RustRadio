@@ -578,6 +578,20 @@ impl AppCore {
                 if ui.input(|i| i.viewport().close_requested()) {
                     flag.store(false, Ordering::Relaxed);
                 }
+                // The overlay has no decorations: drag anywhere to move it,
+                // right-click to close (original click-through toggle is on
+                // the capsule's 桌 button).
+                let drag = ui.interact(
+                    ui.max_rect(),
+                    egui::Id::new("mineradio-desktop-lyrics-drag"),
+                    Sense::click_and_drag(),
+                );
+                if drag.drag_started() {
+                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
+                }
+                if drag.secondary_clicked() {
+                    flag.store(false, Ordering::Relaxed);
+                }
                 egui::CentralPanel::default()
                     .frame(
                         egui::Frame::default()

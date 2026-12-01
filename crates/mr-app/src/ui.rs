@@ -1797,8 +1797,18 @@ fn draw_for_you(
     );
     painter.rect_filled(note, corner(14), Color32::from_rgba_unmultiplied(20, 24, 30, 190));
     painter.rect_stroke(note, corner(14), Stroke::new(1.0, white_a(14)), StrokeKind::Inside);
-    text_l(painter, Pos2::new(note.left() + 14.0, note.top() + 22.0), "等待你的音乐", 12.0, ink());
-    text_l(painter, Pos2::new(note.left() + 14.0, note.top() + 42.0), "登录平台或导入本地音乐后生成推荐。", 9.5, muted());
+    if !s.queue.is_empty() {
+        text_l(painter, Pos2::new(note.left() + 14.0, note.top() + 22.0), "今日推荐已就绪", 12.0, ink());
+        let sub = if s.account_nickname.is_some() {
+            "来自你的网易云每日推荐，点击左侧封面即可播放。"
+        } else {
+            "来自网易云每日推荐；登录后可获得个性化推荐。"
+        };
+        text_l(painter, Pos2::new(note.left() + 14.0, note.top() + 42.0), sub, 9.5, muted());
+    } else {
+        text_l(painter, Pos2::new(note.left() + 14.0, note.top() + 22.0), "等待你的音乐", 12.0, ink());
+        text_l(painter, Pos2::new(note.left() + 14.0, note.top() + 42.0), "登录平台或导入本地音乐后生成推荐。", 9.5, muted());
+    }
     let items: Vec<(String, String, f32)> = s
         .queue
         .iter()
