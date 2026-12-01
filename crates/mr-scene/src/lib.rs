@@ -5,11 +5,13 @@
 //! add the remaining presets, the skull point cloud, the lyric stage, the
 //! playlist shelf and the glass blur chain.
 
+pub mod beat_camera;
 pub mod camera;
 pub mod cover;
 pub mod lyrics;
 pub mod text;
 
+pub use beat_camera::BeatCamera;
 pub use camera::OrbitCamera;
 pub use cover::CoverPixels;
 pub use lyrics::{LyricPayload, LyricRow, LyricStage, LyricWord};

@@ -74,11 +74,8 @@ fn hash22(p: vec2<f32>) -> f32 {
 // Full karaoke material: mask alpha, sweep fill, additive edge glow, glitch
 // slices with chromatic aberration and solar bloom.
 @fragment
-fn fs_row(v: VsOut, @builtin(front_facing) front_face: bool) -> @location(0) vec4<f32> {
-    var uv = v.uv;
-    if (!front_face) {
-        uv = vec2<f32>(1.0 - uv.x, uv.y);
-    }
+fn fs_row(v: VsOut) -> @location(0) vec4<f32> {
+    let uv = v.uv;
 
     let glitch = u.p2.y;
     let glitch_slice = u.p2.z;
@@ -170,22 +167,16 @@ fn fs_row(v: VsOut, @builtin(front_facing) front_face: bool) -> @location(0) vec
 
 // Plain mask material (translation rows): solid colour modulated by mask alpha.
 @fragment
-fn fs_plain(v: VsOut, @builtin(front_facing) front_face: bool) -> @location(0) vec4<f32> {
-    var uv = v.uv;
-    if (!front_face) {
-        uv = vec2<f32>(1.0 - uv.x, uv.y);
-    }
+fn fs_plain(v: VsOut) -> @location(0) vec4<f32> {
+    let uv = v.uv;
     let mask = textureSampleLevel(t_mask, samp, uv, 0.0).r;
     return vec4<f32>(u.base_color.rgb, mask * u.p1.x);
 }
 
 // Legibility halo (the original readability canvas: soft white/dark strokes).
 @fragment
-fn fs_read(v: VsOut, @builtin(front_facing) front_face: bool) -> @location(0) vec4<f32> {
-    var uv = v.uv;
-    if (!front_face) {
-        uv = vec2<f32>(1.0 - uv.x, uv.y);
-    }
+fn fs_read(v: VsOut) -> @location(0) vec4<f32> {
+    let uv = v.uv;
     let halo = textureSampleLevel(t_read, samp, uv, 0.0).r;
     return vec4<f32>(u.base_color.rgb, halo * u.p1.x);
 }
@@ -194,11 +185,8 @@ fn fs_read(v: VsOut, @builtin(front_facing) front_face: bool) -> @location(0) ve
 // Premultiplied: rgb already carries the glow falloff so the One/One blend
 // adds nothing where the texture is black (the whole plane must not lighten).
 @fragment
-fn fs_glow(v: VsOut, @builtin(front_facing) front_face: bool) -> @location(0) vec4<f32> {
-    var uv = v.uv;
-    if (!front_face) {
-        uv = vec2<f32>(1.0 - uv.x, uv.y);
-    }
+fn fs_glow(v: VsOut) -> @location(0) vec4<f32> {
+    let uv = v.uv;
     let glow = textureSampleLevel(t_glow, samp, uv, 0.0).r;
     let amount = glow * u.p1.x;
     return vec4<f32>(u.base_color.rgb * amount, amount);

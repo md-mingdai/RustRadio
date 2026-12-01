@@ -62,7 +62,7 @@ pub struct AppCore {
     cover_rev: u64,
     local_paths: Vec<Option<PathBuf>>,
     last_active: usize,
-    cam_punch: f32,
+    beat_cam: mr_scene::BeatCamera,
     enter_time: Option<f64>,
     cover_changed_at: Option<f64>,
     preset_burst: f32,
@@ -144,7 +144,7 @@ impl AppCore {
             cover_rev: 1,
             local_paths: vec![None; 5],
             last_active: 0,
-            cam_punch: 0.0,
+            beat_cam: mr_scene::BeatCamera::default(),
             enter_time: None,
             cover_changed_at: None,
             preset_burst: 0.0,
@@ -164,6 +164,13 @@ impl AppCore {
             window_rect: None,
             ui,
         }
+    }
+
+    /// Seeds the deterministic demo queue (headless screenshots only).
+    pub fn seed_demo_queue(&mut self) {
+        self.ui.queue = ui::demo_tracks();
+        self.ui.active = self.ui.active.min(self.ui.queue.len().saturating_sub(1));
+        self.last_active = self.ui.active;
     }
 
     /// Used by the headless screenshot tool to skip the splash.
@@ -296,13 +303,7 @@ impl AppCore {
 
     /// Applies the UI bookkeeping for a track that is now playing.
     fn adopt_track_ui(&mut self, track: &mr_providers::Track, duration: f64) {
-        let idx = self.ui.active.min(self.ui.queue.len().saturating_sub(1));
-        if self.queue_from_provider {
-            if let Some(slot) = self.provider_tracks.get_mut(idx) {
-                *slot = track.clone();
-            }
-        }
-        self.ui.queue[idx] = ui::DemoTrack {
+        let demo = ui::DemoTrack {
             title: track.title.clone(),
             artist: if track.artist.is_empty() {
                 "网易云音乐".to_string()
@@ -316,6 +317,18 @@ impl AppCore {
                 / 360.0,
             source: track.source.tag(),
         };
+        if self.ui.queue.is_empty() {
+            self.ui.queue.push(demo);
+            self.ui.active = 0;
+        } else {
+            let idx = self.ui.active.min(self.ui.queue.len() - 1);
+            if self.queue_from_provider {
+                if let Some(slot) = self.provider_tracks.get_mut(idx) {
+                    *slot = track.clone();
+                }
+            }
+            self.ui.queue[idx] = demo;
+        }
         self.ui.playing = true;
         self.ui.home = false;
         self.ui.progress = 0.0;
@@ -746,10 +759,26 @@ impl AppCore {
                 simulated_audio(t)
             };
 
-            if audio_levels.beat > 0.10 {
-                self.cam_punch = self.cam_punch.max(audio_levels.beat.min(1.0) * 0.9);
+            // Beat camera: spawn envelope events from the realtime analyser
+            // and advance the choreography (port of the original beat-camera
+            // runtime, non-DJ path).
+            self.beat_cam
+                .update(self.last_frame_dt, t as f64, audio_levels.energy, audio_levels.bass);
+            if audio_levels.beat > 0.30 {
+                let strength = (0.24
+                    + audio_levels.beat * 0.36
+                    + audio_levels.bass * 0.34
+                    + 0.07)
+                    .clamp(0.0, 1.0);
+                self.beat_cam.trigger(
+                    t as f64,
+                    strength,
+                    audio_levels.bass,
+                    audio_levels.mid,
+                    audio_levels.treble,
+                    0.7,
+                );
             }
-            self.cam_punch *= 0.90;
 
             let lyric_payload = self.lyric_payload(audio_levels);
             self.ui.lyrics_3d_active = lyric_payload.is_some();
@@ -1403,14 +1432,21 @@ impl AppCore {
                     a.wrapping_mul(31).wrapping_add(b as u32)
                 }) % 360) as f32
                     / 360.0;
-                let idx = self.ui.active.min(self.ui.queue.len().saturating_sub(1));
-                self.ui.queue[idx] = ui::DemoTrack {
+                let demo = ui::DemoTrack {
                     title: title.clone(),
                     artist,
                     duration: duration.max(1.0) as u32,
                     hue,
                     source: "LOCAL",
                 };
+                if self.ui.queue.is_empty() {
+                    self.ui.queue.push(demo);
+                    self.ui.active = 0;
+                    self.last_active = 0;
+                } else {
+                    let idx = self.ui.active.min(self.ui.queue.len() - 1);
+                    self.ui.queue[idx] = demo;
+                }
                 self.ui.playing = true;
                 self.ui.home = false;
                 self.ui.progress = 0.0;
@@ -1436,8 +1472,10 @@ impl AppCore {
         let duration = engine.duration();
         if duration > 0.0 {
             self.ui.progress = (engine.position() / duration).clamp(0.0, 1.0) as f32;
-            let idx = self.ui.active.min(self.ui.queue.len().saturating_sub(1));
-            self.ui.queue[idx].duration = duration.max(1.0) as u32;
+            if !self.ui.queue.is_empty() {
+                let idx = self.ui.active.min(self.ui.queue.len() - 1);
+                self.ui.queue[idx].duration = duration.max(1.0) as u32;
+            }
         }
         self.ui.playing = engine.is_playing();
         self.ui.volume = engine.volume();
@@ -1450,9 +1488,11 @@ impl AppCore {
                 self.ui.listen_today_secs += self.listen_frame_secs as u32;
                 self.listen_frame_secs = 0.0;
             }
-            let idx = self.ui.active.min(self.ui.queue.len().saturating_sub(1));
-            let artist = self.ui.queue[idx].artist.clone();
-            self.ui.listen_last_artist = Some(artist);
+            if !self.ui.queue.is_empty() {
+                let idx = self.ui.active.min(self.ui.queue.len() - 1);
+                let artist = self.ui.queue[idx].artist.clone();
+                self.ui.listen_last_artist = Some(artist);
+            }
         }
     }
 
@@ -1556,14 +1596,13 @@ impl AppCore {
         cam.theta = self.user_theta;
         cam.phi = self.user_phi;
         cam.radius = self.user_radius;
-        cam.theta += (t * 0.08).sin() * 0.012 + (t * 2.7).sin() * self.cam_punch * 0.012;
-        cam.phi = (cam.phi
-            + (t * 0.06 + 1.0).sin() * 0.010
-            + (t * 2.2).cos() * self.cam_punch * 0.004)
-            .clamp(-1.41, 1.41);
-        cam.radius += (t * 0.04 + 2.0).sin() * 0.080 + self.cam_punch * 0.12;
-        cam.fov_deg = (45.0 - self.cam_punch * 2.35).clamp(26.0, 72.0);
-        cam.roll = (t * 9.0).sin() * self.cam_punch * 0.008;
+        // Slow cinematic drift; the beat camera carries the punchy motion.
+        cam.theta += (t * 0.08).sin() * 0.010;
+        cam.phi = (cam.phi + (t * 0.06 + 1.0).sin() * 0.008).clamp(-1.41, 1.41);
+        cam.radius += (t * 0.04 + 2.0).sin() * 0.060;
+        cam.roll = 0.0;
+        cam.fov_deg = 45.0;
+        self.beat_cam.apply(&mut cam);
         cam
     }
 }
@@ -1694,7 +1733,11 @@ impl eframe::App for EframeApp {
         // Closing the window keeps the app running in the background (the
         // original's "close to tray" behaviour); the tray's 退出 entry really
         // quits.
-        if ui.input(|i| i.viewport().close_requested()) {
+        if ui.input(|i| i.viewport().close_requested()) && self.tray.is_some() {
+            // With a tray available, closing hides the window and keeps the
+            // process running in the background (tray 退出 really quits).
+            // Without a tray the close proceeds so the app can never become
+            // unreachable.
             ui.ctx().send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.core.persist_now();
             self.window_visible = false;

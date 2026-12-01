@@ -99,6 +99,15 @@ pub struct AudioEngine {
     plan: Arc<dyn Fft<f32>>,
     bass_avg: f32,
     bass_peak: f32,
+    /// Adaptive peak-following normalization for the visual bands (the
+    /// original normalizes each band against a decaying peak so the dot
+    /// matrix swings across the full range at any listening volume).
+    bass_smooth: f32,
+    bass_norm_peak: f32,
+    mid_smooth: f32,
+    mid_norm_peak: f32,
+    treb_smooth: f32,
+    treb_norm_peak: f32,
 }
 
 impl AudioEngine {
@@ -129,6 +138,12 @@ impl AudioEngine {
             plan,
             bass_avg: 0.0,
             bass_peak: 0.1,
+            bass_smooth: 0.0,
+            bass_norm_peak: 0.12,
+            mid_smooth: 0.0,
+            mid_norm_peak: 0.10,
+            treb_smooth: 0.0,
+            treb_norm_peak: 0.08,
         })
     }
 
@@ -349,6 +364,9 @@ impl AudioEngine {
         if samples.is_empty() {
             self.bass_avg *= 0.92;
             self.bass_peak = (self.bass_peak * 0.995).max(0.1);
+            self.bass_smooth *= 0.92;
+            self.mid_smooth *= 0.92;
+            self.treb_smooth *= 0.92;
             return Bands::default();
         }
         let mut buf: Vec<Complex<f32>> = samples[samples.len() - FFT_SIZE..]
@@ -391,11 +409,22 @@ impl AudioEngine {
                 treble_n += 1;
             }
         }
-        let bass = ((bass / bass_n.max(1) as f32) * 7.0).clamp(0.0, 1.0).powf(0.75);
-        let mid = ((mid / mid_n.max(1) as f32) * 10.0).clamp(0.0, 1.0).powf(0.8);
-        let treble = ((treble / treble_n.max(1) as f32) * 14.0)
-            .clamp(0.0, 1.0)
-            .powf(0.85);
+        // Peak-following normalization: smooth the raw band magnitude, track a
+        // slowly-decaying peak, and map smooth/peak to 0..1. This is what
+        // gives the original stage its large audio-driven swing (fixed gains
+        // kept the dot matrix nearly still at normal volumes).
+        let bass_raw = (bass / bass_n.max(1) as f32) * 7.0;
+        let mid_raw = (mid / mid_n.max(1) as f32) * 10.0;
+        let treb_raw = (treble / treble_n.max(1) as f32) * 14.0;
+        self.bass_smooth += (bass_raw - self.bass_smooth) * 0.12;
+        self.mid_smooth += (mid_raw - self.mid_smooth) * 0.14;
+        self.treb_smooth += (treb_raw - self.treb_smooth) * 0.16;
+        self.bass_norm_peak = (self.bass_norm_peak * 0.994).max(self.bass_smooth).max(0.12);
+        self.mid_norm_peak = (self.mid_norm_peak * 0.993).max(self.mid_smooth).max(0.10);
+        self.treb_norm_peak = (self.treb_norm_peak * 0.992).max(self.treb_smooth).max(0.08);
+        let bass = (self.bass_smooth / self.bass_norm_peak).clamp(0.0, 1.0).powf(0.75);
+        let mid = (self.mid_smooth / self.mid_norm_peak).clamp(0.0, 1.0).powf(0.8);
+        let treble = (self.treb_smooth / self.treb_norm_peak).clamp(0.0, 1.0).powf(0.85);
         let energy = (samples[samples.len() - FFT_SIZE..]
             .iter()
             .map(|s| s * s)

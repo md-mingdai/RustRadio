@@ -462,10 +462,16 @@ impl LyricStage {
             }
             let glow = blur(&mask, 3, 5);
             let read = halo(&mask);
-            // Row textures are stored mirrored (see `mirror_canvas`).
-            let mask = mirror_canvas(&mask);
-            let read = mirror_canvas(&read);
-            let glow = mirror_canvas(&glow);
+            if std::env::var_os("MR_SHOT_LYRIC_MARKER").is_some() {
+                // Orientation probe for the CI screenshots: a solid block in
+                // the raster's top-left corner shows where texture-top-left
+                // lands on screen (above the text and left of it = identity).
+                for y in 8..40u32 {
+                    for x in 8..40u32 {
+                        mask.add_pixel(x as i32, y as i32, 1.0);
+                    }
+                }
+            }
             let ink = mask.data.iter().filter(|v| **v > 0.25).count();
             if ink == 0 {
                 tracing::warn!(text = %row.text, "lyric row mask is empty");
@@ -837,25 +843,6 @@ fn halo(canvas: &AlphaCanvas) -> AlphaCanvas {
     out
 }
 
-/// Horizontal+vertical mirror of a coverage canvas. The scene pass composites
-/// the stage mirrored in X relative to the egui layer, and the camera-facing
-/// plane face is determined by the V-flipped grid winding; both axes are
-/// mirrored at rasterization time so the visible text is upright and reads
-/// left-to-right (empirically settled via CI screenshot probes).
-fn mirror_canvas(canvas: &AlphaCanvas) -> AlphaCanvas {
-    let width = canvas.width as usize;
-    let height = canvas.height as usize;
-    let mut out = AlphaCanvas::new(canvas.width, canvas.height);
-    for y in 0..height {
-        let src_row = (height - 1 - y) * width;
-        let dst_row = y * width;
-        for x in 0..width {
-            out.data[dst_row + x] = canvas.data[src_row + (width - 1 - x)];
-        }
-    }
-    out
-}
-
 fn build_grid() -> (Vec<LyricVertex>, Vec<u16>) {
     let nx = GRID_X + 1;
     let ny = GRID_Y + 1;
@@ -865,11 +852,7 @@ fn build_grid() -> (Vec<LyricVertex>, Vec<u16>) {
             let u = x as f32 / GRID_X as f32;
             let v = y as f32 / GRID_Y as f32;
             verts.push(LyricVertex {
-                // The scene projection mirrors X relative to the egui overlay
-                // (verified by the CI screenshots: unflipped planes render
-                // mirrored text). Negating the plane X puts uv.x = 1 (the
-                // texture's right edge) on screen-right.
-                pos: [0.5 - u, 0.5 - v, 0.0],
+                pos: [u - 0.5, v - 0.5, 0.0],
                 uv: [u, v],
             });
         }
@@ -878,17 +861,13 @@ fn build_grid() -> (Vec<LyricVertex>, Vec<u16>) {
     for y in 0..GRID_Y {
         for x in 0..GRID_X {
             let i = y * nx + x;
-            // Winding: the scene camera sits on the plane's +Z side and the
-            // stage may not be culled, but `front_facing` still picks which
-            // uv branch the shaders use. This order makes the camera-facing
-            // side the front face so the text is not mirrored.
             indices.extend_from_slice(&[
                 i as u16,
-                (i + nx) as u16,
-                (i + 1) as u16,
                 (i + 1) as u16,
                 (i + nx) as u16,
+                (i + 1) as u16,
                 (i + nx + 1) as u16,
+                (i + nx) as u16,
             ]);
         }
     }

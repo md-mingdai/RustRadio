@@ -274,6 +274,18 @@ impl Default for UiState {
     }
 }
 
+/// Deterministic demo queue for CI screenshots; release builds never seed
+/// this (the daily mix fills the queue instead).
+pub fn demo_tracks() -> Vec<DemoTrack> {
+    vec![
+        DemoTrack::new("Burning Man", "Patterns", 230, 0.92),
+        DemoTrack::new("城外月光", "蓝心慈Cariny", 254, 0.58),
+        DemoTrack::new("01 No doubt", "Naoki Sato", 198, 0.72),
+        DemoTrack::new("世纪末寂夜", "icyball 冰球乐团", 242, 0.63),
+        DemoTrack::new("卸载", "杨默依Moi", 208, 0.80),
+    ]
+}
+
 impl UiState {
     pub fn new() -> Self {
         Self {
@@ -295,13 +307,10 @@ impl UiState {
             cuefield: false,
             fx: FxSettings::default(),
             active: 0,
-            queue: vec![
-                DemoTrack::new("Burning Man", "Patterns", 230, 0.92),
-                DemoTrack::new("城外月光", "蓝心慈Cariny", 254, 0.58),
-                DemoTrack::new("01 No doubt", "Naoki Sato", 198, 0.72),
-                DemoTrack::new("世纪末寂夜", "icyball 冰球乐团", 242, 0.63),
-                DemoTrack::new("卸载", "杨默依Moi", 208, 0.80),
-            ],
+            // Release builds start with an empty queue; the daily mix fills
+            // it at startup. CI screenshots seed demo tracks explicitly via
+            // AppCore::seed_demo_queue.
+            queue: Vec::new(),
             quote_index: 0,
             toast: None,
             update_available: None,
@@ -539,6 +548,10 @@ impl UiState {
     }
 
     fn active_track(&self) -> &DemoTrack {
+        if self.queue.is_empty() {
+            static EMPTY: std::sync::OnceLock<DemoTrack> = std::sync::OnceLock::new();
+            return EMPTY.get_or_init(|| DemoTrack::new("未播放", "从每日推荐或搜索开始", 1, 0.55));
+        }
         &self.queue[self.active.min(self.queue.len() - 1)]
     }
 
@@ -1156,11 +1169,12 @@ fn draw_search(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, full
         if resp.changed() {
             s.search_results = !s.search.trim().is_empty();
         }
-        if resp.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-            if !s.search.trim().is_empty() {
-                s.search_results = true;
-                s.search_submit = true;
-            }
+        // egui's documented submit idiom: Enter blurs the singleline edit in
+        // some versions, so accept either lost_focus or has_focus.
+        let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
+        if enter && (resp.has_focus() || resp.lost_focus()) && !s.search.trim().is_empty() {
+            s.search_results = true;
+            s.search_submit = true;
         }
     } else {
         s.search_focus = false;
@@ -1559,14 +1573,46 @@ fn draw_home_hero(
         FontId::proportional(64.0),
         ink(),
     );
+    // Current cover art on the hero's right side (the original home shows the
+    // playing cover prominently).
+    let cover_side = 196.0f32.min(rect.height() * 0.54);
+    let cover = Rect::from_center_size(
+        Pos2::new(
+            rect.right() - cover_side * 0.5 - 30.0,
+            rect.top() + rect.height() * 0.40,
+        ),
+        Vec2::splat(cover_side),
+    );
+    for i in 0..4 {
+        painter.rect_filled(
+            cover.expand(i as f32 * 4.0),
+            corner(18 + i as i32 * 2),
+            black_a(10),
+        );
+    }
+    if let Some(tex) = &s.cover_texture {
+        painter.image(
+            tex.id(),
+            cover,
+            Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+            Color32::WHITE,
+        );
+        painter.rect_stroke(cover, corner(18), Stroke::new(1.0, white_a(30)), StrokeKind::Inside);
+    } else {
+        cover_art(painter, cover, s.active_track().hue, 18);
+    }
+
     let quote_y = rect.top() + 186.0;
-    painter.text(
-        Pos2::new(rect.left() + 28.0, quote_y),
-        Align2::LEFT_TOP,
+    // Long comments (real hot comments can be paragraphs) wrap inside the
+    // hero instead of running across the whole window.
+    let wrap_w = (rect.width() - cover_side - 96.0).max(180.0);
+    let galley = painter.layout(
         format!("“{}”", q.0),
         FontId::proportional(26.0),
         ink(),
+        wrap_w,
     );
+    painter.galley(Pos2::new(rect.left() + 28.0, quote_y), galley, ink());
     text_l(
         painter,
         Pos2::new(rect.left() + 28.0, rect.bottom() - 94.0),

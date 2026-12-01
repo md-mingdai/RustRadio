@@ -121,13 +121,29 @@ async fn run() -> Result<()> {
     let mut app = mr_app::AppCore::new();
     match scenario.as_str() {
         "splash" => {}
-        "main" | "home" => app.force_main(),
+        "main" | "home" => {
+            app.seed_demo_queue();
+            app.force_main();
+        }
         "player" => {
+            app.seed_demo_queue();
             app.force_main();
             app.ui.home = false;
             app.ui.playing = true;
         }
+        "search" => {
+            // End-to-end search: the provider performs a real request while
+            // the warm-up frames run, then the results panel is captured.
+            app.seed_demo_queue();
+            app.force_main();
+            app.ui.home = true;
+            app.ui.search = "gasolina".to_string();
+            app.ui.search_focus = true;
+            app.ui.search_results = true;
+            app.ui.search_submit = true;
+        }
         "fx" => {
+            app.seed_demo_queue();
             app.force_main();
             app.ui.home = false;
             app.ui.playing = true;
@@ -135,12 +151,14 @@ async fn run() -> Result<()> {
             app.ui.fx_open = true;
         }
         "playlist" => {
+            app.seed_demo_queue();
             app.force_main();
             app.ui.home = false;
             app.ui.playing = true;
             app.ui.playlist_open = true;
         }
         "shelf" => {
+            app.seed_demo_queue();
             app.force_main();
             app.ui.home = false;
             app.ui.playing = true;
@@ -150,12 +168,14 @@ async fn run() -> Result<()> {
             app.ui.shelf.center = 2.0;
         }
         "skull" => {
+            app.seed_demo_queue();
             app.force_main();
             app.ui.home = false;
             app.ui.playing = true;
             app.ui.selected_preset = 6;
         }
         "lyrics" => {
+            app.seed_demo_queue();
             app.force_main();
             app.ui.home = false;
             app.ui.playing = true;
@@ -174,6 +194,7 @@ async fn run() -> Result<()> {
             // Drives the real parse -> payload -> wgpu stage path with a fixed
             // LRC; the timing offset parks the karaoke clock mid-line so the
             // screenshot shows a partially swept active line plus context.
+            app.seed_demo_queue();
             app.force_main();
             app.ui.home = false;
             app.ui.playing = true;
