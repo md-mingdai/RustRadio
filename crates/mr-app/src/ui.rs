@@ -1290,7 +1290,7 @@ fn draw_search_results(
         return;
     }
     let mut y = rect.top() + 12.0;
-    for idx in matches {
+    for idx in matches.into_iter().take(rows) {
         let row = Rect::from_min_size(Pos2::new(rect.left() + 8.0, y), Vec2::new(rect.width() - 16.0, 50.0));
         let resp = interact(ui, row, &format!("search-row-{idx}"), Sense::click());
         let rh = hover_anim(ui, &resp, HOVER_ROW_S);
@@ -1623,7 +1623,7 @@ fn draw_home_hero(
     let quote_y = rect.top() + 186.0;
     // Long comments (real hot comments can be paragraphs) wrap inside the
     // hero instead of running across the whole window.
-    let wrap_w = (rect.width() - cover_side - 96.0).max(180.0);
+    let wrap_w = (rect.width() - 56.0).max(180.0);
     let galley = painter.layout(
         format!("“{}”", q.0),
         FontId::proportional(26.0),
