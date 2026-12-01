@@ -1586,7 +1586,7 @@ fn draw_home_hero(
     for i in 0..4 {
         painter.rect_filled(
             cover.expand(i as f32 * 4.0),
-            corner(18 + i as i32 * 2),
+            corner(18 + i as u8 * 2),
             black_a(10),
         );
     }
