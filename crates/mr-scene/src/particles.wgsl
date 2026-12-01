@@ -36,7 +36,9 @@
 //   192  preset | burst | vinyl_spin | ai_boost
 //   208  vec2 mouse_xy | mouse_active | hand_active
 //   224  vec2 hand_xy | gesture_grip | _pad1
-//   total 240 bytes (multiple of 16)
+//   240  vec4 particle_spin (group rotation x/y radians, original
+//        `particles.rotation`; z/w reserved)
+//   total 256 bytes (multiple of 16)
 
 struct Globals {
     view_proj: mat4x4<f32>,     // offset 0
@@ -78,6 +80,7 @@ struct Globals {
     hand_xy: vec2<f32>,         // offset 224
     gesture_grip: f32,          // offset 232
     _pad1: f32,                 // offset 236
+    particle_spin: vec4<f32>,   // offset 240
 };
 
 @group(0) @binding(0) var<uniform> g: Globals;
@@ -718,6 +721,18 @@ fn vs_main(vin: VsIn, @builtin(vertex_index) vi: u32) -> VsOut {
         bright = bright * bg_mul;
     }
     bright = bright + g.gesture_grip * 0.22;
+
+    // ---- group rotation (original `particles.rotation`, drag spin) --------
+    // Three.js Euler order 'XYZ' composes R = Rx * Ry * Rz, i.e. a vector is
+    // first rotated about Z (unused here), then Y, then X.
+    if (abs(g.particle_spin.x) > 0.00001 || abs(g.particle_spin.y) > 0.00001) {
+        let cy = cos(g.particle_spin.y);
+        let sy = sin(g.particle_spin.y);
+        pos = vec3<f32>(pos.x * cy + pos.z * sy, pos.y, -pos.x * sy + pos.z * cy);
+        let cx = cos(g.particle_spin.x);
+        let sx = sin(g.particle_spin.x);
+        pos = vec3<f32>(pos.x, pos.y * cx - pos.z * sx, pos.y * sx + pos.z * cx);
+    }
 
     // ---- instanced-quad point size (original lines 957-975) ----------------
     var clip = g.view_proj * vec4<f32>(pos, 1.0);

@@ -38,10 +38,15 @@ pub struct BeatCamera {
     events: Vec<BeatEvent>,
     /// Aggregate envelope punch (0..~0.9).
     pub punch: f32,
-    theta_kick: f32,
-    phi_kick: f32,
-    radius_kick: f32,
-    roll_kick: f32,
+    /// Orbit kicks composed into the cinema offset by the app (original
+    /// `orbit.cineTheta = drift + beatCam.thetaKick * beatDamp`).
+    pub theta_kick: f32,
+    pub phi_kick: f32,
+    pub radius_kick: f32,
+    /// Roll kick is applied to the camera directly (`camera.rotation.z`).
+    pub roll_kick: f32,
+    /// `fx.cinemaShake` (0..1.8, default 0.5); scales kicks, roll and FOV.
+    pub shake: f32,
     beat_count: u32,
     last_trigger: f64,
     /// Base envelope constants (`beatCam.attack/hold/release`).
@@ -70,6 +75,7 @@ impl Default for BeatCamera {
             roll_kick: 0.0,
             beat_count: 0,
             last_trigger: -10.0,
+            shake: 0.5,
             attack: 0.028,
             hold: 0.030,
             release: 0.185,
@@ -307,21 +313,38 @@ impl BeatCamera {
         self.radius_kick = approach(self.radius_kick, radius, 0.72, 0.34);
         self.roll_kick = approach(self.roll_kick, roll, 0.72, 0.38);
 
-        // Camera punch + FOV (applyFreeCameraToCamera / orbit path).
-        let camera_punch = (self.cam_punch * 0.55).max(self.punch * 0.54 + self.radius_kick * 0.16);
-        let target_fov = (45.0 - camera_punch * 1.75).clamp(26.0, 72.0);
+        // Camera punch + FOV (applyFreeCameraToCamera / orbit path):
+        // targetFOV = 45 - punch * 2.35 * cinemaShake, ease 0.24/0.12.
+        let shake = self.shake.clamp(0.0, 1.8);
+        let camera_punch = (self.cam_punch * 0.55)
+            .max(self.punch * 0.54 + self.radius_kick * 0.16)
+            * shake;
+        let target_fov = (45.0 - camera_punch * 2.35).clamp(26.0, 72.0);
         let fov_k: f32 = if target_fov < self.fov { 0.24 } else { 0.12 };
         self.fov += (target_fov - self.fov) * (1.0 - (1.0 - fov_k).powf(frames));
         self.cam_punch = camera_punch * 0.86f32.powf(frames);
     }
 
-    /// Composes the kicks onto the orbit camera (JS `applyBeatCameraToOrbit`).
-    pub fn apply(&self, cam: &mut OrbitCamera) {
-        cam.theta += self.theta_kick;
-        cam.phi += self.phi_kick;
-        cam.radius += self.radius_kick;
-        cam.roll += self.roll_kick;
+    /// Applies the roll kick and FOV punch to the camera (the original does
+    /// `camera.rotation.z += rollKick * shake` and eases `camera.fov`). The
+    /// theta/phi/radius kicks are *not* applied here: they are composed into
+    /// the cinema offset that the orbit camera lerps toward.
+    pub fn apply_roll_fov(&self, cam: &mut OrbitCamera) {
+        cam.roll += self.roll_kick * self.shake.clamp(0.0, 1.8);
         cam.fov_deg = self.fov;
+    }
+
+    /// Scales every live kick/punch down (original
+    /// `dampCameraImpulseForRecenter`, used by the double-click recenter so
+    /// the camera does not lurch against the return animation).
+    pub fn damp_impulse(&mut self, strength: f32) {
+        let k = strength.clamp(0.0, 1.0);
+        self.theta_kick *= k;
+        self.phi_kick *= k;
+        self.radius_kick *= k;
+        self.roll_kick *= k;
+        self.punch *= k;
+        self.cam_punch *= k;
     }
 
     pub fn camera_dynamics_scale(&self, extra: f32) -> f32 {

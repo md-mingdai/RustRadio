@@ -78,6 +78,9 @@ pub struct FxSettings {
     pub backdrop_adapt: f32,
     pub cover_resolution: f32,
     pub bg_fade: f32,
+    /// Camera shake multiplier (original `fx.cinemaShake`, 0..1.8, default
+    /// 0.5); scales the beat kicks, roll and FOV punch.
+    pub cinema_shake: f32,
 }
 
 impl Default for FxSettings {
@@ -96,6 +99,7 @@ impl Default for FxSettings {
             backdrop_adapt: 0.72,
             cover_resolution: 1.55,
             bg_fade: 0.2,
+            cinema_shake: 0.5,
         }
     }
 }
@@ -2919,6 +2923,7 @@ fn draw_fx_tab_content(
             fx_slider(ui, painter, content, &mut cy, "扭曲", &mut s.fx.twist, (-1.0, 1.0), "fx-twist");
             fx_slider(ui, painter, content, &mut cy, "散射", &mut s.fx.scatter, (0.0, 1.0), "fx-scatter");
             fx_slider(ui, painter, content, &mut cy, "景深", &mut s.fx.depth, (0.0, 1.0), "fx-depth");
+            fx_slider(ui, painter, content, &mut cy, "镜头抖动", &mut s.fx.cinema_shake, (0.0, 1.8), "fx-cineshake");
         }
         4 => {
             // 歌单架 / 视觉: point field look.

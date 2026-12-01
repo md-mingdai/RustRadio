@@ -34,9 +34,37 @@ pub struct AppCore {
     forced_main: bool,
     cover: Option<Arc<CoverPixels>>,
     camera: OrbitCamera,
+    // Orbit camera, port of the original user-orbit + cinema-offset rig:
+    // `user_*` are the drag targets, `orbit_*` are the smoothed camera values
+    // (per-frame lerp 0.10 / 0.07), and the drag inertia keeps the orbit
+    // spinning after release with a 0.90^(dt*60) decay.
     user_theta: f32,
     user_phi: f32,
     user_radius: f32,
+    orbit_theta: f32,
+    orbit_phi: f32,
+    orbit_radius: f32,
+    /// Particle-cloud spin velocity (rad/s), port of `particleSpin`
+    /// (inertia decay 0.90^(dt*60), dead zone 0.01, clamp ±6.2).
+    drag_vx: f32,
+    drag_vy: f32,
+    /// Accumulated drag spin target (original `gestureRotation`); the visible
+    /// rotation lerps toward it at 0.055/frame (original `particles.rotation`).
+    spin_target: (f32, f32),
+    particle_rot: (f32, f32),
+    /// A drag is in progress (suppresses idle cinema drift like the original).
+    orbit_rotating: bool,
+    /// Double-click recenter animation toward the baseline.
+    orbit_recentering: bool,
+    recenter_started: f64,
+    /// Original `orbit.centerLocked`: set by double-click recenter, cleared by
+    /// the next drag. While locked, the particle spin target is forced to 0.
+    center_locked: bool,
+    /// Accumulated cinema clock (original `cinemaT`).
+    cinema_t: f32,
+    baseline_theta: f32,
+    baseline_phi: f32,
+    baseline_radius: f32,
     audio: Option<mr_audio::AudioEngine>,
     lyrics: Option<Lyrics>,
     /// Revision counter bumping whenever the lyric sheet changes (the 3D
@@ -69,7 +97,6 @@ pub struct AppCore {
     listen_frame_secs: f32,
     last_frame_dt: f32,
     last_preset: u32,
-    preset_target: Option<(f32, f32, f32)>,
     pub(crate) desktop_lyrics: Arc<AtomicBool>,
     hotkeys: Option<GlobalHotKeyManager>,
     hotkey_ids: HotkeyIds,
@@ -129,6 +156,21 @@ impl AppCore {
             user_theta: 0.0,
             user_phi: 0.08,
             user_radius: 6.6,
+            orbit_theta: 0.0,
+            orbit_phi: 0.08,
+            orbit_radius: 6.6,
+            drag_vx: 0.0,
+            drag_vy: 0.0,
+            spin_target: (0.0, 0.0),
+            particle_rot: (0.0, 0.0),
+            orbit_rotating: false,
+            orbit_recentering: false,
+            recenter_started: 0.0,
+            center_locked: false,
+            cinema_t: 0.0,
+            baseline_theta: 0.0,
+            baseline_phi: 0.08,
+            baseline_radius: 6.6,
             audio: mr_audio::AudioEngine::new().ok(),
             lyrics: None,
             lyric_rev: 0,
@@ -151,7 +193,6 @@ impl AppCore {
             listen_frame_secs: 0.0,
             last_frame_dt: 0.0,
             last_preset: 0,
-            preset_target: None,
             desktop_lyrics: Arc::new(AtomicBool::new(false)),
             hotkeys: hotkeys.0,
             hotkey_ids: hotkeys.1,
@@ -700,25 +741,59 @@ impl AppCore {
             let drag = ui.interact(
                 full,
                 egui::Id::new("mineradio-scene-drag"),
-                Sense::drag(),
+                Sense::click_and_drag(),
             );
+            // Drag rig, port of the original pointer-cover-particles handler:
+            // dragging does NOT move the orbit camera directly. It spins the
+            // particle cloud (`gestureRotation` += d*0.0032/0.0034), captures
+            // the angular velocity (delta/dt * 0.46, clamped ±6.2 rad/s) and
+            // releases it into an inertia glide (0.90^(dt*60) decay, dead zone
+            // 0.01). The orbit camera follows the accumulated target through a
+            // per-frame lerp (0.10 / 0.07), which is what reads as the damped,
+            // weighty feel.
+            let dt_drag = self.last_frame_dt.clamp(1.0 / 120.0, 0.08);
+            if drag.drag_started() {
+                self.drag_vx = 0.0;
+                self.drag_vy = 0.0;
+                self.orbit_rotating = true;
+                self.orbit_recentering = false;
+                self.center_locked = false;
+            }
             if drag.dragged() {
-                self.preset_target = None;
+                self.orbit_recentering = false;
+                self.center_locked = false;
                 let d = drag.drag_delta();
-                self.user_theta -= d.x * 0.0032;
-                self.user_phi = (self.user_phi + d.y * 0.0034)
-                    .clamp(-std::f32::consts::PI * 0.45, std::f32::consts::PI * 0.45);
+                let rx = d.y * 0.0032;
+                let ry = d.x * 0.0034;
+                self.spin_target.0 += rx;
+                self.spin_target.1 += ry;
+                self.drag_vx = (rx / dt_drag * 0.46).clamp(-6.2, 6.2);
+                self.drag_vy = (ry / dt_drag * 0.46).clamp(-6.2, 6.2);
+            }
+            if drag.drag_stopped() {
+                self.orbit_rotating = false;
             }
             if drag.double_clicked() {
-                self.user_theta = 0.0;
-                self.user_phi = 0.08;
-                self.user_radius = 6.6;
+                // Recenter (original `recenterCamera`): locks the view at the
+                // baseline and returns with a distance-scaled exponential ease.
+                self.orbit_recentering = true;
+                self.recenter_started = now;
+                self.center_locked = true;
+                self.drag_vx = 0.0;
+                self.drag_vy = 0.0;
+                self.spin_target = (0.0, 0.0);
+                self.beat_cam.damp_impulse(0.32);
+                self.ui.toast("视角回正");
             }
+            // egui's positive scroll means "up"; browser `deltaY` (the
+            // original's input) is positive when scrolling down, so the sign
+            // is flipped to keep wheel-down = zoom out.
             let scroll = ui.input(|i| i.smooth_scroll_delta.y);
             if scroll.abs() > 0.01 {
-                self.user_radius = (self.user_radius + scroll * 0.005).clamp(2.4, 14.0);
+                self.user_radius = (self.user_radius - scroll * 0.005).clamp(2.4, 14.0);
+                self.orbit_recentering = false;
+                self.center_locked = false;
             }
-
             self.handle_dropped_files(ui);
             self.sync_ui_from_audio();
             self.sync_lyrics_ui();
@@ -727,23 +802,20 @@ impl AppCore {
             if preset != self.last_preset {
                 self.last_preset = preset;
                 self.preset_burst = 1.0;
-                self.preset_target = mr_scene::camera::preset_orbit_baseline(preset);
-            }
-            self.preset_burst *= 0.90;
-            if let Some((theta, phi, radius)) = self.preset_target {
-                // Softer preset-orbit glide (was 0.075 ≈ 200 ms; the slower
-                // value reads as a gentle camera drift).
-                let ease = 0.045;
-                self.user_theta += (theta - self.user_theta) * ease;
-                self.user_phi += (phi - self.user_phi) * ease;
-                self.user_radius += (radius - self.user_radius) * ease;
-                if (theta - self.user_theta).abs() < 0.002
-                    && (phi - self.user_phi).abs() < 0.002
-                    && (radius - self.user_radius).abs() < 0.01
+                // Original `applyPresetOrbitBaseline`: the baseline snaps, and
+                // the orbit camera's own per-frame lerp performs the glide.
+                if let Some((theta, phi, radius)) =
+                    mr_scene::camera::preset_orbit_baseline(preset)
                 {
-                    self.preset_target = None;
+                    self.baseline_theta = theta;
+                    self.baseline_phi = phi.clamp(-1.41, 1.41);
+                    self.baseline_radius = radius.clamp(2.4, 14.0);
+                    self.user_theta = self.baseline_theta;
+                    self.user_phi = self.baseline_phi;
+                    self.user_radius = self.baseline_radius;
                 }
             }
+            self.preset_burst *= 0.90;
 
             let audio_levels = if let Some(engine) = self.audio.as_mut() {
                 if engine.has_track() {
@@ -765,8 +837,10 @@ impl AppCore {
             // Beat camera: spawn envelope events from the realtime analyser
             // and advance the choreography (port of the original beat-camera
             // runtime, non-DJ path).
+            self.beat_cam.shake = self.ui.fx.cinema_shake.clamp(0.0, 1.8);
             self.beat_cam
                 .update(self.last_frame_dt, t as f64, audio_levels.energy, audio_levels.bass);
+            self.tick_orbit(dt_drag, now);
             if audio_levels.beat > 0.30 {
                 let strength = (0.24
                     + audio_levels.beat * 0.36
@@ -803,6 +877,7 @@ impl AppCore {
                 lyrics: lyric_payload,
                 star_opacity: 0.34,
                 preset: self.ui.selected_preset.min(12),
+                particle_rot: [self.particle_rot.0, self.particle_rot.1],
             };
             ui.painter()
                 .add(egui_wgpu::Callback::new_paint_callback(
@@ -1607,18 +1682,142 @@ impl AppCore {
         }
     }
 
-    fn animated_camera(&self, t: f32) -> OrbitCamera {
+    /// Advances the drag/inertia rig and the damped orbit camera. Port of
+    /// `tickGestureRotation` + `updateCinema` + `updateCamera`:
+    ///
+    /// 1. Particle spin: `spin_target += velocity*dt` with velocity decaying
+    ///    `0.90^(dt*60)` per frame and a 0.01 rad/s dead zone; the visible
+    ///    rotation (`particle_rot`) chases the target at 0.055/frame.
+    /// 2. Cinema offsets: slow sine drift (0.012/0.010/0.080 amplitudes,
+    ///    damped to 0.25 while dragging) plus the beat-camera kicks.
+    /// 3. Orbit: `orbit_*` lerps toward `user_* + cine_*` at focusEase 0.10 /
+    ///    radiusEase 0.07 per frame — the "weighty" camera feel. Double-click
+    ///    recenters `user_*` with a distance-scaled exponential ease.
+    fn tick_orbit(&mut self, dt: f32, now: f64) {
+        let dt = dt.clamp(0.0, 0.08);
+        let frames = (dt * 60.0).clamp(0.0, 4.0);
+        self.cinema_t += dt;
+
+        // --- 1. particle spin inertia (tickGestureRotation) ------------------
+        if self.drag_vx.abs() > 0.0001 || self.drag_vy.abs() > 0.0001 {
+            self.spin_target.0 += self.drag_vx * dt;
+            self.spin_target.1 += self.drag_vy * dt;
+            // Rebase at 10π so the angle never grows unbounded
+            // (`rebaseParticleRotationAxis` shifts the target *and* the
+            // visible rotation by the same offset, so no extra spin appears).
+            let limit = std::f32::consts::PI * 10.0;
+            let rebase = |target: &mut f32, rot: &mut f32| {
+                if target.abs() > limit {
+                    let offset = (*target / std::f32::consts::TAU).round()
+                        * std::f32::consts::TAU;
+                    *target -= offset;
+                    *rot -= offset;
+                }
+            };
+            rebase(&mut self.spin_target.0, &mut self.particle_rot.0);
+            rebase(&mut self.spin_target.1, &mut self.particle_rot.1);
+        }
+        let damp = 0.90f32.powf(dt * 60.0);
+        self.drag_vx *= damp;
+        self.drag_vy *= damp;
+        if self.drag_vx.abs() < 0.01 {
+            self.drag_vx = 0.0;
+        }
+        if self.drag_vy.abs() < 0.01 {
+            self.drag_vy = 0.0;
+        }
+        // `particles.rotation` chases the gesture target at 0.055/frame; a
+        // locked (recentered) view forces the target to zero.
+        let (tx, ty) = if self.center_locked {
+            (0.0, 0.0)
+        } else {
+            self.spin_target
+        };
+        let k = 1.0 - (1.0 - 0.055f32).powf(frames);
+        self.particle_rot.0 += (tx - self.particle_rot.0) * k;
+        self.particle_rot.1 += (ty - self.particle_rot.1) * k;
+
+        // --- 2. recenter (updateCamera recenter block) -----------------------
+        if self.orbit_recentering {
+            let d_theta = shortest_angle(self.user_theta, self.baseline_theta);
+            let d_phi = self.baseline_phi - self.user_phi;
+            let d_radius = self.baseline_radius - self.user_radius;
+            let dist = (d_theta * d_theta
+                + d_phi * d_phi
+                + (d_radius / self.baseline_radius.max(1.0)).powi(2))
+            .sqrt();
+            let ease = (0.050 + dist * 0.080).clamp(0.052, 0.135);
+            // Frame-rate independent form of the original per-frame lerp.
+            let k = 1.0 - (1.0 - ease).powf(frames);
+            self.user_theta += d_theta * k;
+            self.user_phi += d_phi * k;
+            self.user_radius += d_radius * k;
+            let timed_out = now - self.recenter_started > 1.8;
+            if d_theta.abs() < 0.0012
+                && d_phi.abs() < 0.0012
+                && d_radius.abs() < 0.014
+                && (timed_out
+                    || (self.orbit_theta - self.baseline_theta).abs() < 0.0016
+                        && (self.orbit_phi - self.baseline_phi).abs() < 0.0016
+                        && (self.orbit_radius - self.baseline_radius).abs() < 0.018)
+            {
+                self.user_theta = self.baseline_theta;
+                self.user_phi = self.baseline_phi;
+                self.user_radius = self.baseline_radius;
+                self.orbit_recentering = false;
+                self.recenter_started = 0.0;
+            }
+        }
+
+        // --- 3. cinema offsets (updateCinema) -------------------------------
+        // The original composes cine = slow drift + beat kicks, then lerps the
+        // orbit toward user + cine. We fold the same sum into the target here.
+        // Original: idleDamp = (dragging ? 0.25 : 1) * shake, while beat kicks
+        // use beatDamp = shake only.
+        let shake = self.beat_cam.shake.clamp(0.0, 1.8);
+        let idle_damp = (if self.orbit_rotating { 0.25 } else { 1.0 }) * shake;
+        let beat_damp = shake;
+        let cine_theta = (self.cinema_t * 0.08).sin() * 0.012 * idle_damp
+            + self.beat_cam.theta_kick * beat_damp;
+        let cine_phi = (self.cinema_t * 0.06 + 1.0).sin() * 0.010 * idle_damp
+            + self.beat_cam.phi_kick * beat_damp;
+        let cine_radius = (self.cinema_t * 0.04 + 2.0).sin() * 0.080 * idle_damp
+            - self.beat_cam.radius_kick * beat_damp * 1.18;
+
+        // --- 4. orbit lerp (updateCamera non-focus path) --------------------
+        // While `centerLocked` (after a double-click recenter) the original
+        // targets the baseline directly instead of the easing user orbit.
+        let (base_theta, base_phi, base_radius) = if self.center_locked {
+            (self.baseline_theta, self.baseline_phi, self.baseline_radius)
+        } else {
+            (self.user_theta, self.user_phi, self.user_radius)
+        };
+        let target_theta = base_theta + cine_theta;
+        let target_phi = (base_phi + cine_phi).clamp(-1.41, 1.41);
+        let target_radius = (base_radius + cine_radius).clamp(2.4, 14.0);
+        let mut focus_ease = 0.10f32;
+        let mut radius_ease = 0.07f32;
+        if self.beat_cam.punch > 0.01 {
+            focus_ease = focus_ease.max(0.12 + self.beat_cam.punch * 0.12);
+            radius_ease = radius_ease.max(0.09 + self.beat_cam.punch * 0.12);
+        }
+        let kf = 1.0 - (1.0 - focus_ease).powf(frames);
+        let kr = 1.0 - (1.0 - radius_ease).powf(frames);
+        self.orbit_theta += (target_theta - self.orbit_theta) * kf;
+        self.orbit_phi += (target_phi - self.orbit_phi) * kf;
+        self.orbit_radius += (target_radius - self.orbit_radius) * kr;
+    }
+
+    fn animated_camera(&self, _t: f32) -> OrbitCamera {
         let mut cam = self.camera;
-        cam.theta = self.user_theta;
-        cam.phi = self.user_phi;
-        cam.radius = self.user_radius;
-        // Slow cinematic drift; the beat camera carries the punchy motion.
-        cam.theta += (t * 0.08).sin() * 0.010;
-        cam.phi = (cam.phi + (t * 0.06 + 1.0).sin() * 0.008).clamp(-1.41, 1.41);
-        cam.radius += (t * 0.04 + 2.0).sin() * 0.060;
+        cam.theta = self.orbit_theta;
+        cam.phi = self.orbit_phi;
+        cam.radius = self.orbit_radius;
+        // Roll kick and FOV punch go straight onto the camera; the positional
+        // kicks already flowed into the orbit lerp through the cinema offset.
         cam.roll = 0.0;
         cam.fov_deg = 45.0;
-        self.beat_cam.apply(&mut cam);
+        self.beat_cam.apply_roll_fov(&mut cam);
         cam
     }
 }
@@ -1953,6 +2152,11 @@ struct HotkeyIds {
     volume_up: u32,
     volume_down: u32,
     lyrics: u32,
+}
+
+/// Shortest signed angle from `from` to `to` (original `shortestAngleDelta`).
+fn shortest_angle(from: f32, to: f32) -> f32 {
+    (to - from).sin().atan2((to - from).cos())
 }
 
 fn install_hotkeys() -> (Option<GlobalHotKeyManager>, HotkeyIds) {

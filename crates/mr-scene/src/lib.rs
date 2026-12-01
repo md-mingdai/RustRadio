@@ -108,6 +108,9 @@ pub struct SceneFrame {
     pub lyrics: Option<Arc<LyricPayload>>,
     pub star_opacity: f32,
     pub preset: u32,
+    /// Particle-group rotation (original `particles.rotation.x/y`, radians),
+    /// driven by the drag spin inertia in the app.
+    pub particle_rot: [f32; 2],
 }
 
 impl Default for SceneFrame {
@@ -122,6 +125,7 @@ impl Default for SceneFrame {
             lyrics: None,
             star_opacity: 0.34,
             preset: 0,
+            particle_rot: [0.0, 0.0],
         }
     }
 }
@@ -164,7 +168,8 @@ struct BgUniform {
 ///   192  preset | burst | vinyl_spin | ai_boost
 ///   208  mouse_xy (vec2) | mouse_active | hand_active
 ///   224  hand_xy (vec2) | gesture_grip | _pad1
-///   total 240 bytes (multiple of 16)
+///   240  vec4 particle_spin (x, y radians; z/w reserved)
+///   total 256 bytes (multiple of 16)
 #[repr(C)]
 #[derive(Clone, Copy, Debug, bytemuck::Pod, bytemuck::Zeroable)]
 struct ParticleUniform {
@@ -207,6 +212,8 @@ struct ParticleUniform {
     hand_xy: [f32; 2],        // 224
     gesture_grip: f32,        // 232
     _pad1: f32,               // 236
+    particle_spin: [f32; 4],  // 240 (group rotation x/y, original
+                              //      `particles.rotation`, radians)
 }
 
 #[repr(C)]
@@ -906,6 +913,12 @@ impl CallbackTrait for SceneCallback {
                         hand_xy: [-999.0, -999.0],
                         gesture_grip: 0.0,
                         _pad1: 0.0,
+                        particle_spin: [
+                            self.frame.particle_rot[0],
+                            self.frame.particle_rot[1],
+                            0.0,
+                            0.0,
+                        ],
                     }),
                 );
                 let skull_active = self.frame.preset == 6;
