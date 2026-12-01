@@ -56,6 +56,25 @@ pub struct Track {
     pub cover_url: Option<String>,
 }
 
+/// One remembered NetEase login (cookie snapshot + display name).
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
+pub struct SavedAccount {
+    #[serde(default)]
+    pub user_id: String,
+    #[serde(default)]
+    pub nickname: String,
+    #[serde(default)]
+    pub cookie: String,
+}
+
+/// Account entry exposed to the shell for the switcher UI.
+#[derive(Clone, Debug, Default)]
+pub struct AccountSummary {
+    pub user_id: String,
+    pub nickname: String,
+    pub current: bool,
+}
+
 /// Signed-in NetEase account profile (nickname + avatar bytes).
 #[derive(Clone, Debug, Default)]
 pub struct AccountInfo {
@@ -72,6 +91,8 @@ pub enum ProviderEvent {
     /// Signed-in account profile; `None` when not logged in or the request
     /// failed.
     Account(Option<AccountInfo>),
+    /// Remembered accounts for the switcher UI.
+    Accounts(Vec<AccountSummary>),
     /// Daily recommendations (signed-in `/api/v3/discover/recommend`, guest
     /// fallback `/api/personalized/newsong`).
     Daily(Vec<Track>),
@@ -106,6 +127,8 @@ enum ProviderCmd {
     },
     Daily,
     Account,
+    Accounts,
+    SwitchAccount { user_id: String },
     HotComment { track_id: String },
     LoginQr,
     SetCookie(String),
@@ -176,6 +199,18 @@ impl ProviderHandle {
     /// Requests the signed-in account profile (nickname/avatar).
     pub fn account(&self) {
         let _ = self.tx.send(ProviderCmd::Account);
+    }
+
+    /// Requests the remembered account list for the switcher.
+    pub fn accounts(&self) {
+        let _ = self.tx.send(ProviderCmd::Accounts);
+    }
+
+    /// Switches the active login to a remembered account.
+    pub fn switch_account(&self, user_id: &str) {
+        let _ = self.tx.send(ProviderCmd::SwitchAccount {
+            user_id: user_id.to_string(),
+        });
     }
 
     /// Requests the hot comment for a track (music.163.com style).
@@ -367,8 +402,34 @@ impl Netease {
                     tracing::debug!(?err, "account profile fetch failed");
                     None
                 });
-                if let Some(ev) = ev {
+                if let Some(ev) = ev.clone() {
                     let _ = ev.send(ProviderEvent::Account(info));
+                }
+                if let Some(ev) = ev {
+                    let _ = ev.send(ProviderEvent::Accounts(self.account_summaries()));
+                }
+            }
+            ProviderCmd::Accounts => {
+                if let Some(ev) = ev {
+                    let _ = ev.send(ProviderEvent::Accounts(self.account_summaries()));
+                }
+            }
+            ProviderCmd::SwitchAccount { user_id } => {
+                if let Err(err) = self.switch_account(&user_id).await {
+                    if let Some(ev) = ev {
+                        let _ = ev.send(ProviderEvent::Error(format!("切换账号失败：{err}")));
+                    }
+                } else {
+                    if let Some(ev) = ev.clone() {
+                        let _ = ev.send(ProviderEvent::LoginOk);
+                    }
+                    let info = self.account().await.unwrap_or(None);
+                    if let Some(ev) = ev.clone() {
+                        let _ = ev.send(ProviderEvent::Account(info));
+                    }
+                    if let Some(ev) = ev {
+                        let _ = ev.send(ProviderEvent::Accounts(self.account_summaries()));
+                    }
                 }
             }
             ProviderCmd::HotComment { track_id } => {
@@ -940,12 +1001,69 @@ impl Netease {
             None => None,
         };
         tracing::info!(nickname = %nickname, vip, has_avatar = avatar.is_some(), "netease account profile");
+        if !user_id.is_empty() && self.cookie_jar.contains_key("MUSIC_U") {
+            self.remember_current_account(&user_id, &nickname);
+        }
         Ok(Some(AccountInfo {
             nickname,
             user_id,
             vip,
             avatar,
         }))
+    }
+
+    /// Upserts the current cookie snapshot into the remembered-account list.
+    fn remember_current_account(&mut self, user_id: &str, nickname: &str) {
+        let header = self.cookie_header();
+        let mut list = load_accounts();
+        match list.iter_mut().find(|a| a.user_id == user_id) {
+            Some(entry) => {
+                entry.nickname = nickname.to_string();
+                entry.cookie = header;
+            }
+            None => list.push(SavedAccount {
+                user_id: user_id.to_string(),
+                nickname: nickname.to_string(),
+                cookie: header,
+            }),
+        }
+        store_accounts(&list);
+    }
+
+    fn account_summaries(&self) -> Vec<AccountSummary> {
+        let current_u = cookie_value_of(&self.cookie_header(), "MUSIC_U");
+        load_accounts()
+            .into_iter()
+            .map(|a| AccountSummary {
+                current: match (&current_u, cookie_value_of(&a.cookie, "MUSIC_U")) {
+                    (Some(cur), Some(saved)) => *cur == saved,
+                    _ => false,
+                },
+                user_id: a.user_id,
+                nickname: a.nickname,
+            })
+            .collect()
+    }
+
+    /// Replaces the active login with a remembered account's cookie.
+    async fn switch_account(&mut self, user_id: &str) -> Result<()> {
+        let list = load_accounts();
+        let entry = list
+            .iter()
+            .find(|a| a.user_id == user_id)
+            .ok_or_else(|| anyhow!("账号不在已保存列表中"))?;
+        self.cookie_jar.clear();
+        for part in entry.cookie.split(';') {
+            if let Some((k, v)) = part.trim().split_once('=') {
+                self.cookie_jar.insert(k.trim().to_string(), v.trim().to_string());
+            }
+        }
+        let header = self.cookie_header();
+        self.client.set_cookie(header.clone());
+        save_cookie(&header);
+        self.saved_cookie = header;
+        tracing::info!(user_id, nickname = %entry.nickname, "switched netease account");
+        Ok(())
     }
 
     /// Small avatar download (music.163.com referer, size-capped).
@@ -1221,6 +1339,47 @@ fn load_cookie() -> Option<String> {
         .ok()
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
+}
+
+/// Value of `name` inside a `k=v; k=v` cookie header.
+fn cookie_value_of(header: &str, name: &str) -> Option<String> {
+    header.split(';').find_map(|part| {
+        let (key, value) = part.trim().split_once('=')?;
+        if key.eq_ignore_ascii_case(name) && !value.trim().is_empty() {
+            Some(value.trim().to_string())
+        } else {
+            None
+        }
+    })
+}
+
+fn accounts_path() -> Option<PathBuf> {
+    config_dir().map(|dir| dir.join("netease-accounts.json"))
+}
+
+fn load_accounts() -> Vec<SavedAccount> {
+    let Some(path) = accounts_path() else {
+        return Vec::new();
+    };
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    serde_json::from_str(&text).unwrap_or_default()
+}
+
+fn store_accounts(list: &[SavedAccount]) {
+    let Some(path) = accounts_path() else {
+        return;
+    };
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    if let Ok(json) = serde_json::to_vec_pretty(list) {
+        let tmp = path.with_extension("json.tmp");
+        if std::fs::write(&tmp, json).is_ok() {
+            let _ = std::fs::rename(&tmp, &path);
+        }
+    }
 }
 
 /// True when a signed-in NetEase cookie (`MUSIC_U`) is stored on disk. The

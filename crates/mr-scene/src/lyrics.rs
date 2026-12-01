@@ -418,46 +418,106 @@ impl LyricStage {
             return;
         }
         let raster = TextRaster::new();
+        let max_text_w = (MASK_W - PAD_X * 2) as f32;
         for row in payload.rows.iter() {
-            // Rasterize every row at the current-line size; context rows are
-            // scaled down by their draw-time plane height.
-            let font_px = FONT_CURRENT;
-            let measure = raster.measure(&row.text, font_px, 0.0);
+            // Over-long lines: shrink the font (never squeeze glyphs), then
+            // wrap to two balanced lines when even the smallest size cannot
+            // fit — the original never horizontally compresses text either.
+            let mut font_px = FONT_CURRENT;
+            let mut measure = raster.measure(&row.text, font_px, 0.0);
+            if measure > max_text_w {
+                font_px = (font_px * max_text_w / measure).max(52.0);
+                measure = raster.measure(&row.text, font_px, 0.0);
+            }
+            let mut lines: Vec<String> = vec![row.text.clone()];
+            if measure > max_text_w {
+                let chars: Vec<char> = row.text.chars().collect();
+                let mut best = chars.len() / 2;
+                let mut best_w = f32::MAX;
+                let lo = (chars.len() / 4).max(1);
+                let hi = (chars.len() * 3 / 4).max(lo + 1);
+                for split in lo..hi.min(chars.len()) {
+                    let lhs: String = chars[..split].iter().collect();
+                    let rhs: String = chars[split..].iter().collect();
+                    let w = raster
+                        .measure(&lhs, font_px, 0.0)
+                        .max(raster.measure(&rhs, font_px, 0.0));
+                    if w < best_w {
+                        best_w = w;
+                        best = split;
+                    }
+                }
+                if best_w > max_text_w {
+                    font_px = (font_px * max_text_w / best_w).max(44.0);
+                }
+                let lhs: String = chars[..best].iter().collect();
+                let rhs: String = chars[best..].iter().collect();
+                lines = vec![lhs.trim().to_string(), rhs.trim().to_string()];
+                measure = raster
+                    .measure(&lines[0], font_px, 0.0)
+                    .max(raster.measure(&lines[1], font_px, 0.0));
+            }
             let width = ((measure.ceil() as u32) + PAD_X * 2)
                 .clamp(256, MASK_W)
                 .next_multiple_of(4);
             let height = MASK_H;
 
             let mut mask = AlphaCanvas::new(width, height);
-            let fit = ((width.saturating_sub(PAD_X)) as f32 / measure.max(1.0)).min(1.0);
-            let baseline = height as f32 * 0.76;
-            raster.draw_centered(
-                &mut mask,
-                &row.text,
-                font_px,
-                0.0,
-                width as f32 * 0.5,
-                baseline,
-                fit,
-                750.0,
-            );
-            // Translation sub-line uses a smaller font on its own texture in
-            // the original; here it shares the row texture when present.
-            if let Some(tr) = &row.translation {
-                if !tr.is_empty() {
-                    let tr_measure = raster.measure(tr, FONT_TRANSLATION, 0.0);
-                    let tr_fit =
-                        ((width.saturating_sub(PAD_X)) as f32 / tr_measure.max(1.0)).min(1.0);
-                    raster.draw_centered(
-                        &mut mask,
-                        tr,
-                        FONT_TRANSLATION,
-                        0.0,
-                        width as f32 * 0.5,
-                        height as f32 * 0.94,
-                        tr_fit,
-                        500.0,
-                    );
+            if lines.len() == 1 {
+                raster.draw_centered(
+                    &mut mask,
+                    &lines[0],
+                    font_px,
+                    0.0,
+                    width as f32 * 0.5,
+                    height as f32 * 0.76,
+                    1.0,
+                    750.0,
+                );
+            } else {
+                raster.draw_centered(
+                    &mut mask,
+                    &lines[0],
+                    font_px,
+                    0.0,
+                    width as f32 * 0.5,
+                    height as f32 * 0.44,
+                    1.0,
+                    750.0,
+                );
+                raster.draw_centered(
+                    &mut mask,
+                    &lines[1],
+                    font_px,
+                    0.0,
+                    width as f32 * 0.5,
+                    height as f32 * 0.86,
+                    1.0,
+                    750.0,
+                );
+            }
+            // Translation sub-line (single-line rows only; a wrapped row uses
+            // the full texture for the lyric itself).
+            if lines.len() == 1 {
+                if let Some(tr) = &row.translation {
+                    if !tr.is_empty() {
+                        let tr_measure = raster.measure(tr, FONT_TRANSLATION, 0.0);
+                        let tr_font = if tr_measure > max_text_w {
+                            (FONT_TRANSLATION * max_text_w / tr_measure).max(30.0)
+                        } else {
+                            FONT_TRANSLATION
+                        };
+                        raster.draw_centered(
+                            &mut mask,
+                            tr,
+                            tr_font,
+                            0.0,
+                            width as f32 * 0.5,
+                            height as f32 * 0.94,
+                            1.0,
+                            500.0,
+                        );
+                    }
                 }
             }
             let glow = blur(&mask, 3, 5);

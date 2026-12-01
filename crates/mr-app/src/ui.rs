@@ -219,6 +219,10 @@ pub struct UiState {
     pub play_toggle_request: bool,
     /// The account pill asked for a profile refresh (signed-in state).
     pub account_refresh_request: bool,
+    /// Remembered NetEase accounts: (user_id, nickname, current).
+    pub accounts: Vec<(String, String, bool)>,
+    /// user_id the user asked to switch to; consumed by the app.
+    pub account_switch_request: Option<String>,
     /// The in-flight daily fetch is a silent background refresh (startup):
     /// results load into the queue without opening the search overlay.
     pub daily_quiet: bool,
@@ -342,6 +346,8 @@ impl UiState {
             search_done: false,
             play_toggle_request: false,
             account_refresh_request: false,
+            accounts: Vec::new(),
+            account_switch_request: None,
             daily_quiet: false,
             account_announced: false,
             search_tracks: Vec::new(),
@@ -736,6 +742,17 @@ fn panel(painter: &egui::Painter, rect: Rect, radius: u8, fill: Color32) {
         ],
         Stroke::new(1.0, white_a(16)),
     );
+}
+
+/// Full-screen click catcher for floating panels: returns true when the user
+/// clicked outside `panel_rect` (caller closes the panel). Registering this
+/// after the base UI also stops clicks from falling through to the controls
+/// underneath the panel; the absorb pad over the panel keeps its own empty
+/// areas inert.
+fn outside_click(ui: &mut egui::Ui, full: Rect, panel_rect: Rect, id: &str) -> bool {
+    let outside = interact(ui, full, &format!("{id}-outside"), Sense::click());
+    let _absorb = interact(ui, panel_rect, &format!("{id}-absorb"), Sense::click());
+    outside.clicked()
 }
 
 fn interact(ui: &mut egui::Ui, rect: Rect, id: &str, sense: Sense) -> egui::Response {
@@ -1345,8 +1362,9 @@ fn draw_top_right(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, f
     painter.line_segment([c + Vec2::new(5.0, 0.0), c + Vec2::new(5.0, 7.0)], Stroke::new(1.3, white_a(170)));
     painter.line_segment([c + Vec2::new(-5.0, 7.0), c + Vec2::new(5.0, 7.0)], Stroke::new(1.3, white_a(170)));
     if home_resp.clicked() {
-        s.home = true;
-        s.playing = false;
+        // Toggle: home icon shows the dashboard, a second click returns to
+        // the player stage (playback keeps running).
+        s.home = !s.home;
     }
 
     let user_resp = interact(ui, user, "user", Sense::click());
@@ -2324,6 +2342,9 @@ fn draw_player(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, full
             Vec2::new(190.0, 40.0),
         );
         let painter = &painter_alpha(painter, vol_anim);
+        if outside_click(ui, full, pop, "volume-pop") {
+            s.volume_open = false;
+        }
         panel(painter, pop, 14, Color32::from_rgba_unmultiplied(10, 12, 17, 238));
         let slider = Rect::from_min_max(
             Pos2::new(pop.left() + 16.0, pop.center().y - 2.0),
@@ -2470,6 +2491,9 @@ fn draw_lyric_timing_popover(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut
     }
     let anchor = Pos2::new(full.right() - 250.0, full.bottom() - 170.0);
     let rect = Rect::from_min_size(anchor, Vec2::new(190.0, 74.0));
+    if outside_click(ui, full, rect, "lyric-timing") {
+        s.lyric_timing_open = false;
+    }
     panel(painter, rect, 14, Color32::from_rgba_unmultiplied(10, 12, 17, 242));
     text_l(painter, Pos2::new(rect.left() + 14.0, rect.top() + 20.0), "歌词提前 / 延后", 10.5, white_a(190));
     let offset = s.lyric_timing_offset;
@@ -2523,6 +2547,9 @@ fn draw_playlist_panel(
         Vec2::new(340.0, (full.height() - 120.0).min(720.0)),
     )
     .translate(offset);
+    if outside_click(ui, full, rect, "playlist") {
+        s.playlist_open = false;
+    }
     panel(painter, rect, 20, Color32::from_rgba_unmultiplied(8, 10, 14, 238));
     text_l(painter, Pos2::new(rect.left() + 18.0, rect.top() + 26.0), "歌单 / 队列", 14.0, ink());
     text_l(painter, Pos2::new(rect.left() + 18.0, rect.top() + 46.0), "QUEUE · 鼠标移开自动隐藏", 9.0, muted());
@@ -2656,6 +2683,9 @@ fn draw_fx_panel(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, fu
         base.size() * scale,
     );
     let painter = &painter_alpha(painter, mix);
+    if outside_click(ui, full, rect, "fx-console") {
+        s.fx_open = false;
+    }
     panel(painter, rect, 20, Color32::from_rgba_unmultiplied(6, 8, 10, 244));
     text_l(painter, Pos2::new(rect.left() + 18.0, rect.top() + 26.0), "视觉控制台", 14.0, ink());
     text_l(painter, Pos2::new(rect.left() + 18.0, rect.top() + 46.0), "MINERADIO VISUALS · 鼠标移开自动隐藏", 9.0, muted());
@@ -3049,6 +3079,9 @@ fn draw_login_modal(
         full.center() + Vec2::new(0.0, 26.0 * (1.0 - panel_mix)),
         Vec2::new(400.0, 500.0) * scale,
     );
+    if outside_click(ui, full, rect, "login-modal") {
+        s.login_open = false;
+    }
     let painter = &painter_alpha(painter, panel_mix);
     panel(painter, rect, 20, Color32::from_rgba_unmultiplied(10, 12, 16, 250));
     text_l(painter, Pos2::new(rect.left() + 24.0, rect.top() + 30.0), "登录网易云音乐", 16.0, ink());
@@ -3089,31 +3122,114 @@ fn draw_login_modal(
     }
 
     if s.login_ok {
-        // Signed in (cookie restored from disk or login completed this
-        // session): show the saved-session state instead of an unused QR.
-        let ok_rect = Rect::from_center_size(
-            Pos2::new(rect.center().x, rect.top() + 216.0),
-            Vec2::new(190.0, 120.0),
-        );
-        painter.rect_filled(ok_rect, corner(16), Color32::from_rgba_unmultiplied(16, 26, 26, 230));
-        painter.rect_stroke(ok_rect, corner(16), Stroke::new(1.0, white_a(18)), StrokeKind::Inside);
-        text_c(painter, ok_rect.center() - Vec2::new(0.0, 14.0), "✓", 30.0, Color32::from_rgb(0, 245, 212));
-        text_c(painter, ok_rect.center() + Vec2::new(0.0, 20.0), "网易云已登录", 13.0, ink());
+        // Signed in: avatar + nickname + remembered-account switcher.
+        let av_c = Pos2::new(rect.center().x, rect.top() + 132.0);
+        match &s.account_avatar {
+            Some(tex) => {
+                let av = Rect::from_center_size(av_c, Vec2::splat(64.0));
+                painter.image(
+                    tex.id(),
+                    av,
+                    Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                    Color32::WHITE,
+                );
+                painter.circle_stroke(av_c, 32.0, Stroke::new(1.5, white_a(60)));
+            }
+            None => {
+                painter.circle_filled(av_c, 32.0, hsv(0.55, 0.45, 0.55));
+                painter.circle_stroke(av_c, 32.0, Stroke::new(1.5, white_a(60)));
+            }
+        }
+        let nick = s
+            .account_nickname
+            .clone()
+            .unwrap_or_else(|| "网易云用户".to_string());
+        text_c(painter, Pos2::new(rect.center().x, rect.top() + 180.0), nick, 15.0, ink());
+        let state = if s.account_vip { "已登录 · VIP" } else { "已登录" };
         text_c(
             painter,
-            ok_rect.center() + Vec2::new(0.0, 42.0),
-            "重启应用后登录状态仍然有效",
+            Pos2::new(rect.center().x, rect.top() + 200.0),
+            state,
             9.5,
+            Color32::from_rgb(0, 245, 212),
+        );
+        text_l(
+            painter,
+            Pos2::new(rect.left() + 24.0, rect.top() + 226.0),
+            "已保存账号",
+            10.0,
             muted(),
         );
-        let relogin = Rect::from_center_size(
-            Pos2::new(rect.center().x, ok_rect.bottom() + 64.0),
-            Vec2::new(120.0, 30.0),
+        let mut y = rect.top() + 240.0;
+        let mut any = false;
+        let accounts = s.accounts.clone();
+        for (uid, nickname, current) in accounts.iter().take(4) {
+            any = true;
+            let row = Rect::from_min_size(
+                Pos2::new(rect.left() + 24.0, y),
+                Vec2::new(rect.width() - 48.0, 34.0),
+            );
+            let resp = interact(ui, row, &format!("login-account-{uid}"), Sense::click());
+            let hover = hover_amount(ui, &resp);
+            painter.rect_filled(
+                row,
+                corner(10),
+                if *current {
+                    Color32::from_rgba_unmultiplied(0, 245, 212, 22)
+                } else {
+                    white_a((10.0 * hover) as u8)
+                },
+            );
+            text_l(
+                painter,
+                Pos2::new(row.left() + 12.0, row.center().y),
+                truncate(nickname, row.width() - 90.0, 11.0),
+                11.0,
+                ink(),
+            );
+            text_r(
+                painter,
+                Pos2::new(row.right() - 12.0, row.center().y),
+                if *current { "当前" } else { "切换" },
+                9.5,
+                if *current {
+                    Color32::from_rgb(0, 245, 212)
+                } else {
+                    muted()
+                },
+            );
+            if resp.hovered() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            }
+            if resp.clicked() && !*current {
+                s.account_switch_request = Some(uid.clone());
+            }
+            y += 38.0;
+        }
+        if !any {
+            text_c(
+                painter,
+                Pos2::new(rect.center().x, rect.top() + 258.0),
+                "登录后这里会记住你的账号",
+                10.0,
+                muted(),
+            );
+        }
+        let add = Rect::from_center_size(
+            Pos2::new(rect.center().x - 66.0, rect.bottom() - 46.0),
+            Vec2::new(116.0, 30.0),
         );
-        if pill(ui, painter, relogin, "重新扫码登录", "login-refresh", false, true).clicked() {
+        let refresh = Rect::from_center_size(
+            Pos2::new(rect.center().x + 66.0, rect.bottom() - 46.0),
+            Vec2::new(116.0, 30.0),
+        );
+        if pill(ui, painter, add, "添加账号", "login-refresh", false, true).clicked() {
             s.login_ok = false;
             s.login_requested = true;
             s.login_status = "正在获取二维码…".to_string();
+        }
+        if pill(ui, painter, refresh, "刷新资料", "login-account-refresh", false, true).clicked() {
+            s.account_refresh_request = true;
         }
     } else if s.login_tab == 0 {
         let qr = Rect::from_center_size(

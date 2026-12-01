@@ -231,6 +231,7 @@ impl AppCore {
         if self.ui.login_ok {
             p.account();
         }
+        p.accounts();
         self.ui.daily_loading = true;
         self.ui.daily_quiet = true;
         p.daily();
@@ -980,6 +981,12 @@ impl AppCore {
                     }
                     self.ui.toast("网易云音乐登录成功，正在刷新账号与每日推荐…");
                 }
+                mr_providers::ProviderEvent::Accounts(list) => {
+                    self.ui.accounts = list
+                        .into_iter()
+                        .map(|a| (a.user_id, a.nickname, a.current))
+                        .collect();
+                }
                 mr_providers::ProviderEvent::Account(info) => match info {
                     Some(info) => {
                         self.ui.account_nickname = Some(info.nickname.clone());
@@ -1280,6 +1287,12 @@ impl AppCore {
             self.ui.account_refresh_request = false;
             if let Some(p) = &self.provider {
                 p.account();
+            }
+        }
+        if let Some(uid) = self.ui.account_switch_request.take() {
+            if let Some(p) = &self.provider {
+                self.ui.toast("正在切换账号…");
+                p.switch_account(&uid);
             }
         }
         if self.ui.daily_request {
