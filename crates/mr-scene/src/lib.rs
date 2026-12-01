@@ -1011,7 +1011,10 @@ fn build_particle_instances(grid: u32) -> Vec<ParticleInstance> {
     for y in 0..grid {
         for x in 0..grid {
             let u = (x as f32 + 0.5) / grid as f32;
-            let v = (y as f32 + 0.5) / grid as f32;
+            // WebGPU texture row 0 is the image's TOP row, while instance row
+            // y=0 sits at world-bottom; Three.js uploads covers with flipY=true,
+            // so the v coordinate must be inverted to show the art upright.
+            let v = 1.0 - (y as f32 + 0.5) / grid as f32;
             let px = (x as f32 / (grid - 1) as f32 - 0.5) * 4.8;
             let py = (y as f32 / (grid - 1) as f32 - 0.5) * 4.8;
             out.push(ParticleInstance {
