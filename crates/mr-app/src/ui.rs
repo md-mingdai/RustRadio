@@ -223,6 +223,8 @@ pub struct UiState {
     pub accounts: Vec<(String, String, bool)>,
     /// user_id the user asked to switch to; consumed by the app.
     pub account_switch_request: Option<String>,
+    /// Fractional row offset of the search result list.
+    pub search_scroll: f32,
     /// The in-flight daily fetch is a silent background refresh (startup):
     /// results load into the queue without opening the search overlay.
     pub daily_quiet: bool,
@@ -348,6 +350,7 @@ impl UiState {
             account_refresh_request: false,
             accounts: Vec::new(),
             account_switch_request: None,
+            search_scroll: 0.0,
             daily_quiet: false,
             account_announced: false,
             search_tracks: Vec::new(),
