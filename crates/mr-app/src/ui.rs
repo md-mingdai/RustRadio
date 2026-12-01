@@ -207,6 +207,18 @@ pub struct UiState {
     pub daily_loading: bool,
     /// 每日热评 (content, byline) — real NetEase hot comment when available.
     pub quote: Option<(String, String)>,
+    /// Signed-in NetEase profile.
+    pub account_nickname: Option<String>,
+    pub account_avatar: Option<egui::TextureHandle>,
+    pub account_vip: bool,
+    /// A search request was submitted and its answer arrived (drives the
+    /// "no results" state instead of the old demo fallback).
+    pub search_done: bool,
+    /// The capsule play button asked for a play/pause toggle; consumed by the
+    /// app so it can report "no track loaded" instead of silently flipping.
+    pub play_toggle_request: bool,
+    /// The account pill asked for a profile refresh (signed-in state).
+    pub account_refresh_request: bool,
     pub search_tracks: Vec<DemoTrack>,
     pub play_request: Option<usize>,
     pub login_open: bool,
@@ -310,6 +322,12 @@ impl UiState {
             daily_request: false,
             daily_loading: false,
             quote: None,
+            account_nickname: None,
+            account_avatar: None,
+            account_vip: false,
+            search_done: false,
+            play_toggle_request: false,
+            account_refresh_request: false,
             search_tracks: Vec::new(),
             play_request: None,
             login_open: false,
@@ -1093,6 +1111,20 @@ fn draw_search(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, full
         [icon_c + Vec2::new(3.4, 3.4), icon_c + Vec2::new(8.0, 8.0)],
         Stroke::new(1.5, white_a(130)),
     );
+    // The magnifier doubles as the submit button.
+    let icon_resp = interact(
+        ui,
+        Rect::from_center_size(icon_c, Vec2::splat(30.0)),
+        "search-submit-icon",
+        Sense::click(),
+    );
+    if icon_resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    if icon_resp.clicked() && !s.search.trim().is_empty() {
+        s.search_results = true;
+        s.search_submit = true;
+    }
 
     let edit_rect = Rect::from_min_max(
         Pos2::new(rect.left() + 46.0, rect.top() + 10.0),
@@ -1197,22 +1229,10 @@ fn draw_search_results(
         text_c(painter, rect.center(), "正在搜索…", 12.0, muted());
         return;
     }
-    let provider_results = !s.search_tracks.is_empty();
-    let q = s.search.trim().to_lowercase();
-    let matches: Vec<usize> = if provider_results {
-        (0..s.search_tracks.len()).collect()
-    } else {
-        s.queue
-            .iter()
-            .enumerate()
-            .filter(|(_, t)| {
-                q.is_empty()
-                    || t.title.to_lowercase().contains(&q)
-                    || t.artist.to_lowercase().contains(&q)
-            })
-            .map(|(i, _)| i)
-            .collect()
-    };
+    let q = s.search.trim().to_string();
+    // Real provider results only: the demo queue is never presented as search
+    // results (that made every query look like a fake preset list).
+    let matches: Vec<usize> = (0..s.search_tracks.len()).collect();
     let rows = matches.len().max(1).min(5);
     let rect = Rect::from_min_size(
         Pos2::new(search.left(), search.bottom() + 42.0),
@@ -1221,7 +1241,14 @@ fn draw_search_results(
     .translate(Vec2::new(0.0, 6.0 * (1.0 - anim_mix)));
     panel(painter, rect, 18, Color32::from_rgba_unmultiplied(10, 12, 17, 238));
     if matches.is_empty() {
-        text_c(painter, rect.center(), "没有找到相关歌曲", 12.0, muted());
+        let hint = if s.search_done {
+            "没有找到相关歌曲"
+        } else if q.is_empty() {
+            "输入歌曲名或歌手，按回车搜索"
+        } else {
+            "按回车搜索"
+        };
+        text_c(painter, rect.center(), hint, 12.0, muted());
         return;
     }
     let mut y = rect.top() + 12.0;
@@ -1235,11 +1262,7 @@ fn draw_search_results(
         if resp.hovered() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         }
-        let track = if provider_results {
-            s.search_tracks[idx].clone()
-        } else {
-            s.queue[idx].clone()
-        };
+        let track = s.search_tracks[idx].clone();
         let art = Rect::from_min_size(Pos2::new(row.left() + 6.0, row.center().y - 19.0), Vec2::splat(38.0));
         cover_art(painter, art, track.hue, 10);
         text_l(
@@ -1265,13 +1288,7 @@ fn draw_search_results(
         );
         if resp.clicked() {
             s.search_results = false;
-            if provider_results {
-                s.play_request = Some(idx);
-            } else {
-                s.active = idx;
-                s.playing = true;
-                s.home = false;
-            }
+            s.play_request = Some(idx);
         }
         y += 54.0;
     }
@@ -1322,18 +1339,45 @@ fn draw_top_right(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, f
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
     let av = Pos2::new(user.left() + 20.0, user.center().y);
-    painter.circle_filled(av, 13.0, hsv(0.55, 0.55, 0.55));
-    painter.circle_filled(av + Vec2::new(-3.0, -4.0), 5.0, white_a(170));
-    painter.circle_filled(av + Vec2::new(2.0, 5.0), 7.0, white_a(120));
-    text_l(painter, Pos2::new(user.left() + 40.0, user.center().y - 8.0), "Mineradio", 12.0, ink());
-    text_l(painter, Pos2::new(user.left() + 40.0, user.center().y + 8.0), "未登录", 10.0, muted());
-    let vip = Rect::from_min_size(Pos2::new(user.right() - 38.0, user.center().y - 8.0), Vec2::new(28.0, 16.0));
-    painter.rect_filled(vip, corner(5), Color32::from_rgba_unmultiplied(244, 210, 138, 36));
-    text_c(painter, vip.center(), "VIP", 9.0, champagne());
+    let av_rect = Rect::from_center_size(av, Vec2::splat(26.0));
+    match &s.account_avatar {
+        Some(tex) => {
+            painter.image(
+                tex.id(),
+                av_rect,
+                Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                Color32::WHITE,
+            );
+            painter.circle_stroke(av, 13.0, Stroke::new(1.0, white_a(40)));
+        }
+        None => {
+            painter.circle_filled(av, 13.0, hsv(0.55, 0.55, 0.55));
+            painter.circle_filled(av + Vec2::new(-3.0, -4.0), 5.0, white_a(170));
+            painter.circle_filled(av + Vec2::new(2.0, 5.0), 7.0, white_a(120));
+        }
+    }
+    let nick = s
+        .account_nickname
+        .clone()
+        .unwrap_or_else(|| "Mineradio".to_string());
+    text_l(painter, Pos2::new(user.left() + 40.0, user.center().y - 8.0), truncate(&nick, 66.0, 12.0), 12.0, ink());
+    let state = if s.account_nickname.is_some() || s.login_ok { "已登录" } else { "未登录" };
+    text_l(painter, Pos2::new(user.left() + 40.0, user.center().y + 8.0), state, 10.0, muted());
+    if s.account_vip {
+        let vip = Rect::from_min_size(Pos2::new(user.right() - 38.0, user.center().y - 8.0), Vec2::new(28.0, 16.0));
+        painter.rect_filled(vip, corner(5), Color32::from_rgba_unmultiplied(244, 210, 138, 36));
+        text_c(painter, vip.center(), "VIP", 9.0, champagne());
+    }
     if user_resp.clicked() {
         s.login_open = true;
-        s.login_requested = true;
-        s.login_status = "正在获取二维码…".to_string();
+        if s.login_ok {
+            // Signed in: refresh the profile instead of starting a new QR
+            // login. The modal offers 重新扫码登录 explicitly.
+            s.account_refresh_request = true;
+        } else {
+            s.login_requested = true;
+            s.login_status = "正在获取二维码…".to_string();
+        }
     }
 }
 
@@ -1702,10 +1746,25 @@ fn draw_next_card(
         Pos2::new(rect.left() + 16.0, rect.center().y - 30.0),
         Vec2::splat(60.0),
     );
-    cover_art(painter, art, 0.55, 14);
-    text_l(painter, Pos2::new(art.right() + 12.0, rect.top() + 22.0), "NEXT UP · 接下来播放", 9.5, white_a(150));
-    text_l(painter, Pos2::new(art.right() + 12.0, rect.top() + 44.0), "队列里还没有歌曲", 14.0, ink());
-    text_l(painter, Pos2::new(art.right() + 12.0, rect.top() + 64.0), "点击打开音乐库", 10.0, muted());
+    let next = if s.queue.is_empty() {
+        None
+    } else {
+        Some(s.queue[(s.active + 1) % s.queue.len()].clone())
+    };
+    match &next {
+        Some(t) => {
+            cover_art(painter, art, t.hue, 14);
+            text_l(painter, Pos2::new(art.right() + 12.0, rect.top() + 22.0), "NEXT UP · 接下来播放", 9.5, white_a(150));
+            text_l(painter, Pos2::new(art.right() + 12.0, rect.top() + 44.0), truncate(&t.title, 190.0, 14.0), 14.0, ink());
+            text_l(painter, Pos2::new(art.right() + 12.0, rect.top() + 64.0), truncate(&t.artist, 190.0, 10.0), 10.0, muted());
+        }
+        None => {
+            cover_art(painter, art, 0.55, 14);
+            text_l(painter, Pos2::new(art.right() + 12.0, rect.top() + 22.0), "NEXT UP · 接下来播放", 9.5, white_a(150));
+            text_l(painter, Pos2::new(art.right() + 12.0, rect.top() + 44.0), "队列里还没有歌曲", 14.0, ink());
+            text_l(painter, Pos2::new(art.right() + 12.0, rect.top() + 64.0), "点击打开音乐库", 10.0, muted());
+        }
+    }
     let c = Pos2::new(rect.right() - 22.0, rect.center().y);
     painter.circle_stroke(c, 14.0, Stroke::new(1.0, white_a((40.0 + 60.0 * hover) as u8)));
     text_c(painter, c, "›", 16.0, lerp_color(white_a(130), ink(), hover));
@@ -1740,7 +1799,12 @@ fn draw_for_you(
     painter.rect_stroke(note, corner(14), Stroke::new(1.0, white_a(14)), StrokeKind::Inside);
     text_l(painter, Pos2::new(note.left() + 14.0, note.top() + 22.0), "等待你的音乐", 12.0, ink());
     text_l(painter, Pos2::new(note.left() + 14.0, note.top() + 42.0), "登录平台或导入本地音乐后生成推荐。", 9.5, muted());
-    let items = [("Old School", "Oily James / Sky Lilights", 0.58), ("How Long", "Charlie Puth", 0.92), ("瞬其自然", "颜人中", 0.42)];
+    let items: Vec<(String, String, f32)> = s
+        .queue
+        .iter()
+        .take(3)
+        .map(|t| (t.title.clone(), t.artist.clone(), t.hue))
+        .collect();
     let item_w = (rect.width() * 0.40 - 46.0) / 3.0;
     for (i, (title, artist, hue)) in items.iter().enumerate() {
         let x = rect.left() + 16.0 + i as f32 * (item_w + 8.0);
@@ -1771,7 +1835,7 @@ fn draw_for_you(
                 StrokeKind::Inside,
             );
         }
-        if enabled && resp.clicked() {
+        if enabled && resp.clicked() && !s.queue.is_empty() {
             s.active = i % s.queue.len();
             s.playing = true;
             s.home = false;
@@ -1961,10 +2025,7 @@ fn draw_player(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, full
                 ));
             }
             if resp.clicked() {
-                s.playing = !s.playing;
-                if s.playing {
-                    s.home = false;
-                }
+                s.play_toggle_request = true;
             }
         } else if h > 0.005 {
             painter.circle_filled(r.center(), r.width() * 0.38, white_a((14.0 * h) as u8));

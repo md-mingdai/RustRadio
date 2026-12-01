@@ -57,8 +57,21 @@ pub struct Track {
 }
 
 #[derive(Debug)]
+/// Signed-in NetEase account profile (nickname + avatar bytes).
+#[derive(Clone, Debug, Default)]
+pub struct AccountInfo {
+    pub nickname: String,
+    pub user_id: String,
+    pub vip: bool,
+    /// Raw avatar image bytes (jpg/png) when the download succeeded.
+    pub avatar: Option<Vec<u8>>,
+}
+
 pub enum ProviderEvent {
     Search(Vec<Track>),
+    /// Signed-in account profile; `None` when not logged in or the request
+    /// failed.
+    Account(Option<AccountInfo>),
     /// Daily recommendations (signed-in `/api/v3/discover/recommend`, guest
     /// fallback `/api/personalized/newsong`).
     Daily(Vec<Track>),
@@ -92,6 +105,7 @@ enum ProviderCmd {
         track: Track,
     },
     Daily,
+    Account,
     HotComment { track_id: String },
     LoginQr,
     SetCookie(String),
@@ -157,6 +171,11 @@ impl ProviderHandle {
     /// cookie is stored).
     pub fn daily(&self) {
         let _ = self.tx.send(ProviderCmd::Daily);
+    }
+
+    /// Requests the signed-in account profile (nickname/avatar).
+    pub fn account(&self) {
+        let _ = self.tx.send(ProviderCmd::Account);
     }
 
     /// Requests the hot comment for a track (music.163.com style).
@@ -341,6 +360,15 @@ impl Netease {
                 let tracks = self.daily().await?;
                 if let Some(ev) = ev {
                     let _ = ev.send(ProviderEvent::Daily(tracks));
+                }
+            }
+            ProviderCmd::Account => {
+                let info = self.account().await.unwrap_or_else(|err| {
+                    tracing::debug!(?err, "account profile fetch failed");
+                    None
+                });
+                if let Some(ev) = ev {
+                    let _ = ev.send(ProviderEvent::Account(info));
                 }
             }
             ProviderCmd::HotComment { track_id } => {
@@ -793,6 +821,7 @@ impl Netease {
     }
 
     async fn search_netease(&mut self, keywords: &str, limit: u32) -> Result<Vec<Track>> {
+        tracing::info!(keywords, limit, "netease search request");
         let query = Query::new()
             .param("keywords", keywords)
             .param("type", "1")
@@ -817,6 +846,7 @@ impl Netease {
     /// `recommend_resource` pair): `/api/v3/discover/recommend` when signed
     /// in, guest fallback `/api/personalized/newsong`.
     async fn daily(&mut self) -> Result<Vec<Track>> {
+        tracing::info!("netease daily recommendations request");
         let csrf = self.ensure_csrf();
         let v = self
             .weapi_post("/api/v3/discover/recommend", json!({ "csrf_token": csrf }), &[])
@@ -849,6 +879,92 @@ impl Netease {
             .iter()
             .filter_map(|item| parse_track(item.get("song").unwrap_or(item)))
             .collect())
+    }
+
+    /// Signed-in account profile: `/api/nickname/get` first, then the
+    /// `/api/w/nuser/account/get` fallback. Downloads the avatar so the shell
+    /// can show it without a second network path.
+    async fn account(&mut self) -> Result<Option<AccountInfo>> {
+        let csrf = self.ensure_csrf();
+        let mut profile: Option<Value> = None;
+        if let Ok(v) = self
+            .weapi_post(
+                "/api/nickname/get",
+                json!({ "csrf_token": csrf.clone() }),
+                &[],
+            )
+            .await
+        {
+            if let Some(p) = v.get("profile").filter(|p| !p.is_null()) {
+                profile = Some(p.clone());
+            }
+        }
+        if profile.is_none() {
+            let v = self
+                .weapi_post(
+                    "/api/w/nuser/account/get",
+                    json!({ "csrf_token": csrf }),
+                    &[],
+                )
+                .await?;
+            profile = v.get("profile").filter(|p| !p.is_null()).cloned();
+        }
+        let Some(profile) = profile else {
+            return Ok(None);
+        };
+        let nickname = profile
+            .get("nickname")
+            .and_then(Value::as_str)
+            .unwrap_or("网易云用户")
+            .to_string();
+        let user_id = profile
+            .get("userId")
+            .map(|v| match v {
+                Value::Number(n) => n.to_string(),
+                Value::String(s) => s.clone(),
+                _ => String::new(),
+            })
+            .unwrap_or_default();
+        let vip = profile
+            .get("vipType")
+            .and_then(Value::as_u64)
+            .map(|v| v > 0)
+            .unwrap_or(false);
+        let avatar_url = profile
+            .get("avatarUrl")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(|s| s.to_string());
+        let avatar = match avatar_url {
+            Some(url) => self.download_avatar(&url).await.ok(),
+            None => None,
+        };
+        tracing::info!(nickname = %nickname, vip, has_avatar = avatar.is_some(), "netease account profile");
+        Ok(Some(AccountInfo {
+            nickname,
+            user_id,
+            vip,
+            avatar,
+        }))
+    }
+
+    /// Small avatar download (music.163.com referer, size-capped).
+    async fn download_avatar(&self, url: &str) -> Result<Vec<u8>> {
+        let resp = self
+            .http
+            .get(url)
+            .header(REFERER, "https://music.163.com/")
+            .header(USER_AGENT, "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36")
+            .send()
+            .await
+            .context("avatar request")?
+            .error_for_status()
+            .context("avatar status")?;
+        let bytes = resp.bytes().await.context("avatar body")?;
+        if bytes.len() < 128 || bytes.len() > 4 * 1024 * 1024 {
+            return Err(anyhow!("avatar size out of range"));
+        }
+        Ok(bytes.to_vec())
     }
 
     /// Hot comment for a NetEase song. Returns None when the request or

@@ -50,6 +50,12 @@ pub struct AppCore {
     current_bytes: Option<Arc<Vec<u8>>>,
     /// Cuefield automix runtime (background planning + timeline execution).
     cuefield: cuefield::CuefieldRuntime,
+    /// The queue mirrors `provider_tracks` (daily mix), so an active-index
+    /// change should ask the provider to play that track.
+    queue_from_provider: bool,
+    /// Tracks behind the search overlay (kept apart from the queue so a
+    /// background daily refresh cannot desync the rows).
+    search_provider_tracks: Vec<mr_providers::Track>,
     provider: Option<mr_providers::ProviderHandle>,
     provider_tracks: Vec<mr_providers::Track>,
     current_provider: Option<mr_providers::Track>,
@@ -130,6 +136,8 @@ impl AppCore {
             current_lrc: String::new(),
             current_bytes: None,
             cuefield: cuefield::CuefieldRuntime::default(),
+            queue_from_provider: false,
+            search_provider_tracks: Vec::new(),
             provider: Some(mr_providers::ProviderHandle::spawn(None)),
             provider_tracks: Vec::new(),
             current_provider: None,
@@ -205,6 +213,21 @@ impl AppCore {
         self.persisted = snapshot;
     }
 
+    /// One-shot startup refresh: fetch the account profile when a cookie is
+    /// stored and pull the daily recommendations so the home cards and the
+    /// queue start out with real data (and the network path is exercised
+    /// immediately).
+    pub fn startup_refresh(&mut self) {
+        let Some(p) = &self.provider else {
+            return;
+        };
+        if self.ui.login_ok {
+            p.account();
+        }
+        self.ui.daily_loading = true;
+        p.daily();
+    }
+
     /// Records the main-window client rect for persistence.
     pub fn note_window_rect(&mut self, rect: persist::WindowRect) {
         self.window_rect = Some(rect);
@@ -273,6 +296,11 @@ impl AppCore {
     /// Applies the UI bookkeeping for a track that is now playing.
     fn adopt_track_ui(&mut self, track: &mr_providers::Track, duration: f64) {
         let idx = self.ui.active.min(self.ui.queue.len().saturating_sub(1));
+        if self.queue_from_provider {
+            if let Some(slot) = self.provider_tracks.get_mut(idx) {
+                *slot = track.clone();
+            }
+        }
         self.ui.queue[idx] = ui::DemoTrack {
             title: track.title.clone(),
             artist: if track.artist.is_empty() {
@@ -541,6 +569,7 @@ impl AppCore {
                 .with_title("Mineradio 桌面歌词")
                 .with_decorations(false)
                 .with_transparent(true)
+                .with_active(true)
                 .with_always_on_top()
                 .with_resizable(true)
                 .with_inner_size([900.0, 190.0])
@@ -782,7 +811,8 @@ impl AppCore {
             match ev {
                 mr_providers::ProviderEvent::Search(tracks) => {
                     self.ui.search_loading = false;
-                    self.provider_tracks = tracks.clone();
+                    self.ui.search_done = true;
+                    self.search_provider_tracks = tracks.clone();
                     self.ui.search_tracks = tracks
                         .iter()
                         .map(|t| ui::DemoTrack {
@@ -896,13 +926,49 @@ impl AppCore {
                     self.ui.qr_texture = None;
                     self.ui.login_status.clear();
                     self.ui.login_ok = true;
-                    self.ui.toast("网易云音乐登录成功");
+                    // Auto refresh: profile (avatar/nickname) and the daily
+                    // mix should update the moment the login lands.
+                    if let Some(p) = &self.provider {
+                        p.account();
+                        self.ui.daily_loading = true;
+                        p.daily();
+                    }
+                    self.ui.toast("网易云音乐登录成功，正在刷新账号与每日推荐…");
                 }
+                mr_providers::ProviderEvent::Account(info) => match info {
+                    Some(info) => {
+                        self.ui.account_nickname = Some(info.nickname.clone());
+                        self.ui.account_vip = info.vip;
+                        if let Some(bytes) = &info.avatar {
+                            if let Ok(img) = image::load_from_memory(bytes) {
+                                let rgba = img.to_rgba8();
+                                let size = [rgba.width() as usize, rgba.height() as usize];
+                                let color = egui::ColorImage::from_rgba_unmultiplied(
+                                    size,
+                                    rgba.as_raw(),
+                                );
+                                self.ui.account_avatar = Some(ctx.load_texture(
+                                    "mineradio-avatar",
+                                    color,
+                                    egui::TextureOptions::LINEAR,
+                                ));
+                            }
+                        }
+                        self.ui.toast(format!("已登录：{}", info.nickname));
+                    }
+                    None => {
+                        if !self.ui.login_ok {
+                            self.ui.account_nickname = None;
+                            self.ui.account_avatar = None;
+                            self.ui.account_vip = false;
+                        }
+                    }
+                },
                 mr_providers::ProviderEvent::Daily(tracks) => {
+                    let was_loading = self.ui.daily_loading;
                     self.ui.daily_loading = false;
                     self.ui.search_loading = false;
-                    self.provider_tracks = tracks.clone();
-                    self.ui.search_tracks = tracks
+                    let demos: Vec<ui::DemoTrack> = tracks
                         .iter()
                         .map(|t| ui::DemoTrack {
                             title: t.title.clone(),
@@ -919,11 +985,29 @@ impl AppCore {
                             source: t.source.tag(),
                         })
                         .collect();
-                    self.ui.search_results = true;
-                    if tracks.is_empty() {
-                        self.ui.toast("每日推荐暂时不可用");
+                    if !tracks.is_empty() {
+                        // The daily mix becomes the real queue: playlist
+                        // panel, NEXT UP and FOR YOU all show live songs, and
+                        // clicking one plays it through the provider.
+                        self.provider_tracks = tracks.clone();
+                        self.ui.queue = demos.clone();
+                        self.queue_from_provider = true;
+                        self.ui.active = self.ui.active.min(self.ui.queue.len() - 1);
+                        self.last_active = self.ui.active;
+                        if was_loading {
+                            self.search_provider_tracks = tracks.clone();
+                            self.ui.search_tracks = demos;
+                            self.ui.search_done = true;
+                            self.ui.search_results = true;
+                            self.ui.toast(format!("每日推荐已更新：{} 首", tracks.len()));
+                        } else {
+                            tracing::info!(count = tracks.len(), "daily mix loaded");
+                        }
                     } else {
-                        self.ui.toast(format!("每日推荐已更新：{} 首", tracks.len()));
+                        if was_loading {
+                            self.ui.search_done = true;
+                            self.ui.toast("每日推荐暂时不可用");
+                        }
                     }
                 }
                 mr_providers::ProviderEvent::Error(msg) => {
@@ -974,17 +1058,24 @@ impl AppCore {
     /// engine state back over the fresh toggle (same reason the hotkey path
     /// talks to the engine directly).
     pub(crate) fn toggle_play_pause(&mut self) {
+        let has_track = self
+            .audio
+            .as_ref()
+            .map(|engine| engine.has_track())
+            .unwrap_or(false);
+        if !has_track {
+            self.ui.toast("请先从搜索或每日推荐中选择歌曲");
+            return;
+        }
         self.ui.playing = !self.ui.playing;
         if self.ui.playing {
             self.ui.home = false;
         }
         if let Some(engine) = self.audio.as_ref() {
-            if engine.has_track() {
-                if self.ui.playing {
-                    engine.play();
-                } else {
-                    engine.pause();
-                }
+            if self.ui.playing {
+                engine.play();
+            } else {
+                engine.pause();
             }
         }
     }
@@ -1111,6 +1202,10 @@ impl AppCore {
     }
 
     fn handle_ui_actions(&mut self) {
+        if self.ui.play_toggle_request {
+            self.ui.play_toggle_request = false;
+            self.toggle_play_pause();
+        }
         if self.ui.search_submit {
             self.ui.search_submit = false;
             let q = self.ui.search.trim().to_string();
@@ -1123,12 +1218,18 @@ impl AppCore {
                 };
                 if let (Some(source), Some(p)) = (source, &self.provider) {
                     self.ui.search_loading = true;
+                    self.ui.search_done = false;
                     self.ui.search_tracks.clear();
-                    self.provider_tracks.clear();
                     p.search(source, &q, 18);
                 } else if source.is_some() {
                     self.ui.toast("音源服务未启动");
                 }
+            }
+        }
+        if self.ui.account_refresh_request {
+            self.ui.account_refresh_request = false;
+            if let Some(p) = &self.provider {
+                p.account();
             }
         }
         if self.ui.daily_request {
@@ -1141,7 +1242,7 @@ impl AppCore {
             }
         }
         if let Some(idx) = self.ui.play_request.take() {
-            if let Some(track) = self.provider_tracks.get(idx).cloned() {
+            if let Some(track) = self.search_provider_tracks.get(idx).cloned() {
                 if let Some(p) = &self.provider {
                     self.ui.toast("正在解析音源…");
                     p.play(track, "exhigh");
@@ -1359,6 +1460,15 @@ impl AppCore {
             if let Some(Some(path)) = self.local_paths.get(self.ui.active) {
                 let path = path.clone();
                 self.load_local_audio(&path);
+            } else if self.queue_from_provider {
+                // Queue rows mirror provider tracks (daily mix): clicking a
+                // row or pressing next/prev asks the provider to play it.
+                if let Some(track) = self.provider_tracks.get(self.ui.active).cloned() {
+                    if let Some(p) = &self.provider {
+                        self.ui.toast("正在解析音源…");
+                        p.play(track, "exhigh");
+                    }
+                }
             }
         }
         let Some(engine) = self.audio.as_ref() else {
@@ -1449,6 +1559,45 @@ fn simulated_audio(t: f32) -> AudioLevels {
     }
 }
 
+/// Installs the .desktop entry + icon into the user's XDG data dir on Linux
+/// so the taskbar/tray associate the window with the Mineradio icon instead
+/// of a generic Wayland/X11 placeholder. Idempotent; failures are logged and
+/// otherwise ignored.
+fn install_desktop_entry() {
+    #[cfg(target_os = "linux")]
+    {
+        let Some(home) = std::env::var_os("HOME") else {
+            return;
+        };
+        let data = PathBuf::from(home).join(".local/share");
+        let apps = data.join("applications");
+        let icon_dir = data.join("icons/hicolor/256x256/apps");
+        let _ = std::fs::create_dir_all(&apps);
+        let _ = std::fs::create_dir_all(&icon_dir);
+        let desktop = include_str!("../../../assets/mineradio.desktop");
+        let desktop_path = apps.join("mineradio.desktop");
+        let icon_path = icon_dir.join("mineradio.png");
+        let icon_bytes: &[u8] = include_bytes!("../../../assets/icon.png");
+        let desktop_stale = std::fs::read_to_string(&desktop_path)
+            .map(|current| current != desktop)
+            .unwrap_or(true);
+        if desktop_stale {
+            match std::fs::write(&desktop_path, desktop) {
+                Ok(()) => tracing::info!(path = %desktop_path.display(), "desktop entry installed"),
+                Err(err) => tracing::warn!(?err, "desktop entry write failed"),
+            }
+        }
+        let icon_stale = std::fs::read(&icon_path)
+            .map(|current| current != icon_bytes)
+            .unwrap_or(true);
+        if icon_stale {
+            if let Err(err) = std::fs::write(&icon_path, icon_bytes) {
+                tracing::warn!(?err, "desktop icon write failed");
+            }
+        }
+    }
+}
+
 pub fn install_theme(ctx: &egui::Context) {
     // The original loads Noto Sans SC from Google Fonts. Embed it so CJK text
     // is identical on every platform (and in headless CI screenshots).
@@ -1490,11 +1639,15 @@ impl EframeApp {
         })?;
         install_theme(&cc.egui_ctx);
         mr_scene::install_in_render_state(rs);
+        install_desktop_entry();
         let mut core = AppCore::new();
         core.poll_provider(&cc.egui_ctx);
         // One silent version check at startup; the manual triggers live on the
         // titlebar update ring and in the FX console's 系统 tab.
         core.start_update_check(false);
+        // Pull the account profile (when signed in) and the daily mix so the
+        // shell starts with live data instead of the demo placeholders.
+        core.startup_refresh();
         let tray = tray_tray::TrayUi::new();
         Ok(Self {
             core,
@@ -1506,6 +1659,16 @@ impl EframeApp {
 
 impl eframe::App for EframeApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        // Closing the window keeps the app running in the background (the
+        // original's "close to tray" behaviour); the tray's 退出 entry really
+        // quits.
+        if ui.input(|i| i.viewport().close_requested()) {
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.core.persist_now();
+            self.window_visible = false;
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Visible(false));
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+        }
         self.core.ui(ui);
         // Feed the client rect to the persistence layer and flush settings at
         // most once every 2 seconds (volume/preset/mode/geometry changes).
@@ -1656,13 +1819,20 @@ mod tray_tray {
             window_visible: &mut bool,
         ) {
             if self.quit.swap(false, Ordering::Relaxed) {
+                core.persist_now();
                 std::process::exit(0);
             }
             if self.toggle_window.swap(false, Ordering::Relaxed) {
                 *window_visible = !*window_visible;
-                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(*window_visible));
                 if *window_visible {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
                     ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                } else {
+                    // Wayland cannot always unmap a window; minimizing keeps
+                    // the app running in the background on both backends.
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
                 }
             }
             if self.play_pause.swap(false, Ordering::Relaxed) {
