@@ -310,7 +310,7 @@ impl BeatCamera {
         // Camera punch + FOV (applyFreeCameraToCamera / orbit path).
         let camera_punch = (self.cam_punch * 0.55).max(self.punch * 0.54 + self.radius_kick * 0.16);
         let target_fov = (45.0 - camera_punch * 1.75).clamp(26.0, 72.0);
-        let fov_k = if target_fov < self.fov { 0.24 } else { 0.12 };
+        let fov_k: f32 = if target_fov < self.fov { 0.24 } else { 0.12 };
         self.fov += (target_fov - self.fov) * (1.0 - (1.0 - fov_k).powf(frames));
         self.cam_punch = camera_punch * 0.86f32.powf(frames);
     }
