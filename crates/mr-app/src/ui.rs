@@ -1271,7 +1271,8 @@ fn draw_search_results(
     // Real provider results only: the demo queue is never presented as search
     // results (that made every query look like a fake preset list).
     let matches: Vec<usize> = (0..s.search_tracks.len()).collect();
-    let rows = matches.len().max(1).min(5);
+    // Up to 10 rows in a scrolling list sized to the viewport.
+    let rows = matches.len().max(1).min(10);
     let rect = Rect::from_min_size(
         Pos2::new(search.left(), search.bottom() + 42.0),
         Vec2::new(search.width(), 18.0 + rows as f32 * 54.0),
@@ -1289,9 +1290,25 @@ fn draw_search_results(
         text_c(painter, rect.center(), hint, 12.0, muted());
         return;
     }
-    let mut y = rect.top() + 12.0;
-    for idx in matches.into_iter().take(rows) {
+    // Scroll wheel moves the window over the full result list.
+    let total = matches.len();
+    let max_scroll = total.saturating_sub(rows) as f32;
+    if rect.contains(ui.input(|i| i.pointer.hover_pos()).unwrap_or(Pos2::new(-1.0, -1.0))) {
+        let dy = ui.input(|i| i.smooth_scroll_delta.y);
+        if dy.abs() > 0.01 {
+            s.search_scroll = (s.search_scroll - dy * 0.01).clamp(0.0, max_scroll);
+        }
+    }
+    s.search_scroll = s.search_scroll.clamp(0.0, max_scroll);
+    let start = s.search_scroll.floor() as usize;
+    let frac = s.search_scroll - start as f32;
+    let mut y = rect.top() + 12.0 - frac * 54.0;
+    for idx in matches.into_iter().skip(start).take(rows + 1) {
         let row = Rect::from_min_size(Pos2::new(rect.left() + 8.0, y), Vec2::new(rect.width() - 16.0, 50.0));
+        if row.top() < rect.top() + 4.0 || row.bottom() > rect.bottom() - 4.0 {
+            y += 54.0;
+            continue;
+        }
         let resp = interact(ui, row, &format!("search-row-{idx}"), Sense::click());
         let rh = hover_anim(ui, &resp, HOVER_ROW_S);
         if rh > 0.005 {
