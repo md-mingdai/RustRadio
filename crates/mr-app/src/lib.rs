@@ -1596,7 +1596,17 @@ fn install_desktop_entry() {
         let icon_dir = data.join("icons/hicolor/256x256/apps");
         let _ = std::fs::create_dir_all(&apps);
         let _ = std::fs::create_dir_all(&icon_dir);
-        let desktop = include_str!("../../../assets/mineradio.desktop");
+        // Point the launcher at this executable so the menu entry works even
+        // when the tarball is unpacked outside PATH.
+        let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("mineradio"));
+        let exe_str = exe.display().to_string();
+        let exe_field = if exe_str.contains(' ') {
+            format!("\"{exe_str}\"")
+        } else {
+            exe_str
+        };
+        let desktop = include_str!("../../../assets/mineradio.desktop")
+            .replace("Exec=mineradio", &format!("Exec={exe_field}"));
         let desktop_path = apps.join("mineradio.desktop");
         let icon_path = icon_dir.join("mineradio.png");
         let icon_bytes: &[u8] = include_bytes!("../../../assets/icon.png");
@@ -1604,7 +1614,7 @@ fn install_desktop_entry() {
             .map(|current| current != desktop)
             .unwrap_or(true);
         if desktop_stale {
-            match std::fs::write(&desktop_path, desktop) {
+            match std::fs::write(&desktop_path, &desktop) {
                 Ok(()) => tracing::info!(path = %desktop_path.display(), "desktop entry installed"),
                 Err(err) => tracing::warn!(?err, "desktop entry write failed"),
             }
