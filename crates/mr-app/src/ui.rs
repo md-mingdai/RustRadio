@@ -219,6 +219,11 @@ pub struct UiState {
     pub play_toggle_request: bool,
     /// The account pill asked for a profile refresh (signed-in state).
     pub account_refresh_request: bool,
+    /// The in-flight daily fetch is a silent background refresh (startup):
+    /// results load into the queue without opening the search overlay.
+    pub daily_quiet: bool,
+    /// First profile fetch of the session was announced.
+    pub account_announced: bool,
     pub search_tracks: Vec<DemoTrack>,
     pub play_request: Option<usize>,
     pub login_open: bool,
@@ -328,6 +333,8 @@ impl UiState {
             search_done: false,
             play_toggle_request: false,
             account_refresh_request: false,
+            daily_quiet: false,
+            account_announced: false,
             search_tracks: Vec::new(),
             play_request: None,
             login_open: false,

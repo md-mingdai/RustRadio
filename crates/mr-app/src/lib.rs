@@ -225,6 +225,7 @@ impl AppCore {
             p.account();
         }
         self.ui.daily_loading = true;
+        self.ui.daily_quiet = true;
         p.daily();
     }
 
@@ -945,6 +946,7 @@ impl AppCore {
                     if let Some(p) = &self.provider {
                         p.account();
                         self.ui.daily_loading = true;
+                        self.ui.daily_quiet = false;
                         p.daily();
                     }
                     self.ui.toast("网易云音乐登录成功，正在刷新账号与每日推荐…");
@@ -968,7 +970,10 @@ impl AppCore {
                                 ));
                             }
                         }
-                        self.ui.toast(format!("已登录：{}", info.nickname));
+                        if !self.ui.account_announced {
+                            self.ui.account_announced = true;
+                            self.ui.toast(format!("已登录：{}", info.nickname));
+                        }
                     }
                     None => {
                         if !self.ui.login_ok {
@@ -979,8 +984,10 @@ impl AppCore {
                     }
                 },
                 mr_providers::ProviderEvent::Daily(tracks) => {
-                    let was_loading = self.ui.daily_loading;
+                    let interactive = self.ui.daily_loading && !self.ui.daily_quiet;
+                    let was_loading = interactive;
                     self.ui.daily_loading = false;
+                    self.ui.daily_quiet = false;
                     self.ui.search_loading = false;
                     let demos: Vec<ui::DemoTrack> = tracks
                         .iter()
@@ -1248,6 +1255,7 @@ impl AppCore {
         }
         if self.ui.daily_request {
             self.ui.daily_request = false;
+            self.ui.daily_quiet = false;
             if let Some(p) = &self.provider {
                 p.daily();
             } else {
