@@ -1643,7 +1643,9 @@ fn draw_home_hero(
     let quote_y = rect.top() + 186.0;
     // Long comments (real hot comments can be paragraphs) wrap inside the
     // hero instead of running across the whole window.
-    let wrap_w = (rect.width() - 56.0).max(180.0);
+    // Wrap inside the space left of the cover art so the quote never runs
+    // under it or out of the card.
+    let wrap_w = (rect.width() - cover_side - 76.0).max(180.0);
     let galley = painter.layout(
         format!("“{}”", q.0),
         FontId::proportional(26.0),
