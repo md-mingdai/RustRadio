@@ -25,40 +25,40 @@ const HOME_BOTTOM: f32 = 118.0;
 // ---------------------------------------------------------------------------
 
 /// Home dashboard reveal — original `#empty-home` 720ms.
-const HOME_OPEN_S: f32 = 0.72;
+const HOME_OPEN_S: f32 = 0.92;
 /// Home dashboard dismissal when playback starts (same curve, a touch snappier).
-const HOME_CLOSE_S: f32 = 0.62;
+const HOME_CLOSE_S: f32 = 0.78;
 /// Player bar rises in over ~800ms (`#bottom-bar` / controls reveal).
-const PLAYER_OPEN_S: f32 = 0.80;
+const PLAYER_OPEN_S: f32 = 1.00;
 /// Playlist panel: `--playlist-panel-open-ms` 280ms / close 180ms in the
 /// original; the native shell uses slightly softer 320/240ms.
-const PLAYLIST_OPEN_S: f32 = 0.32;
-const PLAYLIST_CLOSE_S: f32 = 0.24;
+const PLAYLIST_OPEN_S: f32 = 0.46;
+const PLAYLIST_CLOSE_S: f32 = 0.36;
 /// FX console: `fx-panel-in .56s` / `fx-panel-out .26s` in the original.
-const FX_OPEN_S: f32 = 0.56;
-const FX_CLOSE_S: f32 = 0.28;
+const FX_OPEN_S: f32 = 0.70;
+const FX_CLOSE_S: f32 = 0.40;
 /// Login modal: mask `.38s power2.out`, panel `.68s expo.out`,
 /// close `.28s power2.in` (mask `.34s power2.inOut`).
-const LOGIN_MASK_OPEN_S: f32 = 0.38;
-const LOGIN_PANEL_OPEN_S: f32 = 0.68;
-const LOGIN_CLOSE_S: f32 = 0.30;
+const LOGIN_MASK_OPEN_S: f32 = 0.48;
+const LOGIN_PANEL_OPEN_S: f32 = 0.82;
+const LOGIN_CLOSE_S: f32 = 0.42;
 /// Search / chrome fade.
-const SEARCH_OPEN_S: f32 = 0.24;
-const SEARCH_CLOSE_S: f32 = 0.18;
+const SEARCH_OPEN_S: f32 = 0.34;
+const SEARCH_CLOSE_S: f32 = 0.26;
 /// Lyric stage and active-line crossfade.
-const LYRIC_STAGE_OPEN_S: f32 = 0.32;
-const LYRIC_STAGE_CLOSE_S: f32 = 0.24;
-const LYRIC_LINE_S: f32 = 0.22;
+const LYRIC_STAGE_OPEN_S: f32 = 0.44;
+const LYRIC_STAGE_CLOSE_S: f32 = 0.34;
+const LYRIC_LINE_S: f32 = 0.30;
 /// Toast: `.18s` fade/slide in, `.30s` fade out at the end of its lifetime.
-const TOAST_IN_S: f64 = 0.18;
-const TOAST_OUT_S: f64 = 0.30;
+const TOAST_IN_S: f64 = 0.26;
+const TOAST_OUT_S: f64 = 0.42;
 /// Hover / press smoothing (original list rows & buttons `.14–.18s`).
-const HOVER_S: f32 = 0.14;
-const HOVER_FAST_S: f32 = 0.12;
-const HOVER_CARD_S: f32 = 0.16;
+const HOVER_S: f32 = 0.20;
+const HOVER_FAST_S: f32 = 0.18;
+const HOVER_CARD_S: f32 = 0.24;
 /// Original list/queue rows settle at `.18s` (CSS `transition: ... .18s`).
-const HOVER_ROW_S: f32 = 0.18;
-const PRESS_S: f32 = 0.08;
+const HOVER_ROW_S: f32 = 0.26;
+const PRESS_S: f32 = 0.12;
 
 /// Visual-console parameters: the scene knobs exposed by the FX console and
 /// persisted with the other settings. Defaults mirror [`mr_scene::SceneFx`].
@@ -468,7 +468,7 @@ impl UiState {
             let curve = if self.fx_open {
                 Easing::Bezier16_1_3_1
             } else {
-                Easing::Bezier5_0_7_1
+                Easing::OutCubic
             };
             self.fx_mix.update(dt, curve);
         }
@@ -497,9 +497,9 @@ impl UiState {
                 Easing::InOutCubic
             };
             let panel_curve = if self.login_open {
-                Easing::OutExpo
+                Easing::Bezier22_1_36_1
             } else {
-                Easing::InCubic
+                Easing::InOutCubic
             };
             self.login_mask_mix.update(dt, mask_curve);
             self.login_mix.update(dt, panel_curve);

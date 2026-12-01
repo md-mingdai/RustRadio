@@ -731,7 +731,9 @@ impl AppCore {
             }
             self.preset_burst *= 0.90;
             if let Some((theta, phi, radius)) = self.preset_target {
-                let ease = 0.075;
+                // Softer preset-orbit glide (was 0.075 ≈ 200 ms; the slower
+                // value reads as a gentle camera drift).
+                let ease = 0.045;
                 self.user_theta += (theta - self.user_theta) * ease;
                 self.user_phi += (phi - self.user_phi) * ease;
                 self.user_radius += (radius - self.user_radius) * ease;
