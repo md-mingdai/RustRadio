@@ -2220,11 +2220,8 @@ fn draw_player(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, full
     }
     // Left group: heart + collect to the right of the meta block. Immersive
     // mode narrows the bar to 620px, so the extra cluster is dropped there.
-    for (i, name) in ["heart", "collect"]
-        .iter()
-        .enumerate()
-        .filter(|_| !s.immersive)
-    {
+    let left_names: &[&str] = if s.immersive { &[] } else { &["heart", "collect"] };
+    for (i, name) in left_names.iter().enumerate() {
         let r = Rect::from_center_size(
             Pos2::new(art.right() + 190.0 + i as f32 * 40.0, rect.center().y),
             Vec2::splat(36.0),
