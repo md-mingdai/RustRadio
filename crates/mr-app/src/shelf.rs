@@ -118,6 +118,9 @@ pub struct ShelfState {
     /// Card-rail rect of the last drawn frame (the app uses it to keep the
     /// scene wheel-zoom off the shelf).
     pub last_rail: Rect,
+    /// Pointer parallax, eased every frame (`pointerParallax *= 0.040` in the
+    /// original, i.e. a ~0.25 s follow).
+    parallax: (f32, f32),
 }
 
 impl Default for ShelfState {
@@ -145,6 +148,7 @@ impl ShelfState {
             wheel_accum: 0.0,
             drag_accum: 0.0,
             last_rail: Rect::NOTHING,
+            parallax: (0.0, 0.0),
         }
     }
 
@@ -281,6 +285,20 @@ pub fn draw(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut ShelfState, full
     if vis < 0.01 {
         return;
     }
+    // Pointer parallax: normalized [-1,1], eased with the original 0.040
+    // per-frame factor (≈0.25 s follow at 60 Hz).
+    let target_par = ui
+        .input(|i| i.pointer.hover_pos())
+        .map(|p| {
+            (
+                ((p.x - full.center().x) / full.width().max(1.0) * 2.0).clamp(-1.0, 1.0),
+                ((p.y - full.center().y) / full.height().max(1.0) * 2.0).clamp(-1.0, 1.0),
+            )
+        })
+        .unwrap_or((0.0, 0.0));
+    let par_k = 1.0 - 0.040f32.powf(dt * 60.0);
+    s.parallax.0 += (target_par.0 - s.parallax.0) * par_k;
+    s.parallax.1 += (target_par.1 - s.parallax.1) * par_k;
 
     // A little slide-in from the right edge while fading in.
     let slide = (1.0 - vis) * 80.0;
@@ -397,9 +415,26 @@ pub fn draw(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut ShelfState, full
     for (idx, dist) in order {
         let pl = &s.playlists[idx];
         let off = idx as f32 - s.center_anim;
-        let scale = (1.0 - dist * 0.105).max(0.60);
-        let cx = anchor_left + BASE_W * 0.5 + dist * 16.0;
-        let cy = cards_cy + off * SPACING + dist * 2.0;
+        // Per-card summon reveal (original `revealRaw` with absD*0.035
+        // stagger, smoothstepped): far cards arrive later and further out.
+        let reveal_raw =
+            ((s.open_anim.elapsed() - dist * 0.035) / SUMMON_OPEN_S).clamp(0.0, 1.0);
+        let reveal = anim::smoothstep(reveal_raw);
+        let entry = (1.0 - reveal) * (0.82 + dist * 0.075) * 1.9;
+        let scale = (1.0 - dist * 0.105).max(0.60) * (1.0 - (1.0 - reveal) * 0.12);
+        // Breathing: only while floating (not pinned, no detail panel).
+        let breath = if !s.pinned && s.detail.is_none() {
+            let b = 0.5 + 0.5 * (now as f32 * 1.22 + idx as f32 * 0.74).sin();
+            b * vis
+        } else {
+            0.0
+        };
+        let breathe_y = (now as f32 * 0.92 + idx as f32 * 0.64).sin() * 2.6 * breath;
+        let cx = anchor_left + BASE_W * 0.5 + dist * 16.0 + entry * 24.0
+            + s.parallax.0 * 6.0;
+        let cy = cards_cy + off * SPACING + dist * 2.0 + (1.0 - reveal) * 12.0
+            + breathe_y
+            + s.parallax.1 * 4.6;
         let base = Rect::from_center_size(
             Pos2::new(cx, cy),
             Vec2::new(BASE_W * scale, BASE_H * scale),
@@ -431,10 +466,10 @@ pub fn draw(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut ShelfState, full
             s.pinned = !s.pinned;
         }
         let draw_rect = Rect::from_center_size(
-            base.center() - Vec2::new(0.0, 6.0 * hover),
-            base.size(),
+            base.center() - Vec2::new(0.0, 10.5 * hover),
+            base.size() * (1.0 + 0.075 * hover),
         );
-        draw_card(painter, draw_rect, pl, idx, dist, hover, vis);
+        draw_card(painter, draw_rect, pl, idx, dist, hover, vis * reveal);
     }
 
     // Floating header + corner controls (registered last so they stay on top
