@@ -2193,21 +2193,38 @@ fn draw_player(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, full
     } else {
         cover_art(painter, art, track.hue, 20);
     }
+    let title_text = truncate(&track.title, 130.0, 13.0);
     text_l(
         painter,
         Pos2::new(art.right() + 12.0, rect.center().y - 12.0),
-        truncate(&track.title, 130.0, 13.0),
+        &title_text,
         13.0,
         ink(),
     );
     text_l(painter, Pos2::new(art.right() + 12.0, rect.center().y + 10.0), truncate(&track.artist, 130.0, 10.0), 10.0, muted());
-    // Quality badge right after the title (original .quality-pill).
-    let q = Rect::from_min_size(Pos2::new(art.right() + 12.0, rect.center().y - 24.0), Vec2::new(34.0, 15.0));
-    painter.rect_filled(q, corner(4), Color32::from_rgba_unmultiplied(86, 224, 255, 19));
-    painter.rect_stroke(q, corner(4), Stroke::new(1.0, Color32::from_rgba_unmultiplied(86, 224, 255, 77)), StrokeKind::Inside);
-    text_c(painter, q.center(), "母带", 8.0, Color32::from_rgb(201, 245, 255));
-    // Left group: heart + collect to the right of the meta block.
-    for (i, name) in ["heart", "collect"].iter().enumerate() {
+    // Quality badge inline after the title (original .quality-pill); in the
+    // 620px immersive bar there is no room, so it is dropped there too.
+    let title_w = if s.immersive { 0.0 } else { painter
+        .layout_no_wrap(title_text.clone(), FontId::proportional(13.0), ink())
+        .size()
+        .x
+    };
+    if !s.immersive {
+        let q = Rect::from_min_size(
+            Pos2::new(art.right() + 12.0 + title_w + 8.0, rect.center().y - 20.0),
+            Vec2::new(34.0, 15.0),
+        );
+        painter.rect_filled(q, corner(4), Color32::from_rgba_unmultiplied(86, 224, 255, 19));
+        painter.rect_stroke(q, corner(4), Stroke::new(1.0, Color32::from_rgba_unmultiplied(86, 224, 255, 77)), StrokeKind::Inside);
+        text_c(painter, q.center(), "母带", 8.0, Color32::from_rgb(201, 245, 255));
+    }
+    // Left group: heart + collect to the right of the meta block. Immersive
+    // mode narrows the bar to 620px, so the extra cluster is dropped there.
+    for (i, name) in ["heart", "collect"]
+        .iter()
+        .enumerate()
+        .filter(|_| !s.immersive)
+    {
         let r = Rect::from_center_size(
             Pos2::new(art.right() + 190.0 + i as f32 * 40.0, rect.center().y),
             Vec2::splat(36.0),
