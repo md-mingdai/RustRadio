@@ -417,9 +417,16 @@ pub fn draw(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut ShelfState, full
         let off = idx as f32 - s.center_anim;
         // Per-card summon reveal (original `revealRaw` with absD*0.035
         // stagger, smoothstepped): far cards arrive later and further out.
-        let reveal_raw =
-            ((s.open_anim.elapsed() - dist * 0.035) / SUMMON_OPEN_S).clamp(0.0, 1.0);
-        let reveal = anim::smoothstep(reveal_raw);
+        // A snapped (idle) shelf is fully revealed; only a live summon
+        // animates the per-card stagger (the headless capture snaps the
+        // transition, and elapsed() is 0 there).
+        let reveal = if s.open_anim.is_running() {
+            let raw = ((s.open_anim.elapsed() - dist * 0.035) / SUMMON_OPEN_S)
+                .clamp(0.0, 1.0);
+            anim::smoothstep(raw)
+        } else {
+            1.0
+        };
         let entry = (1.0 - reveal) * (0.82 + dist * 0.075) * 1.9;
         let scale = (1.0 - dist * 0.105).max(0.60) * (1.0 - (1.0 - reveal) * 0.12);
         // Breathing: only while floating (not pinned, no detail panel).

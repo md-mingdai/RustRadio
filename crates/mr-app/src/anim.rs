@@ -283,6 +283,11 @@ impl Animated {
     pub fn is_animating(&self) -> bool {
         (self.target - self.value).abs() > 0.001
     }
+
+    /// A tween is still running (duration not yet elapsed).
+    pub fn is_running(&self) -> bool {
+        self.duration > 1e-6 && self.elapsed < self.duration
+    }
 }
 
 /// Per-frame delta time for UI animations, clamped against stalls and the
