@@ -3950,7 +3950,7 @@ fn draw_guide(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, full:
         Color32::from_rgba_unmultiplied(255, 255, 255, 168),
         card_w - 36.0,
     );
-    let card_h = 17.0 + 12.0 + 8.0 + 20.0 + 7.0 + body_galley.size().y + 11.0 + 30.0 + 12.0 + 28.0 + 15.0;
+    let card_h = 17.0 + 10.0 + 3.0 + 24.0 + 4.0 + body_galley.size().y + 11.0 + 30.0 + 10.0 + 28.0 + 15.0;
     let mut card_left = ring.center().x - card_w * 0.5;
     card_left = card_left.clamp(16.0, (full.width() - card_w - 16.0).max(16.0));
     let below = ring.bottom() + 18.0;
@@ -3980,7 +3980,7 @@ fn draw_guide(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, full:
 
     let mut y = card.top() + 17.0;
     text_l(painter, Pos2::new(card.left() + 18.0, y), step.kicker, 10.0, Color32::from_rgba_unmultiplied(255, 83, 103, 200));
-    y += 20.0;
+    y += 22.0;
     painter.text(
         Pos2::new(card.left() + 18.0, y),
         Align2::LEFT_TOP,
@@ -3988,7 +3988,7 @@ fn draw_guide(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, full:
         FontId::proportional(16.0),
         ink(),
     );
-    y += 27.0;
+    y += 31.0;
     painter.galley(Pos2::new(card.left() + 18.0, y), body_galley, Color32::WHITE);
     y += painter.layout(step.body.to_string(), FontId::proportional(12.5), Color32::WHITE, card_w - 36.0).size().y;
     y += 11.0;
