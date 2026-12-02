@@ -137,6 +137,8 @@ pub struct DemoTrack {
     pub duration: u32,
     pub hue: f32,
     pub source: &'static str,
+    /// Remote cover image URL (loaded into `UiState::covers` on demand).
+    pub cover_url: Option<String>,
 }
 
 impl DemoTrack {
@@ -147,6 +149,7 @@ impl DemoTrack {
             duration,
             hue,
             source: "NE",
+            cover_url: None,
         }
     }
 }
@@ -218,6 +221,23 @@ pub struct UiState {
     /// A search request was submitted and its answer arrived (drives the
     /// "no results" state instead of the old demo fallback).
     pub search_done: bool,
+    /// The user is scrubbing the progress bar: audio is paused meanwhile and
+    /// resumes on release (original `progressDragState.resumeAfterSeek`).
+    pub seek_drag: bool,
+    /// Play mode: 0 loop, 1 shuffle, 2 single (original `playMode`).
+    pub play_mode: u8,
+    /// Real cover textures fetched by URL (home cards / queue rows).
+    pub covers: std::collections::HashMap<String, egui::TextureHandle>,
+    /// URLs the UI wants fetched this frame; drained by the app.
+    pub cover_requests: Vec<String>,
+    /// Visual guide step (`None` = inactive).
+    pub guide_step: Option<usize>,
+    /// The guide was completed once (persisted).
+    pub guide_seen: bool,
+    /// Pointer is over a panel/control; suppresses the scene wheel zoom.
+    pub pointer_over_ui: bool,
+    /// Rects of interactive panels this frame (rebuilt every draw).
+    pub hot_rects: Vec<Rect>,
     /// The capsule play button asked for a play/pause toggle; consumed by the
     /// app so it can report "no track loaded" instead of silently flipping.
     pub play_toggle_request: bool,
@@ -339,6 +359,14 @@ impl UiState {
             lyrics_active: false,
             lyrics_3d_active: false,
             seek_active: false,
+            seek_drag: false,
+            play_mode: 0,
+            covers: std::collections::HashMap::new(),
+            cover_requests: Vec::new(),
+            guide_step: None,
+            guide_seen: false,
+            pointer_over_ui: false,
+            hot_rects: Vec::new(),
             lyric_timing_offset: 0.0,
             lyric_timing_open: false,
             search_submit: false,
@@ -600,6 +628,7 @@ pub fn draw(ui: &mut egui::Ui, s: &mut UiState) {
     let full = ui.max_rect();
     let painter = ui.painter().clone();
     let now = s.now;
+    s.hot_rects.clear();
 
     // Right-click on the empty canvas toggles the playlist shelf. Registered
     // before every other widget so controls keep priority for the click.
@@ -650,6 +679,9 @@ pub fn draw(ui: &mut egui::Ui, s: &mut UiState) {
         draw_lyric_timing_popover(ui, &painter, s, full);
     }
     shelf::draw(ui, &painter, &mut s.shelf, full);
+    if s.shelf.open && s.shelf.open_mix() > 0.01 {
+        s.hot_rects.push(s.shelf.last_rail);
+    }
     let login_mix = s.login_mix.value();
     let login_mask = s.login_mask_mix.value();
     if s.login_open || login_mix > 0.01 || login_mask > 0.01 {
@@ -657,6 +689,14 @@ pub fn draw(ui: &mut egui::Ui, s: &mut UiState) {
     }
 
     draw_toast(ui, &painter, s, full);
+    draw_guide(ui, &painter, s, full);
+
+    // Which regions swallow the scene wheel zoom (original isPointerOverUi).
+    let pointer = ui.input(|i| i.pointer.hover_pos());
+    s.pointer_over_ui = match pointer {
+        Some(p) => s.hot_rects.iter().any(|r| r.contains(p)),
+        None => false,
+    };
 
     if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
         if s.shelf.on_escape() {
@@ -937,6 +977,37 @@ fn pill(
     resp
 }
 
+/// Paints a track's real cover when the texture cache has it, otherwise the
+/// hue placeholder; pushes the URL into `cover_requests` so the app fetches
+/// it. Rounded corners are real texture clipping (the original CSS
+/// `border-radius` on card art), not just a rounded stroke.
+fn track_art(
+    ui: &egui::Ui,
+    painter: &egui::Painter,
+    s: &mut UiState,
+    rect: Rect,
+    track: &DemoTrack,
+    radius: u8,
+) {
+    if let Some(url) = &track.cover_url {
+        if let Some(tex) = s.covers.get(url) {
+            rounded_texture(ui, tex, rect, radius);
+            return;
+        }
+        if !s.cover_requests.iter().any(|u| u == url) {
+            s.cover_requests.push(url.clone());
+        }
+    }
+    cover_art(painter, rect, track.hue, radius);
+}
+
+fn rounded_texture(ui: &egui::Ui, tex: &egui::TextureHandle, rect: Rect, radius: u8) {
+    let image = egui::Image::new(egui::load::SizedTexture::new(tex.id(), rect.size()))
+        .corner_radius(corner(radius))
+        .tint(Color32::WHITE);
+    image.paint_at(ui, rect);
+}
+
 fn cover_art(painter: &egui::Painter, rect: Rect, hue: f32, radius: u8) {
     painter.rect_filled(rect, corner(radius), hsv(hue, 0.45, 0.10));
     // Soft two-tone gradient bands, then a "moon" and a rim.
@@ -1021,6 +1092,10 @@ fn draw_titlebar(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, fu
     let diy = Rect::from_min_size(Pos2::new(min.left() - 88.0, y), Vec2::new(78.0, h));
     let update = Rect::from_min_size(Pos2::new(diy.left() - 38.0, y), Vec2::new(30.0, 30.0));
     let help = Rect::from_min_size(Pos2::new(update.left() - 38.0, y), Vec2::new(30.0, 30.0));
+    s.hot_rects.push(Rect::from_min_max(
+        Pos2::new(help.left() - 4.0, top),
+        Pos2::new(full.right(), top + TITLEBAR_H),
+    ));
 
     // Drag region: everything left of the buttons.
     let drag = Rect::from_min_max(Pos2::new(full.left(), top), Pos2::new(help.left() - 8.0, top + TITLEBAR_H));
@@ -1117,7 +1192,7 @@ fn draw_titlebar(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, fu
     painter.circle_stroke(help.center(), 9.0, Stroke::new(1.1, help_col));
     text_c(painter, help.center(), "?", 11.0, help_col);
     if help_resp.clicked() {
-        s.toast("引导将在后续版本接入");
+        s.guide_step = Some(0);
     }
 }
 
@@ -1143,6 +1218,7 @@ fn draw_search(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, full
         Vec2::new(w, SEARCH_H),
     )
     .translate(offset);
+    s.hot_rects.push(rect);
     for i in 0..5 {
         painter.rect_filled(rect.expand(i as f32 * 2.5), corner(22), black_a(8));
     }
@@ -1186,7 +1262,8 @@ fn draw_search(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, full
             )
             .hint_text("搜索歌曲、歌手...")
             .text_color(ink())
-            .font(FontId::proportional(15.0))
+            .font(FontId::proportional(13.5))
+            .vertical_align(egui::Align::Center)
             .desired_width(edit_rect.width());
         let resp = ui.put(edit_rect, edit);
         s.search_focus = resp.has_focus();
@@ -1209,6 +1286,7 @@ fn draw_search(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, full
         Pos2::new(rect.right() + 12.0, rect.top()),
         Vec2::new(SEARCH_H, SEARCH_H),
     );
+    s.hot_rects.push(up);
     let up_resp = interact(ui, up, "upload", Sense::click());
     let up_h = hover_amount(ui, &up_resp);
     painter.rect_filled(up, corner(22), Color32::from_rgba_unmultiplied(4, 6, 9, 190));
@@ -1228,7 +1306,9 @@ fn draw_search(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, full
         s.toast("请拖入音频或封面文件");
     }
 
-    if s.search_focus || s.search_results || s.diy {
+    // Original simple mode hides the source tabs entirely
+    // (`body.simple-mode #search-mode-tabs { display:none }`).
+    if s.diy && (s.search_focus || s.search_results) {
         let modes = search_modes();
         let tab_w = 54.0;
         let gap = 6.0;
@@ -1325,8 +1405,8 @@ fn draw_search_results(
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         }
         let track = s.search_tracks[idx].clone();
-        let art = Rect::from_min_size(Pos2::new(row.left() + 6.0, row.center().y - 19.0), Vec2::splat(38.0));
-        cover_art(painter, art, track.hue, 10);
+        let art = Rect::from_min_size(Pos2::new(row.left() + 6.0, row.center().y - 20.0), Vec2::splat(40.0));
+        track_art(ui, painter, s, art, &track, 6);
         text_l(
             painter,
             Pos2::new(art.right() + 10.0, row.center().y - 8.0),
@@ -1368,6 +1448,8 @@ fn draw_top_right(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, f
     let right = full.right() - 24.0;
     let user = Rect::from_min_size(Pos2::new(right - 128.0, top), Vec2::new(128.0, 38.0));
     let home = Rect::from_min_size(Pos2::new(user.left() - 48.0, top), Vec2::new(38.0, 38.0));
+    s.hot_rects.push(user);
+    s.hot_rects.push(home);
 
     let home_resp = interact(ui, home, "go-home", Sense::click());
     let home_h = hover_amount(ui, &home_resp);
@@ -1405,12 +1487,7 @@ fn draw_top_right(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, f
     let av_rect = Rect::from_center_size(av, Vec2::splat(26.0));
     match &s.account_avatar {
         Some(tex) => {
-            painter.image(
-                tex.id(),
-                av_rect,
-                Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
-                Color32::WHITE,
-            );
+            rounded_texture(ui, tex, av_rect, 13);
             painter.circle_stroke(av, 13.0, Stroke::new(1.0, white_a(40)));
         }
         None => {
@@ -1511,8 +1588,16 @@ fn draw_home(
         }
         // Cards lift 2.5px and scale 1.009 on hover (original .22s settle).
         let draw_rect = lift_scale(r, 2.5 * hover, 1.0 + 0.009 * hover);
+        let art_track = match i {
+            1 => None,
+            2 if !s.queue.is_empty() => Some(0),
+            _ if !s.queue.is_empty() => Some(s.active.min(s.queue.len() - 1)),
+            _ => None,
+        };
         draw_home_card(
+            ui,
             painter,
+            s,
             draw_rect,
             labels[i],
             titles[i],
@@ -1520,6 +1605,7 @@ fn draw_home(
             hues[i],
             i,
             hover,
+            art_track,
         );
         if enabled && resp.clicked() {
             match i {
@@ -1633,12 +1719,7 @@ fn draw_home_hero(
         );
     }
     if let Some(tex) = &s.cover_texture {
-        painter.image(
-            tex.id(),
-            cover,
-            Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
-            Color32::WHITE,
-        );
+        rounded_texture(ui, tex, cover, 18);
         painter.rect_stroke(cover, corner(18), Stroke::new(1.0, white_a(30)), StrokeKind::Inside);
     } else {
         cover_art(painter, cover, s.active_track().hue, 18);
@@ -1682,7 +1763,9 @@ fn draw_home_hero(
 }
 
 fn draw_home_card(
+    ui: &egui::Ui,
     painter: &egui::Painter,
+    s: &mut UiState,
     rect: Rect,
     label: &str,
     title: &str,
@@ -1690,6 +1773,7 @@ fn draw_home_card(
     hue: f32,
     variant: usize,
     hover: f32,
+    art_track: Option<usize>,
 ) {
     let hover = hover.clamp(0.0, 1.0);
     let fill = lerp_color(
@@ -1709,8 +1793,11 @@ fn draw_home_card(
         Pos2::new(rect.right() - art_sz - 10.0, rect.top() + 14.0),
         Vec2::splat(art_sz),
     );
-    cover_art(painter, art, hue, 16);
-    if variant == 2 {
+    match art_track.and_then(|idx| s.queue.get(idx).cloned()) {
+        Some(track) => track_art(ui, painter, s, art, &track, 24),
+        None => cover_art(painter, art, hue, 24),
+    }
+    if variant == 2 && art_track.is_none() {
         painter.circle_filled(art.center(), art.width() * 0.18, white_a(120));
     }
     text_l(painter, Pos2::new(rect.left() + 14.0, rect.top() + 18.0), label, 9.5, white_a(150));
@@ -1850,7 +1937,8 @@ fn draw_next_card(
     };
     match &next {
         Some(t) => {
-            cover_art(painter, art, t.hue, 14);
+            let t = t.clone();
+            track_art(ui, painter, s, art, &t, 14);
             text_l(painter, Pos2::new(art.right() + 12.0, rect.top() + 22.0), "NEXT UP · 接下来播放", 9.5, white_a(150));
             text_l(painter, Pos2::new(art.right() + 12.0, rect.top() + 44.0), truncate(&t.title, 190.0, 14.0), 14.0, ink());
             text_l(painter, Pos2::new(art.right() + 12.0, rect.top() + 64.0), truncate(&t.artist, 190.0, 10.0), 10.0, muted());
@@ -1906,14 +1994,14 @@ fn draw_for_you(
         text_l(painter, Pos2::new(note.left() + 14.0, note.top() + 22.0), "等待你的音乐", 12.0, ink());
         text_l(painter, Pos2::new(note.left() + 14.0, note.top() + 42.0), "登录平台或导入本地音乐后生成推荐。", 9.5, muted());
     }
-    let items: Vec<(String, String, f32)> = s
+    let items: Vec<(String, String, f32, Option<String>)> = s
         .queue
         .iter()
         .take(3)
-        .map(|t| (t.title.clone(), t.artist.clone(), t.hue))
+        .map(|t| (t.title.clone(), t.artist.clone(), t.hue, t.cover_url.clone()))
         .collect();
     let item_w = (rect.width() * 0.40 - 46.0) / 3.0;
-    for (i, (title, artist, hue)) in items.iter().enumerate() {
+    for (i, (title, artist, hue, cover_url)) in items.iter().enumerate() {
         let x = rect.left() + 16.0 + i as f32 * (item_w + 8.0);
         let r = Rect::from_min_size(Pos2::new(x, rect.top() + 66.0), Vec2::new(item_w, rect.height() - 96.0));
         if r.width() < 70.0 {
@@ -1926,7 +2014,18 @@ fn draw_for_you(
         }
         // Covers lift 2px and scale 1.010 on hover.
         let r = lift_scale(r, 2.0 * hover, 1.0 + 0.010 * hover);
-        cover_art(painter, r, *hue, 12);
+        if let Some(url) = cover_url {
+            if let Some(tex) = s.covers.get(url) {
+                rounded_texture(ui, tex, r, 12);
+            } else {
+                if !s.cover_requests.iter().any(|u| u == url) {
+                    s.cover_requests.push(url.clone());
+                }
+                cover_art(painter, r, *hue, 12);
+            }
+        } else {
+            cover_art(painter, r, *hue, 12);
+        }
         painter.rect_filled(
             Rect::from_min_size(Pos2::new(r.left(), r.bottom() - 30.0), Vec2::new(r.width(), 30.0)),
             corner(0),
@@ -2018,6 +2117,7 @@ fn draw_player(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, full
         Pos2::new(full.center().x - w * 0.5, full.bottom() - PLAYER_H - 16.0),
         Vec2::new(w, PLAYER_H),
     );
+    s.hot_rects.push(rect);
     for i in 0..6 {
         painter.rect_filled(rect.expand(i as f32 * 3.0), corner(50), black_a(9));
     }
@@ -2033,11 +2133,23 @@ fn draw_player(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, full
         Pos2::new(rect.right() - 40.0, rect.top() + 14.0),
     );
     let pg_resp = interact(ui, pg.expand2(Vec2::new(0.0, 8.0)), "progress", Sense::click_and_drag());
+    // Original progress-seek rig: pointerdown pauses the audio while the
+    // user scrubs (preview clock only), pointerup commits the seek and
+    // resumes when it was playing before.
+    if pg_resp.drag_started() {
+        s.seek_drag = true;
+    }
     if pg_resp.dragged() || pg_resp.clicked() {
         if let Some(p) = ui.input(|i| i.pointer.interact_pos()) {
             s.progress = ((p.x - pg.left()) / pg.width().max(1.0)).clamp(0.0, 1.0);
-            s.seek_active = true;
+            if pg_resp.clicked() {
+                s.seek_active = true;
+            }
         }
+    }
+    if pg_resp.drag_stopped() {
+        s.seek_drag = false;
+        s.seek_active = true;
     }
     painter.rect_filled(pg, corner(2), white_a(28));
     let fill = Rect::from_min_max(pg.min, Pos2::new(pg.left() + pg.width() * s.progress, pg.bottom()));
@@ -2058,15 +2170,10 @@ fn draw_player(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, full
         Vec2::splat(52.0),
     );
     if let Some(tex) = &s.cover_texture {
-        painter.image(
-            tex.id(),
-            art,
-            Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
-            Color32::WHITE,
-        );
-        painter.rect_stroke(art, corner(12), Stroke::new(1.0, white_a(26)), StrokeKind::Inside);
+        rounded_texture(ui, tex, art, 20);
+        painter.rect_stroke(art, corner(20), Stroke::new(1.0, white_a(26)), StrokeKind::Inside);
     } else {
-        cover_art(painter, art, track.hue, 12);
+        cover_art(painter, art, track.hue, 20);
     }
     text_l(
         painter,
@@ -2076,20 +2183,53 @@ fn draw_player(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, full
         ink(),
     );
     text_l(painter, Pos2::new(art.right() + 12.0, rect.center().y + 10.0), truncate(&track.artist, 130.0, 10.0), 10.0, muted());
-    let q = Rect::from_min_size(Pos2::new(art.right() + 150.0, rect.center().y - 10.0), Vec2::new(32.0, 18.0));
-    painter.rect_filled(q, corner(5), white_a(20));
-    text_c(painter, q.center(), "母带", 9.0, white_a(190));
+    // Quality badge right after the title (original .quality-pill).
+    let q = Rect::from_min_size(Pos2::new(art.right() + 12.0, rect.center().y - 24.0), Vec2::new(34.0, 15.0));
+    painter.rect_filled(q, corner(4), Color32::from_rgba_unmultiplied(86, 224, 255, 19));
+    painter.rect_stroke(q, corner(4), Stroke::new(1.0, Color32::from_rgba_unmultiplied(86, 224, 255, 77)), StrokeKind::Inside);
+    text_c(painter, q.center(), "母带", 8.0, Color32::from_rgb(201, 245, 255));
+    // Left group: heart + collect to the right of the meta block.
+    for (i, name) in ["heart", "collect"].iter().enumerate() {
+        let r = Rect::from_center_size(
+            Pos2::new(art.right() + 190.0 + i as f32 * 40.0, rect.center().y),
+            Vec2::splat(36.0),
+        );
+        let resp = interact(ui, r, &format!("left-{name}"), Sense::click());
+        let h = hover_amount(ui, &resp);
+        if resp.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        if h > 0.005 {
+            painter.circle_filled(r.center(), 14.0, white_a((14.0 * h) as u8));
+        }
+        let c = r.center();
+        let col = lerp_color(white_a(190), ink(), h);
+        if *name == "heart" {
+            let hc = if s.liked { Color32::from_rgb(255, 122, 144) } else { col };
+            text_c(painter, c, "♥", 16.0, hc);
+            if resp.clicked() {
+                s.liked = !s.liked;
+                s.toast(if s.liked { "已喜欢" } else { "已取消喜欢" });
+            }
+        } else {
+            painter.line_segment([c + Vec2::new(0.0, -6.0), c + Vec2::new(0.0, 6.0)], Stroke::new(1.4, col));
+            painter.line_segment([c + Vec2::new(-6.0, 0.0), c + Vec2::new(6.0, 0.0)], Stroke::new(1.4, col));
+            if resp.clicked() {
+                s.toast("收藏到歌单");
+            }
+        }
+    }
 
-    // center cluster
+    // centre cluster (original #controls middle group)
     let center = Pos2::new(rect.center().x, rect.center().y);
-    let order = ["heart", "plus", "shuffle", "repeat", "prev", "play", "next", "cuefield", "list"];
+    let order = ["mode", "cuefield", "prev", "play", "next", "list"];
     let btn = 36.0;
-    let gap = 8.0;
-    let total = order.len() as f32 * btn + (order.len() - 1) as f32 * gap;
+    let gap = 10.0;
+    let total = 5.0 * btn + 58.0 + 5.0 * gap;
     let mut x = center.x - total * 0.5;
     for name in order.iter() {
         let is_play = *name == "play";
-        let sz = if is_play { 48.0 } else { btn };
+        let sz = if is_play { 58.0 } else { btn };
         let r = Rect::from_center_size(Pos2::new(x + sz * 0.5, center.y), Vec2::splat(sz));
         x += sz + gap;
         let resp = interact(ui, r, &format!("player-{name}"), Sense::click());
@@ -2139,38 +2279,40 @@ fn draw_player(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, full
         }
         let col = lerp_color(white_a(190), ink(), h);
         match *name {
-            "heart" => {
+            "mode" => {
+                // One play-mode button cycling loop -> shuffle -> single
+                // (original `cyclePlayMode`); accented when not looping.
                 let c = r.center();
-                let hc = if s.liked { Color32::from_rgb(255, 120, 140) } else { col };
-                text_c(painter, c, "♥", 16.0, hc);
-                if resp.clicked() {
-                    s.liked = !s.liked;
-                    s.toast(if s.liked { "已喜欢" } else { "已取消喜欢" });
+                let mcol = if s.play_mode != 0 { home_accent() } else { col };
+                match s.play_mode {
+                    1 => {
+                        // Shuffle: two crossing arrows.
+                        painter.line_segment([c + Vec2::new(-7.0, 4.0), c + Vec2::new(7.0, -4.0)], Stroke::new(1.3, mcol));
+                        painter.line_segment([c + Vec2::new(-7.0, -4.0), c + Vec2::new(7.0, 4.0)], Stroke::new(1.3, mcol));
+                        painter.line_segment([c + Vec2::new(7.0, -4.0), c + Vec2::new(3.5, -4.0)], Stroke::new(1.3, mcol));
+                        painter.line_segment([c + Vec2::new(7.0, -4.0), c + Vec2::new(7.0, -0.5)], Stroke::new(1.3, mcol));
+                    }
+                    2 => {
+                        // Single repeat: loop arrows with a "1".
+                        painter.line_segment([c + Vec2::new(-7.0, 0.0), c + Vec2::new(7.0, 0.0)], Stroke::new(1.3, mcol));
+                        painter.line_segment([c + Vec2::new(-7.0, 0.0), c + Vec2::new(-3.0, -4.0)], Stroke::new(1.3, mcol));
+                        painter.line_segment([c + Vec2::new(7.0, 0.0), c + Vec2::new(3.0, 4.0)], Stroke::new(1.3, mcol));
+                        text_c(painter, c + Vec2::new(0.0, 0.0), "1", 8.5, mcol);
+                    }
+                    _ => {
+                        // Loop: plain repeat arrows.
+                        painter.line_segment([c + Vec2::new(-7.0, 0.0), c + Vec2::new(7.0, 0.0)], Stroke::new(1.3, mcol));
+                        painter.line_segment([c + Vec2::new(-7.0, 0.0), c + Vec2::new(-3.0, -4.0)], Stroke::new(1.3, mcol));
+                        painter.line_segment([c + Vec2::new(7.0, 0.0), c + Vec2::new(3.0, 4.0)], Stroke::new(1.3, mcol));
+                    }
                 }
-            }
-            "plus" => {
-                let c = r.center();
-                painter.line_segment([c + Vec2::new(-6.0, 0.0), c + Vec2::new(6.0, 0.0)], Stroke::new(1.4, col));
-                painter.line_segment([c + Vec2::new(0.0, -6.0), c + Vec2::new(0.0, 6.0)], Stroke::new(1.4, col));
                 if resp.clicked() {
-                    s.toast("已加入下一个播放");
-                }
-            }
-            "shuffle" => {
-                let c = r.center();
-                painter.line_segment([c + Vec2::new(-7.0, 4.0), c + Vec2::new(7.0, -4.0)], Stroke::new(1.3, col));
-                painter.line_segment([c + Vec2::new(-7.0, -4.0), c + Vec2::new(7.0, 4.0)], Stroke::new(1.3, col));
-                if resp.clicked() {
-                    s.toast("随机播放");
-                }
-            }
-            "repeat" => {
-                let c = r.center();
-                painter.line_segment([c + Vec2::new(-7.0, 0.0), c + Vec2::new(7.0, 0.0)], Stroke::new(1.3, col));
-                painter.line_segment([c + Vec2::new(-7.0, 0.0), c + Vec2::new(-3.0, -4.0)], Stroke::new(1.3, col));
-                painter.line_segment([c + Vec2::new(7.0, 0.0), c + Vec2::new(3.0, 4.0)], Stroke::new(1.3, col));
-                if resp.clicked() {
-                    s.toast("列表循环");
+                    s.play_mode = (s.play_mode + 1) % 3;
+                    s.toast(match s.play_mode {
+                        1 => "播放模式: 随机播放",
+                        2 => "播放模式: 单曲循环",
+                        _ => "播放模式: 列表循环",
+                    });
                 }
             }
             "prev" | "next" => {
@@ -2243,17 +2385,17 @@ fn draw_player(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, full
 
     // right cluster
     let mut x = rect.right() - 18.0;
-    let time_w = 76.0;
+    let time_w = 86.0;
     let total_secs = dur * s.progress;
     text_r(
         painter,
         Pos2::new(x, rect.center().y + 2.0),
         format!("{} / {}", fmt_time(total_secs), fmt_time(dur)),
-        10.0,
-        white_a(160),
+        12.0,
+        white_a(128),
     );
     x -= time_w;
-    let buttons = ["lyrics-timing", "fullscreen", "immersive", "hide", "volume", "lyrics"];
+    let buttons = ["lyrics-timing", "volume", "hide", "immersive", "fullscreen"];
     for name in buttons {
         let r = Rect::from_center_size(Pos2::new(x - 18.0, rect.center().y), Vec2::new(30.0, 30.0));
         x -= 36.0;
@@ -2337,19 +2479,6 @@ fn draw_player(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, full
                 painter.circle_stroke(c + Vec2::new(4.0, 0.0), 6.0, Stroke::new(1.0, col));
                 if resp.clicked() {
                     s.volume_open = !s.volume_open;
-                }
-            }
-            "lyrics" => {
-                // Desktop-lyrics toggle uses the 桌 glyph to distinguish it
-                // from the timing chip (original has 词 for timing only).
-                text_c(painter, c, "桌", 12.0, col);
-                if resp.clicked() {
-                    s.desktop_lyrics = !s.desktop_lyrics;
-                    s.toast(if s.desktop_lyrics {
-                        "桌面歌词已开启"
-                    } else {
-                        "桌面歌词已关闭"
-                    });
                 }
             }
             _ => {}
@@ -2573,6 +2702,7 @@ fn draw_playlist_panel(
         Vec2::new(340.0, (full.height() - 120.0).min(720.0)),
     )
     .translate(offset);
+    s.hot_rects.push(rect);
     if outside_click(ui, full, rect, "playlist") {
         s.playlist_open = false;
     }
@@ -2709,6 +2839,7 @@ fn draw_fx_panel(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, fu
         base.size() * scale,
     );
     let painter = &painter_alpha(painter, mix);
+    s.hot_rects.push(rect);
     if outside_click(ui, full, rect, "fx-console") {
         s.fx_open = false;
     }
@@ -3106,6 +3237,7 @@ fn draw_login_modal(
         full.center() + Vec2::new(0.0, 26.0 * (1.0 - panel_mix)),
         Vec2::new(400.0, 500.0) * scale,
     );
+    s.hot_rects.push(rect);
     if outside_click(ui, full, rect, "login-modal") {
         s.login_open = false;
     }
@@ -3154,12 +3286,7 @@ fn draw_login_modal(
         match &s.account_avatar {
             Some(tex) => {
                 let av = Rect::from_center_size(av_c, Vec2::splat(64.0));
-                painter.image(
-                    tex.id(),
-                    av,
-                    Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
-                    Color32::WHITE,
-                );
+                rounded_texture(ui, tex, av, 32);
                 painter.circle_stroke(av_c, 32.0, Stroke::new(1.5, white_a(60)));
             }
             None => {
@@ -3377,4 +3504,320 @@ fn draw_toast(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, full:
             s.update_toast = false;
         }
     }
+}
+
+// ---------------------------------------------------------------------------
+// visual guide (original `startVisualGuide` / `visualGuideSteps`)
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Copy)]
+enum GuideTarget {
+    Stage,
+    Search,
+    BottomBar,
+    User,
+    Shelf,
+    Diy,
+    PlaylistPanel,
+    FxPanel,
+}
+
+struct GuideStep {
+    target: GuideTarget,
+    kicker: &'static str,
+    title: &'static str,
+    body: &'static str,
+}
+
+const GUIDE_STEPS: [GuideStep; 6] = [
+    GuideStep {
+        target: GuideTarget::Stage,
+        kicker: "01 / WELCOME",
+        title: "Mineradio 是用来听歌的视觉播放器",
+        body: "它不是单纯歌单页：搜索或导入一首歌后，封面、歌词、粒子和镜头会跟着音乐一起动。",
+    },
+    GuideStep {
+        target: GuideTarget::Search,
+        kicker: "02 / PLAY",
+        title: "从搜索或导入开始",
+        body: "输入歌名、歌手或关键词即可播放；如果有本地音乐，也可以用导入入口直接放进舞台。",
+    },
+    GuideStep {
+        target: GuideTarget::BottomBar,
+        kicker: "03 / CONTROL",
+        title: "播放以后看底部控制台",
+        body: "播放、切歌、进度、队列和歌词都集中在底部，先把它当作一个正常播放器使用就可以。",
+    },
+    GuideStep {
+        target: GuideTarget::User,
+        kicker: "04 / ACCOUNT",
+        title: "登录只是为了同步你的音乐库",
+        body: "登录后会同步歌单、红心和播客；不登录也可以搜索和播放，不会强制卡住你。",
+    },
+    GuideStep {
+        target: GuideTarget::Shelf,
+        kicker: "05 / VISUAL",
+        title: "进阶视觉都放在舞台周围",
+        body: "右侧 3D 歌单架和 DIY 玩家模式是进阶入口；先播放一首歌，再慢慢调视觉效果。",
+    },
+    GuideStep {
+        target: GuideTarget::Diy,
+        kicker: "06 / DIY",
+        title: "高级功能在 DIY 玩家模式",
+        body: "视觉控制台、上传/封面、自定义歌词、音质和更多面板都会在这里展开。",
+    },
+];
+
+const GUIDE_STEPS_DIY: [GuideStep; 6] = [
+    GuideStep {
+        target: GuideTarget::Diy,
+        kicker: "01 / DIY",
+        title: "DIY 玩家模式已展开",
+        body: "这里可以随时切回默认模式。DIY 模式会显示完整控制台、上传、视觉面板和高级调参。",
+    },
+    GuideStep {
+        target: GuideTarget::Search,
+        kicker: "02 / SEARCH",
+        title: "搜索源和导入入口会展开",
+        body: "顶部搜索支持更多来源切换，上传歌曲、封面等入口也会在 DIY 模式中显示。",
+    },
+    GuideStep {
+        target: GuideTarget::PlaylistPanel,
+        kicker: "03 / LIBRARY",
+        title: "左侧是完整歌单和队列",
+        body: "靠近左侧边缘可以打开歌单/队列面板，在这里管理队列、个人歌单和播客。",
+    },
+    GuideStep {
+        target: GuideTarget::FxPanel,
+        kicker: "04 / VISUAL LAB",
+        title: "右侧是视觉控制台",
+        body: "靠近右下角或点击视觉按钮，可以调节粒子、歌词、镜头、3D 歌单架和更多视觉参数。",
+    },
+    GuideStep {
+        target: GuideTarget::BottomBar,
+        kicker: "05 / CONTROLS",
+        title: "高级播放控制会补全",
+        body: "音质、播放顺序、收藏、歌词源和更多按钮会在 DIY 模式中完整显示。",
+    },
+    GuideStep {
+        target: GuideTarget::Shelf,
+        kicker: "06 / SHELF",
+        title: "3D 歌单架支持直接打开",
+        body: "右侧的 3D 歌单架会在靠近时半透明浮现，点击卡片可打开歌单，点卡片里的播放按钮可直接播放整张歌单。",
+    },
+];
+
+fn guide_target_rect(target: GuideTarget, full: Rect) -> Rect {
+    match target {
+        GuideTarget::Stage => {
+            let w = 620.0f32.min((full.width() - 72.0).max(260.0));
+            let h = 310.0f32.min((full.height() * 0.34).max(178.0));
+            Rect::from_min_size(
+                Pos2::new(full.center().x - w * 0.5, (full.height() * 0.32 - h * 0.5).max(116.0)),
+                Vec2::new(w, h),
+            )
+        }
+        GuideTarget::Search => {
+            let w = SEARCH_W.min(full.width() - 56.0);
+            Rect::from_min_size(
+                Pos2::new(full.center().x - w * 0.5, full.top() + 24.0),
+                Vec2::new(w, SEARCH_H),
+            )
+        }
+        GuideTarget::BottomBar => {
+            let w = 1080.0f32.min(full.width() - 56.0);
+            Rect::from_min_size(
+                Pos2::new(full.center().x - w * 0.5, full.bottom() - PLAYER_H - 16.0),
+                Vec2::new(w, PLAYER_H),
+            )
+        }
+        GuideTarget::User => {
+            let top = full.top() + TITLEBAR_H + 14.0;
+            let right = full.right() - 24.0;
+            Rect::from_min_size(Pos2::new(right - 176.0, top), Vec2::new(176.0, 38.0))
+        }
+        GuideTarget::Shelf => Rect::from_min_max(
+            Pos2::new(full.right() - 400.0, full.center().y - 330.0),
+            Pos2::new(full.right() - 16.0, full.center().y + 330.0),
+        ),
+        GuideTarget::Diy => {
+            let top = full.top();
+            let right = full.right() - 10.0;
+            let y = top + (TITLEBAR_H - 30.0) * 0.5;
+            let min_left = right - 38.0 * 3.0;
+            Rect::from_min_size(Pos2::new(min_left - 88.0, y), Vec2::new(78.0, 30.0))
+        }
+        GuideTarget::PlaylistPanel => Rect::from_min_size(
+            Pos2::new(full.left() + 32.0, full.top() + 78.0),
+            Vec2::new(340.0, (full.height() - 120.0).min(720.0)),
+        ),
+        GuideTarget::FxPanel => {
+            let w = 444.0f32.min(full.width() - 48.0);
+            let h = (full.height() - 132.0).min(650.0);
+            Rect::from_min_size(
+                Pos2::new(full.right() - w - 24.0, full.bottom() - 92.0 - h),
+                Vec2::new(w, h),
+            )
+        }
+    }
+}
+
+fn draw_guide(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, full: Rect) {
+    let Some(idx) = s.guide_step else {
+        return;
+    };
+    let steps: &[GuideStep] = if s.diy { &GUIDE_STEPS_DIY } else { &GUIDE_STEPS };
+    let idx = idx.min(steps.len() - 1);
+    let step = &steps[idx];
+    let target = guide_target_rect(step.target, full);
+    let pad = match step.target {
+        GuideTarget::Shelf => 14.0,
+        GuideTarget::BottomBar => 10.0,
+        _ => 8.0,
+    };
+    let ring = Rect::from_min_max(
+        Pos2::new((target.left() - pad).max(12.0), (target.top() - pad).max(12.0)),
+        Pos2::new(
+            (target.right() + pad).min(full.right() - 12.0),
+            (target.bottom() + pad).min(full.bottom() - 12.0),
+        ),
+    );
+    let radius = match step.target {
+        GuideTarget::Shelf => 28,
+        GuideTarget::BottomBar => 20,
+        _ => 16,
+    };
+
+    // Scrim: darken everything outside the ring (four bands).
+    let scrim = Color32::from_rgba_unmultiplied(3, 4, 6, 176);
+    painter.rect_filled(
+        Rect::from_min_max(full.min, Pos2::new(full.right(), ring.top())),
+        corner(0),
+        scrim,
+    );
+    painter.rect_filled(
+        Rect::from_min_max(Pos2::new(full.left(), ring.bottom()), full.max),
+        corner(0),
+        scrim,
+    );
+    painter.rect_filled(
+        Rect::from_min_max(Pos2::new(full.left(), ring.top()), Pos2::new(ring.left(), ring.bottom())),
+        corner(0),
+        scrim,
+    );
+    painter.rect_filled(
+        Rect::from_min_max(Pos2::new(ring.right(), ring.top()), Pos2::new(full.right(), ring.bottom())),
+        corner(0),
+        scrim,
+    );
+
+    // Spotlight ring: soft champagne glow + crisp inner stroke.
+    painter.rect_stroke(ring.expand(2.0), corner(radius + 2), Stroke::new(5.0, Color32::from_rgba_unmultiplied(244, 210, 138, 26)), StrokeKind::Outside);
+    painter.rect_stroke(ring, corner(radius), Stroke::new(1.6, Color32::from_rgba_unmultiplied(244, 210, 138, 190)), StrokeKind::Inside);
+
+    // Card geometry.
+    let card_w = 326.0f32.min(full.width() - 32.0);
+    let body_galley = painter.layout(
+        step.body.to_string(),
+        FontId::proportional(12.5),
+        Color32::from_rgba_unmultiplied(255, 255, 255, 168),
+        card_w - 36.0,
+    );
+    let card_h = 17.0 + 12.0 + 8.0 + 20.0 + 7.0 + body_galley.size().y + 11.0 + 30.0 + 12.0 + 28.0 + 15.0;
+    let mut card_left = ring.center().x - card_w * 0.5;
+    card_left = card_left.clamp(16.0, (full.width() - card_w - 16.0).max(16.0));
+    let below = ring.bottom() + 18.0;
+    let card_top = if below + card_h < full.bottom() - 16.0 {
+        below
+    } else {
+        (ring.top() - card_h - 18.0).max(16.0)
+    };
+    let card = Rect::from_min_size(Pos2::new(card_left, card_top), Vec2::new(card_w, card_h));
+
+    // Surface click advances (registered before the buttons so they win).
+    let surface = interact(ui, full, "guide-surface", Sense::click());
+    if surface.clicked() {
+        advance_guide(s, steps.len());
+    }
+
+    // Card glass.
+    for i in 0..4 {
+        painter.rect_filled(card.expand(i as f32 * 3.0 + 2.0), corner(14), black_a(9));
+    }
+    painter.rect_filled(card, corner(14), Color32::from_rgba_unmultiplied(18, 18, 22, 246));
+    painter.rect_stroke(card, corner(14), Stroke::new(1.0, Color32::from_rgba_unmultiplied(244, 210, 138, 46)), StrokeKind::Inside);
+    // Top accent line: pink -> champagne fade.
+    let accent = Rect::from_min_size(card.min, Vec2::new(card.width(), 1.5));
+    painter.rect_filled(Rect::from_min_max(accent.min, Pos2::new(accent.left() + card.width() * 0.55, accent.bottom())), corner(0), Color32::from_rgba_unmultiplied(255, 83, 103, 178));
+    painter.rect_filled(Rect::from_min_max(Pos2::new(accent.left() + card.width() * 0.55, accent.top()), Pos2::new(accent.right(), accent.bottom())), corner(0), Color32::from_rgba_unmultiplied(244, 210, 138, 130));
+
+    let mut y = card.top() + 17.0;
+    text_l(painter, Pos2::new(card.left() + 18.0, y), step.kicker, 10.0, Color32::from_rgba_unmultiplied(255, 83, 103, 200));
+    y += 20.0;
+    painter.text(
+        Pos2::new(card.left() + 18.0, y),
+        Align2::LEFT_TOP,
+        step.title,
+        FontId::proportional(16.0),
+        ink(),
+    );
+    y += 27.0;
+    painter.galley(Pos2::new(card.left() + 18.0, y), body_galley, Color32::WHITE);
+    y += painter.layout(step.body.to_string(), FontId::proportional(12.5), Color32::WHITE, card_w - 36.0).size().y;
+    y += 11.0;
+    // Hint strip.
+    let hint = Rect::from_min_size(Pos2::new(card.left() + 18.0, y), Vec2::new(card.width() - 36.0, 24.0));
+    painter.rect_filled(hint, corner(8), white_a(9));
+    let hint_text = if idx == steps.len() - 1 { "点击空白处完成引导" } else { "点击空白处也可以继续" };
+    text_l(painter, Pos2::new(hint.left() + 9.0, hint.center().y), hint_text, 9.5, muted());
+    y += 34.0;
+
+    // Actions: 跳过 | progress | 下一步/完成.
+    let skip = Rect::from_min_size(Pos2::new(card.left() + 18.0, y), Vec2::new(56.0, 28.0));
+    let skip_resp = interact(ui, skip, "guide-skip", Sense::click());
+    let skip_h = hover_anim(ui, &skip_resp, HOVER_FAST_S);
+    if skip_resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    painter.rect_filled(skip, corner(9), white_a((10.0 + 10.0 * skip_h) as u8));
+    text_c(painter, skip.center(), "跳过", 11.0, lerp_color(muted(), ink(), skip_h));
+    if skip_resp.clicked() {
+        close_guide(s);
+        return;
+    }
+
+    let next_label = if idx == steps.len() - 1 { "完成" } else { "下一步" };
+    let next = Rect::from_min_size(Pos2::new(card.right() - 18.0 - 84.0, y), Vec2::new(84.0, 28.0));
+    let next_resp = interact(ui, next, "guide-next", Sense::click());
+    let next_h = hover_anim(ui, &next_resp, HOVER_FAST_S);
+    if next_resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    painter.rect_filled(next, corner(9), lerp_color(Color32::from_rgba_unmultiplied(244, 210, 138, 216), Color32::from_rgb(244, 210, 138), next_h));
+    text_c(painter, next.center(), next_label, 11.0, Color32::from_rgb(24, 18, 8));
+    if next_resp.clicked() {
+        advance_guide(s, steps.len());
+        return;
+    }
+
+    text_r(
+        painter,
+        Pos2::new(next.left() - 10.0, next.center().y),
+        &format!("{} / {}", idx + 1, steps.len()),
+        10.0,
+        muted(),
+    );
+}
+
+fn advance_guide(s: &mut UiState, total: usize) {
+    match s.guide_step {
+        Some(idx) if idx + 1 < total => s.guide_step = Some(idx + 1),
+        Some(_) => close_guide(s),
+        None => {}
+    }
+}
+
+fn close_guide(s: &mut UiState) {
+    s.guide_step = None;
+    s.guide_seen = true;
 }

@@ -106,6 +106,8 @@ pub enum ProviderEvent {
         cover: Option<Vec<u8>>,
     },
     Lyric(String),
+    /// Cover image bytes for a track card (fetched by URL, cached by the UI).
+    Cover { url: String, bytes: Option<Vec<u8>> },
     QrCode(Vec<u8>),
     QrStatus(String),
     LoginOk,
@@ -130,6 +132,7 @@ enum ProviderCmd {
     Accounts,
     SwitchAccount { user_id: String },
     HotComment { track_id: String },
+    Cover { url: String },
     LoginQr,
     SetCookie(String),
 }
@@ -181,6 +184,13 @@ impl ProviderHandle {
         let _ = self.tx.send(ProviderCmd::Play {
             track,
             quality: quality.to_string(),
+        });
+    }
+
+    /// Downloads a cover image for a track card (home rows / search results).
+    pub fn cover(&self, url: &str) {
+        let _ = self.tx.send(ProviderCmd::Cover {
+            url: url.to_string(),
         });
     }
 
@@ -430,6 +440,15 @@ impl Netease {
                     if let Some(ev) = ev {
                         let _ = ev.send(ProviderEvent::Accounts(self.account_summaries()));
                     }
+                }
+            }
+            ProviderCmd::Cover { url } => {
+                let bytes = self
+                    .download_with(&url, "https://music.163.com/")
+                    .await
+                    .ok();
+                if let Some(ev) = ev {
+                    let _ = ev.send(ProviderEvent::Cover { url, bytes });
                 }
             }
             ProviderCmd::HotComment { track_id } => {

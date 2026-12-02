@@ -115,6 +115,9 @@ pub struct ShelfState {
     started: bool,
     wheel_accum: f32,
     drag_accum: f32,
+    /// Card-rail rect of the last drawn frame (the app uses it to keep the
+    /// scene wheel-zoom off the shelf).
+    pub last_rail: Rect,
 }
 
 impl Default for ShelfState {
@@ -141,10 +144,16 @@ impl ShelfState {
             started: false,
             wheel_accum: 0.0,
             drag_accum: 0.0,
+            last_rail: Rect::NOTHING,
         }
     }
 
     /// Open the shelf when closed, close it (and its detail) when open.
+    /// Current open-transition value (0 hidden .. 1 fully summoned).
+    pub fn open_mix(&self) -> f32 {
+        self.open_anim.value()
+    }
+
     pub fn toggle(&mut self) {
         if self.open {
             self.close();
@@ -289,6 +298,16 @@ pub fn draw(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut ShelfState, full
         Pos2::new(rail_left, cards_cy - rail_h * 0.5),
         Vec2::new(ANCHOR_X + 40.0, rail_h),
     );
+    s.last_rail = rail;
+
+    // Clicking outside the shelf dismisses it (unless pinned). Registered
+    // before the detail panel and cards so their own widgets win the click.
+    if s.open && !s.pinned {
+        let outside = interact(ui, full, "shelf-outside", Sense::click());
+        if outside.clicked() || outside.secondary_clicked() {
+            s.open = false;
+        }
+    }
 
     let detail_sel = s.detail.or(s.detail_cache);
     if s.detail_anim.value() > 0.01 {
@@ -569,6 +588,8 @@ fn draw_detail(
         Pos2::new(x, full.center().y - h * 0.5 - 6.0),
         Vec2::new(w, h),
     );
+    // Keep clicks on the detail panel from dismissing the whole shelf.
+    let _absorb = interact(ui, rect, "shelf-detail-absorb", Sense::click());
 
     for i in 0..4 {
         painter.rect_filled(

@@ -81,6 +81,16 @@ pub struct AppCore {
     /// The queue mirrors `provider_tracks` (daily mix), so an active-index
     /// change should ask the provider to play that track.
     queue_from_provider: bool,
+    /// Cover URLs already requested from the provider (dedupe; the UI asks
+    /// again every frame for every visible card).
+    cover_requested: std::collections::HashSet<String>,
+    /// The engine was paused by a progress-bar drag and should resume on
+    /// release (original `progressDragState.resumeAfterSeek`).
+    seek_resume: bool,
+    /// The end-of-track advance already fired for the current track.
+    end_handled: bool,
+    /// Wall clock at which the first-run visual guide may auto-open.
+    guide_auto_at: Option<f64>,
     /// Tracks behind the search overlay (kept apart from the queue so a
     /// background daily refresh cannot desync the rows).
     search_provider_tracks: Vec<mr_providers::Track>,
@@ -137,6 +147,7 @@ impl AppCore {
         ui.immersive = saved.immersive;
         ui.desktop_lyrics = saved.desktop_lyrics;
         ui.cuefield = saved.cuefield;
+        ui.guide_seen = saved.guide_seen;
         ui.fx = saved.fx;
         if saved.listen_today == persist::today() {
             ui.listen_today_secs = saved.listen_secs;
@@ -179,6 +190,10 @@ impl AppCore {
             current_bytes: None,
             cuefield: cuefield::CuefieldRuntime::default(),
             queue_from_provider: false,
+            cover_requested: std::collections::HashSet::new(),
+            seek_resume: false,
+            end_handled: false,
+            guide_auto_at: None,
             search_provider_tracks: Vec::new(),
             provider: Some(mr_providers::ProviderHandle::spawn(None)),
             provider_tracks: Vec::new(),
@@ -230,6 +245,7 @@ impl AppCore {
             immersive: self.ui.immersive,
             desktop_lyrics: self.ui.desktop_lyrics,
             cuefield: self.ui.cuefield,
+            guide_seen: self.ui.guide_seen,
             fx: self.ui.fx,
             listen_today: persist::today(),
             listen_secs: self.ui.listen_today_secs,
@@ -334,6 +350,7 @@ impl AppCore {
             now,
             beat_energy: audio.beat,
             opacity,
+            particle_rot: [self.particle_rot.0, self.particle_rot.1],
         }))
     }
 
@@ -358,7 +375,9 @@ impl AppCore {
             }) % 360) as f32
                 / 360.0,
             source: track.source.tag(),
+            cover_url: track.cover_url.clone(),
         };
+        self.end_handled = false;
         if self.ui.queue.is_empty() {
             self.ui.queue.push(demo);
             self.ui.active = 0;
@@ -751,15 +770,18 @@ impl AppCore {
             // 0.01). The orbit camera follows the accumulated target through a
             // per-frame lerp (0.10 / 0.07), which is what reads as the damped,
             // weighty feel.
+            // Original `isPointerOverUi`: drags that begin over a panel never
+            // spin the scene.
+            let over_ui = self.ui.pointer_over_ui;
             let dt_drag = self.last_frame_dt.clamp(1.0 / 120.0, 0.08);
             if drag.drag_started() {
                 self.drag_vx = 0.0;
                 self.drag_vy = 0.0;
-                self.orbit_rotating = true;
+                self.orbit_rotating = !over_ui;
                 self.orbit_recentering = false;
                 self.center_locked = false;
             }
-            if drag.dragged() {
+            if drag.dragged() && self.orbit_rotating {
                 self.orbit_recentering = false;
                 self.center_locked = false;
                 let d = drag.drag_delta();
@@ -773,7 +795,7 @@ impl AppCore {
             if drag.drag_stopped() {
                 self.orbit_rotating = false;
             }
-            if drag.double_clicked() {
+            if drag.double_clicked() && !over_ui {
                 // Recenter (original `recenterCamera`): locks the view at the
                 // baseline and returns with a distance-scaled exponential ease.
                 self.orbit_recentering = true;
@@ -788,11 +810,28 @@ impl AppCore {
             // egui's positive scroll means "up"; browser `deltaY` (the
             // original's input) is positive when scrolling down, so the sign
             // is flipped to keep wheel-down = zoom out.
+            // The wheel only zooms the scene when the pointer is over the
+            // canvas (original `isPointerOverUi` guard); scrolling the shelf,
+            // panels or search results must not touch the camera.
             let scroll = ui.input(|i| i.smooth_scroll_delta.y);
-            if scroll.abs() > 0.01 {
+            if scroll.abs() > 0.01 && !over_ui {
                 self.user_radius = (self.user_radius - scroll * 0.005).clamp(2.4, 14.0);
                 self.orbit_recentering = false;
                 self.center_locked = false;
+            }
+            // First-run visual guide (1.4 s after entering, signed-in and
+            // idle only, mirroring `maybeRunStartupVisualGuide`).
+            if let Some(at) = self.guide_auto_at {
+                if now >= at {
+                    self.guide_auto_at = None;
+                    if !self.ui.guide_seen
+                        && self.ui.guide_step.is_none()
+                        && self.ui.login_ok
+                        && !self.ui.playing
+                    {
+                        self.ui.guide_step = Some(0);
+                    }
+                }
             }
             self.handle_dropped_files(ui);
             self.sync_ui_from_audio();
@@ -885,6 +924,15 @@ impl AppCore {
                     SceneCallback::new(frame),
                 ));
             crate::ui::draw(ui, &mut self.ui);
+            // Fetch any newly visible card covers (deduped; failed URLs are
+            // retried only when the UI asks again after a cache eviction).
+            for url in std::mem::take(&mut self.ui.cover_requests) {
+                if self.cover_requested.insert(url.clone()) {
+                    if let Some(p) = &self.provider {
+                        p.cover(&url);
+                    }
+                }
+            }
             self.desktop_lyrics
                 .store(self.ui.desktop_lyrics, Ordering::Relaxed);
             self.apply_ui_to_audio();
@@ -951,6 +999,7 @@ impl AppCore {
                             }) % 360) as f32
                                 / 360.0,
                             source: t.source.tag(),
+                            cover_url: t.cover_url.clone(),
                         })
                         .collect();
                     self.ui.search_results = true;
@@ -1006,6 +1055,26 @@ impl AppCore {
                         }
                         Err(err) => {
                             self.ui.toast(format!("无法解码音频：{err}"));
+                        }
+                    }
+                }
+                mr_providers::ProviderEvent::Cover { url, bytes } => {
+                    if let Some(bytes) = bytes {
+                        if let Ok(img) = image::load_from_memory(&bytes) {
+                            let rgba = img.to_rgba8();
+                            let size = [rgba.width() as usize, rgba.height() as usize];
+                            let color = egui::ColorImage::from_rgba_unmultiplied(
+                                size,
+                                rgba.as_raw(),
+                            );
+                            self.ui.covers.insert(
+                                url,
+                                ctx.load_texture(
+                                    "mineradio-cover",
+                                    color,
+                                    egui::TextureOptions::LINEAR,
+                                ),
+                            );
                         }
                     }
                 }
@@ -1118,6 +1187,7 @@ impl AppCore {
                             }) % 360) as f32
                                 / 360.0,
                             source: t.source.tag(),
+                            cover_url: t.cover_url.clone(),
                         })
                         .collect();
                     if !tracks.is_empty() {
@@ -1481,6 +1551,7 @@ impl AppCore {
                 duration: 0,
                 hue,
                 source: "LOCAL",
+                cover_url: None,
             });
             paths.push(Some(path.clone()));
         }
@@ -1500,6 +1571,7 @@ impl AppCore {
         };
         match engine.load_file(path) {
             Ok(duration) => {
+                self.end_handled = false;
                 let mut title = path
                     .file_stem()
                     .map(|s| s.to_string_lossy().to_string())
@@ -1529,6 +1601,7 @@ impl AppCore {
                     duration: duration.max(1.0) as u32,
                     hue,
                     source: "LOCAL",
+                    cover_url: None,
                 };
                 if self.ui.queue.is_empty() {
                     self.ui.queue.push(demo);
@@ -1560,20 +1633,41 @@ impl AppCore {
         if !engine.has_track() {
             return;
         }
+        // Copy the engine snapshot out first so the immutable borrow ends
+        // before the UI-side bookkeeping (auto-advance needs &mut self).
         let duration = engine.duration();
-        if duration > 0.0 {
-            self.ui.progress = (engine.position() / duration).clamp(0.0, 1.0) as f32;
-            if !self.ui.queue.is_empty() {
-                let idx = self.ui.active.min(self.ui.queue.len() - 1);
-                self.ui.queue[idx].duration = duration.max(1.0) as u32;
+        let position = engine.position();
+        let playing = engine.is_playing();
+        let volume = engine.volume();
+        // While the progress bar is being scrubbed the audio is paused and
+        // the UI owns `progress` / `playing`; syncing would fight the drag.
+        if !self.ui.seek_drag {
+            if duration > 0.0 {
+                self.ui.progress = (position / duration).clamp(0.0, 1.0) as f32;
+                if !self.ui.queue.is_empty() {
+                    let idx = self.ui.active.min(self.ui.queue.len() - 1);
+                    self.ui.queue[idx].duration = duration.max(1.0) as u32;
+                }
             }
+            self.ui.playing = playing;
         }
-        self.ui.playing = engine.is_playing();
-        self.ui.volume = engine.volume();
+        // End-of-track advance (original `audio.onended`): single repeat
+        // replays, otherwise the queue moves on (loop wraps, shuffle picks
+        // a different row). The guard stops the parked deck from firing the
+        // advance every frame until the next track actually loads.
+        if !self.ui.seek_drag && playing && duration > 1.0 && position >= duration - 0.08 {
+            if !self.end_handled {
+                self.end_handled = true;
+                self.handle_track_end();
+            }
+        } else if position < duration - 0.5 {
+            self.end_handled = false;
+        }
+        self.ui.volume = volume;
         // Listening stats: accumulate played seconds each frame while audio
         // is actually rendering (matches the original "listened >= max(5s,
         // 80%/50%)" eligibility spirit in-session).
-        if engine.is_playing() {
+        if playing {
             self.listen_frame_secs += self.last_frame_dt;
             if self.listen_frame_secs >= 1.0 {
                 self.ui.listen_today_secs += self.listen_frame_secs as u32;
@@ -1631,9 +1725,22 @@ impl AppCore {
             return;
         }
         engine.set_volume(self.ui.volume);
+        if self.ui.seek_drag {
+            // Scrubbing: silence immediately, remember whether to resume.
+            if engine.is_playing() {
+                engine.pause();
+                self.seek_resume = true;
+            }
+            return;
+        }
         if self.ui.seek_active {
             engine.set_position_fraction(self.ui.progress);
             self.ui.seek_active = false;
+            if self.seek_resume {
+                self.seek_resume = false;
+                self.ui.playing = true;
+                engine.play();
+            }
         }
         if self.ui.playing && !engine.is_playing() {
             engine.play();
@@ -1642,10 +1749,53 @@ impl AppCore {
         }
     }
 
+    /// Advances after the deck reached the end of the track
+    /// (original `audio.onended` handler): single mode replays, shuffle
+    /// jumps to a random other row, loop goes to the next track.
+    fn handle_track_end(&mut self) {
+        let Some(engine) = self.audio.as_ref() else {
+            return;
+        };
+        if self.ui.queue.len() <= 1 {
+            engine.seek(0.0);
+            engine.play();
+            self.ui.progress = 0.0;
+            self.end_handled = false;
+            return;
+        }
+        match self.ui.play_mode {
+            2 => {
+                engine.seek(0.0);
+                engine.play();
+                self.ui.progress = 0.0;
+                self.end_handled = false;
+            }
+            1 => {
+                let n = self.ui.queue.len();
+                let seed = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.subsec_nanos() as usize)
+                    .unwrap_or(1);
+                let mut next = seed % n;
+                if next == self.ui.active {
+                    next = (next + 1) % n;
+                }
+                self.ui.active = next;
+                self.ui.progress = 0.0;
+                self.ui.playing = true;
+                self.ui.home = false;
+            }
+            _ => {
+                self.ui.next_track();
+            }
+        }
+    }
+
     fn enter_main(&mut self, now: f64) {
         if !self.entered {
             self.entered = true;
             self.main_start = Some(now);
+            self.guide_auto_at = Some(now + 1.4);
             self.enter_time = Some(now);
             self.ui.play_entrance();
             // A check that finished during the splash was held back so the
@@ -1934,7 +2084,7 @@ impl EframeApp {
         // Pull the account profile (when signed in) and the daily mix so the
         // shell starts with live data instead of the demo placeholders.
         core.startup_refresh();
-        let tray = tray_tray::TrayUi::new();
+        let tray = tray_tray::TrayUi::new(cc.egui_ctx.clone());
         Ok(Self {
             core,
             tray,
@@ -1949,15 +2099,17 @@ impl eframe::App for EframeApp {
         // original's "close to tray" behaviour); the tray's 退出 entry really
         // quits.
         if ui.input(|i| i.viewport().close_requested()) && self.tray.is_some() {
-            // With a tray available, closing hides the window and keeps the
-            // process running in the background (tray 退出 really quits).
-            // Without a tray the close proceeds so the app can never become
-            // unreachable.
+            // With a tray available, closing hides the window (unmapped, so it
+            // leaves the taskbar — not a minimize) and keeps the process
+            // running; the tray 退出 entry really quits. Without a tray the
+            // close proceeds so the app can never become unreachable.
             ui.ctx().send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.core.persist_now();
             self.window_visible = false;
+            if let Some(tray) = &self.tray {
+                tray.set_window_visible(false);
+            }
             ui.ctx().send_viewport_cmd(egui::ViewportCommand::Visible(false));
-            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Minimized(true));
         }
         self.core.ui(ui);
         // Feed the client rect to the persistence layer and flush settings at
@@ -2026,14 +2178,17 @@ mod tray_tray {
         /// Play/pause entry; its label mirrors the playback state.
         play_item: MenuItem,
         last_playing: bool,
-        toggle_window: Arc<AtomicBool>,
+        /// Shared with the menu thread: it flips this and drives the window
+        /// visibility commands itself, so 显示/隐藏 also works while the
+        /// window is hidden and egui is not producing frames.
+        window_visible: Arc<AtomicBool>,
         play_pause: Arc<AtomicBool>,
         desktop_lyrics: Arc<AtomicBool>,
         quit: Arc<AtomicBool>,
     }
 
     impl TrayUi {
-        pub fn new() -> Option<Self> {
+        pub fn new(ctx: egui::Context) -> Option<Self> {
             let img = image::load_from_memory(ICON_PNG).ok()?;
             let rgba = img.to_rgba8();
             let (w, h) = (rgba.width(), rgba.height());
@@ -2065,11 +2220,11 @@ mod tray_tray {
                 .build()
                 .ok()?;
 
-            let toggle_flag = Arc::new(AtomicBool::new(false));
+            let window_visible = Arc::new(AtomicBool::new(true));
             let play_flag = Arc::new(AtomicBool::new(false));
             let lyrics_flag = Arc::new(AtomicBool::new(false));
             let quit_flag = Arc::new(AtomicBool::new(false));
-            let toggle_thread = Arc::clone(&toggle_flag);
+            let visible_thread = Arc::clone(&window_visible);
             let play_thread = Arc::clone(&play_flag);
             let lyrics_thread = Arc::clone(&lyrics_flag);
             let quit_thread = Arc::clone(&quit_flag);
@@ -2077,12 +2232,35 @@ mod tray_tray {
                 loop {
                     for event in MenuEvent::receiver().try_iter() {
                         match event.id.0.as_str() {
-                            ID_TOGGLE_WINDOW => toggle_thread.store(true, Ordering::Relaxed),
+                            ID_TOGGLE_WINDOW => {
+                                // Drive visibility from this thread: with
+                                // the window unmapped egui stops repainting,
+                                // so a UI-thread flag would never be seen.
+                                let show = !visible_thread.load(Ordering::Relaxed);
+                                visible_thread.store(show, Ordering::Relaxed);
+                                if show {
+                                    ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                                    ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+                                    ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                                } else {
+                                    ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+                                }
+                            }
                             ID_PLAY_PAUSE => play_thread.store(true, Ordering::Relaxed),
                             ID_DESKTOP_LYRICS => lyrics_thread.store(true, Ordering::Relaxed),
-                            ID_QUIT => quit_thread.store(true, Ordering::Relaxed),
+                            ID_QUIT => {
+                                quit_thread.store(true, Ordering::Relaxed);
+                                // Settings are flushed when the window hides
+                                // and every 2 s while visible; guarantee the
+                                // exit even if the UI loop is asleep.
+                                ctx.request_repaint();
+                                std::thread::sleep(std::time::Duration::from_millis(900));
+                                std::process::exit(0);
+                            }
                             _ => {}
                         }
+                        // Wake the event loop for the remaining flags.
+                        ctx.request_repaint();
                     }
                     std::thread::sleep(std::time::Duration::from_millis(120));
                 }
@@ -2092,11 +2270,17 @@ mod tray_tray {
                 _tray: tray,
                 play_item: play,
                 last_playing: false,
-                toggle_window: toggle_flag,
+                window_visible,
                 play_pause: play_flag,
                 desktop_lyrics: lyrics_flag,
                 quit: quit_flag,
             })
+        }
+
+        /// Mirrors the window-visibility state into the shared flag the menu
+        /// thread reads (the close button hides the window without the menu).
+        pub fn set_window_visible(&self, visible: bool) {
+            self.window_visible.store(visible, Ordering::Relaxed);
         }
 
         /// Drain tray actions into the app and keep the play/pause label in
@@ -2112,19 +2296,10 @@ mod tray_tray {
                 core.persist_now();
                 std::process::exit(0);
             }
-            if self.toggle_window.swap(false, Ordering::Relaxed) {
-                *window_visible = !*window_visible;
-                if *window_visible {
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
-                } else {
-                    // Wayland cannot always unmap a window; minimizing keeps
-                    // the app running in the background on both backends.
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
-                }
-            }
+            // 显示/隐藏 is driven by the menu thread (it can act while the
+            // window is unmapped); mirror its state so the hidden-window
+            // repaint tick below stays in sync.
+            *window_visible = self.window_visible.load(Ordering::Relaxed);
             if self.play_pause.swap(false, Ordering::Relaxed) {
                 core.toggle_play_pause();
             }

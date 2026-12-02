@@ -30,6 +30,8 @@ pub struct PersistedState {
     pub desktop_lyrics: bool,
     /// Cuefield automix toggle.
     pub cuefield: bool,
+    /// The visual guide was completed or skipped once.
+    pub guide_seen: bool,
     /// FX console scene knobs.
     pub fx: FxSettings,
     /// Local calendar day (`YYYY-MM-DD`) the listening stats belong to.
@@ -53,6 +55,7 @@ impl Default for PersistedState {
             immersive: false,
             desktop_lyrics: false,
             cuefield: false,
+            guide_seen: false,
             fx: FxSettings::default(),
             listen_today: String::new(),
             listen_secs: 0,

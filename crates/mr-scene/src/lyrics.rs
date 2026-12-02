@@ -53,6 +53,9 @@ pub struct LyricPayload {
     pub beat_energy: f32,
     /// 0..1 stage fade (original lyric-stage GSAP fade-in/out).
     pub opacity: f32,
+    /// Particle-group rotation (original `stageLyrics.group.quaternion`
+    /// copies the particles world quaternion), radians, Euler XYZ.
+    pub particle_rot: [f32; 2],
 }
 
 // -- layout constants (world units, original stage proportions) -------------
@@ -642,12 +645,17 @@ impl LyricStage {
                 0.0
             };
             let scale = if is_current { 1.0 + beat * 0.012 } else { 1.0 };
-            u.model = Mat4::from_scale_rotation_translation(
+            // The original lyric group copies the particle world quaternion
+            // (Three.js Euler 'XYZ': R = Rx * Ry), so the whole stage tilts
+            // with the drag-spun dot matrix.
+            let rot = glam::Quat::from_rotation_x(payload.particle_rot[0])
+                * glam::Quat::from_rotation_y(payload.particle_rot[1]);
+            let local = Mat4::from_scale_rotation_translation(
                 glam::Vec3::new(world_w * scale, world_h * scale, 1.0),
                 glam::Quat::IDENTITY,
                 glam::Vec3::new(0.0, y + bob, Z_STAGE),
-            )
-            .to_cols_array_2d();
+            );
+            u.model = (Mat4::from_quat(rot) * local).to_cols_array_2d();
             u.base_color = [primary[0], primary[1], primary[2], 1.0];
             u.hi_color = [
                 (primary[0] + 0.10).min(1.0),

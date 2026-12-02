@@ -99,14 +99,14 @@ jobs:
         run: |
           LOCK=""
           [ -f Cargo.lock ] && LOCK="--locked"
-          cargo build --release -p mr-app -p mr-shot $LOCK
+          cargo build --release -p mr-app $LOCK
 
       - name: package (linux)
         if: matrix.pkg == 'tar.gz'
         shell: bash
         run: |
           mkdir -p dist pkg
-          cp target/release/mineradio target/release/mr-shot pkg/
+          cp target/release/mineradio pkg/
           cp assets/mineradio.desktop pkg/ 2>/dev/null || true
           cp assets/icon.png pkg/mineradio.png 2>/dev/null || true
           cp LICENSE NOTICE.md README.md pkg/ 2>/dev/null || true
@@ -118,7 +118,7 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force dist | Out-Null
           Compress-Archive -Force `
-            -Path target/release/mineradio.exe, target/release/mr-shot.exe, `
+            -Path target/release/mineradio.exe, `
                   LICENSE, NOTICE.md, README.md `
             -DestinationPath "dist/RustRadio-${{ matrix.name }}.zip"
 
