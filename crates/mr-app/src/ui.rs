@@ -711,7 +711,7 @@ pub fn draw(ui: &mut egui::Ui, s: &mut UiState) {
     // `10-shell/01-viewport-resize-shortcuts.js`): Space play/pause,
     // ←/→ prev/next, ↑/↓ volume ±0.05, F fullscreen, L lyrics, I immersive,
     // Home back to the dashboard. Suppressed while a text field has focus.
-    if !ui.ctx().wants_keyboard_input() {
+    if !ui.ctx().memory(|m| m.focused().is_some()) {
         let keys = ui.input(|i| {
             (
                 i.key_pressed(egui::Key::Space),
