@@ -731,6 +731,26 @@ pub fn draw(ui: &mut egui::Ui, s: &mut UiState) {
         draw_home(ui, &p, s, home_full, home_enabled);
     }
 
+    // Idle hint on the empty stage (original `#hint`): centred, faint,
+    // letterspaced; fades out once playback starts.
+    if !s.home && !s.playing {
+        let a = (1.0 - s.player_mix.value() * 0.0).clamp(0.0, 1.0);
+        text_c(
+            &painter,
+            Pos2::new(full.center().x, full.center().y + 180.0),
+            "M I N E R A D I O",
+            13.0,
+            Color32::from_rgba_unmultiplied(255, 255, 255, (46.0 * a) as u8),
+        );
+        text_c(
+            &painter,
+            Pos2::new(full.center().x, full.center().y + 204.0),
+            "搜索一首歌，开始你的视觉电台",
+            10.0,
+            Color32::from_rgba_unmultiplied(255, 255, 255, (26.0 * a) as u8),
+        );
+    }
+
     let lyrics_stage = s.lyric_stage_mix.value();
     if !s.lyrics_3d_active && !s.lyrics.is_empty() && lyrics_stage > 0.01 {
         let p = painter_alpha(&painter, lyrics_stage);
@@ -1939,10 +1959,12 @@ fn draw_home_hero(
     // Current cover art on the hero's right side (the original home shows the
     // playing cover prominently).
     let cover_side = 196.0f32.min(rect.height() * 0.54);
+    // `home-visual-drift`: gentle 8.8 s vertical drift.
+    let drift = -5.0 * (0.5 + 0.5 * (s.now as f32 * std::f32::consts::TAU / 8.8).sin());
     let cover = Rect::from_center_size(
         Pos2::new(
             rect.right() - cover_side * 0.5 - 30.0,
-            rect.top() + rect.height() * 0.40,
+            rect.top() + rect.height() * 0.40 + drift,
         ),
         Vec2::splat(cover_side),
     );
@@ -2313,12 +2335,16 @@ fn draw_entry_card(
     text_l(painter, Pos2::new(rect.left() + 16.0, rect.bottom() - 22.0), sub, 9.5, muted());
     let ic = Rect::from_min_size(Pos2::new(rect.right() - 96.0, rect.center().y - 22.0), Vec2::new(64.0, 44.0));
     for i in 0..4 {
-        let h = 10.0 + ((icon as f32 * 7.0 + i as f32 * 11.0) % 26.0);
+        // `home-eq-rise`: each bar swells 0.68 -> 1 on a 1.8 s cycle, offset
+        // per bar so the group ripples.
+        let phase = s.now as f32 * (std::f32::consts::TAU / 1.8) + i as f32 * 0.9;
+        let rise = 0.68 + 0.32 * (0.5 + 0.5 * phase.sin());
+        let h = (10.0 + ((icon as f32 * 7.0 + i as f32 * 11.0) % 26.0)) * rise;
         let x = ic.left() + i as f32 * 15.0;
         painter.rect_filled(
             Rect::from_min_max(Pos2::new(x, ic.bottom() - h), Pos2::new(x + 8.0, ic.bottom())),
             corner(2),
-            white_a(40 + i as u8 * 18),
+            white_a(((40.0 + i as f32 * 18.0) * (0.66 + 0.34 * rise)) as u8),
         );
     }
     let c = Pos2::new(rect.right() - 22.0, rect.center().y);
