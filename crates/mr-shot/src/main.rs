@@ -167,6 +167,21 @@ async fn run() -> Result<()> {
             // down the cover-flow.
             app.ui.shelf.center = 2.0;
         }
+        "guide" => {
+            // First-run spotlight tour over the player stage.
+            app.seed_demo_queue();
+            app.force_main();
+            app.ui.home = false;
+            app.ui.playing = true;
+            app.ui.guide_step = Some(1);
+        }
+        "guide-shelf" => {
+            app.seed_demo_queue();
+            app.force_main();
+            app.ui.home = false;
+            app.ui.playing = true;
+            app.ui.guide_step = Some(4);
+        }
         "skull" => {
             app.seed_demo_queue();
             app.force_main();

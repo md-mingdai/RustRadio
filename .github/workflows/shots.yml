@@ -78,6 +78,12 @@ jobs:
           cargo run --release --locked -p mr-shot -- \
             --scenario search --size 1600x900 --time 4.5 \
             --out out/search-4.5.png
+          cargo run --release --locked -p mr-shot -- \
+            --scenario guide --size 1600x900 --time 3.2 \
+            --out out/guide-3.2.png
+          cargo run --release --locked -p mr-shot -- \
+            --scenario guide-shelf --size 1600x900 --time 3.2 \
+            --out out/guide-shelf-3.2.png
 
       - uses: actions/upload-artifact@v4
         if: always()
