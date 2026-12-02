@@ -246,7 +246,9 @@ impl AppCore {
             current_provider: None,
             cover_rev: 1,
             local_paths: vec![None; 5],
-            last_active: 0,
+            // Seeded to the restored row so the splash does not immediately
+            // resolve a provider play before the main stage opens.
+            last_active: ui.active,
             beat_cam: mr_scene::BeatCamera::default(),
             enter_time: None,
             cover_changed_at: None,
