@@ -2355,29 +2355,33 @@ fn draw_player(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, full
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         }
         if is_play {
-            // Play button: 1.0 -> 1.06 on hover, 0.96 while held.
+            // Original #play-btn: 58px glass circle (dark, inner white rim,
+            // accent glow on hover), -1px + 1.012 scale on hover, .965 held.
             let press = press_amount(ui, &resp);
-            let scale = 1.0 + 0.06 * h - 0.10 * press;
+            let scale = 1.0 + 0.012 * h - 0.035 * press;
             let radius = sz * 0.5 * scale;
+            let center = r.center() + Vec2::new(0.0, -1.0 * h);
             if h > 0.005 {
-                painter.circle_filled(r.center(), radius + 5.0 * h, white_a((22.0 * h) as u8));
+                painter.circle_filled(center, radius + 6.0 * h, Color32::from_rgba_unmultiplied(0, 245, 212, (13.0 * h) as u8));
             }
-            painter.circle_filled(r.center(), radius, lerp_color(white_a(238), Color32::WHITE, h));
-            let col = Color32::from_rgb(10, 12, 14);
+            painter.circle_filled(center, radius, Color32::from_rgba_unmultiplied(255, 255, 255, (10.0 + 6.0 * h) as u8));
+            painter.circle_stroke(center, radius - 1.0, Stroke::new(1.0, white_a((88.0 + 20.0 * h) as u8)));
+            painter.circle_stroke(center, radius - 5.0, Stroke::new(3.0, white_a((22.0 + 8.0 * h) as u8)));
+            let col = white_a(245);
             let gs = 0.92 + 0.08 * scale;
             if s.playing {
                 painter.rect_filled(
-                    Rect::from_center_size(r.center() + Vec2::new(-4.0 * gs, 0.0), Vec2::new(3.0, 14.0 * gs)),
+                    Rect::from_center_size(center + Vec2::new(-5.0 * gs, 0.0), Vec2::new(4.0, 16.0 * gs)),
                     corner(1),
                     col,
                 );
                 painter.rect_filled(
-                    Rect::from_center_size(r.center() + Vec2::new(4.0 * gs, 0.0), Vec2::new(3.0, 14.0 * gs)),
+                    Rect::from_center_size(center + Vec2::new(5.0 * gs, 0.0), Vec2::new(4.0, 16.0 * gs)),
                     corner(1),
                     col,
                 );
             } else {
-                let c = r.center() + Vec2::new(1.5 * gs, 0.0);
+                let c = center + Vec2::new(1.5 * gs, 0.0);
                 painter.add(egui::Shape::convex_polygon(
                     vec![
                         c + Vec2::new(-4.0 * gs, -6.0 * gs),
