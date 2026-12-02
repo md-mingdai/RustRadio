@@ -193,8 +193,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # Only the packaged app artifacts belong on the release page; the
+      # screenshots artifact is a CI preview and must not be published.
       - uses: actions/download-artifact@v4
         with:
+          pattern: app-*
           path: artifacts
           merge-multiple: true
 
