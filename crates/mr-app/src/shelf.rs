@@ -780,14 +780,23 @@ fn draw_detail(
         },
     );
 
-    // Six demo rows.
+    // Six demo rows, staggered in from the detail-open clock (original
+    // `rowDuration .72s expo.out` with `absD * 0.040` per-row delay).
+    let detail_age = s.detail_anim.elapsed();
     let mut y = play.bottom() + 14.0;
     for (i, track) in DEMO_TRACKS.iter().enumerate() {
         let (title, artist, dur) = *track;
+        let rt = if s.detail_anim.is_running() {
+            ((detail_age - i as f32 * 0.040) / 0.72).clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+        let row_st = anim::ease_out_expo(rt);
         let row = Rect::from_min_size(
-            Pos2::new(rect.left() + 10.0, y),
+            Pos2::new(rect.left() + 10.0, y + 14.0 * (1.0 - row_st)),
             Vec2::new(rect.width() - 20.0, 48.0),
         );
+        let row_a = a * (0.25 + 0.75 * row_st);
         if row.bottom() > rect.bottom() - 34.0 {
             break;
         }
@@ -795,7 +804,7 @@ fn draw_detail(
         let active = s.preview_playing && s.selected_track == Some(i);
         let row_h = hover_amount(ui, &rr, ROW_HOVER_S);
         if row_h > 0.005 {
-            painter.rect_filled(row, corner(12), white_a((12.0 * a * row_h) as u8));
+            painter.rect_filled(row, corner(12), white_a((12.0 * row_a * row_h) as u8));
         }
         if active {
             painter.rect_filled(
