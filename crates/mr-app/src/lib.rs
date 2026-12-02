@@ -677,8 +677,21 @@ impl AppCore {
                         let full = ui.max_rect();
                         let painter = ui.painter();
                         let center = full.center();
-                        let font = FontId::proportional(44.0);
-                        let pos = Pos2::new(center.x, center.y - 6.0);
+                        // Line-change entrance (original desktop `lyr-in`
+                        // 820ms: rise 32px, scale .78 -> 1) + a slow bob.
+                        let now = ui.input(|i| i.time);
+                        let key = egui::Id::new(("desktop-lyric-line", &current));
+                        let t_in = ui.ctx().animate_bool_with_time_and_easing(
+                            key,
+                            true,
+                            0.82,
+                            anim::ease_out_cubic,
+                        );
+                        let enter = 0.78 + 0.22 * t_in;
+                        let bob_y = (now as f32 * 0.9).sin() * 3.0;
+                        let dy = 32.0 * (1.0 - t_in) + bob_y;
+                        let font = FontId::proportional(44.0 * enter);
+                        let pos = Pos2::new(center.x, center.y - 6.0 + dy);
                         // shadow / glow
                         for (dx, dy, a) in [(-1.2, 1.6, 140), (1.2, 1.6, 120), (0.0, 2.4, 150)] {
                             painter.text(
@@ -694,7 +707,7 @@ impl AppCore {
                             Align2::CENTER_CENTER,
                             &current,
                             font.clone(),
-                            Color32::from_rgba_unmultiplied(255, 255, 255, 245),
+                            Color32::from_rgba_unmultiplied(255, 255, 255, (245.0 * t_in) as u8),
                         );
                         // karaoke sweep, clipped to the text width
                         let text_rect = painter.text(
