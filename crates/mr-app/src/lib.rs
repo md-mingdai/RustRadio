@@ -939,6 +939,9 @@ impl AppCore {
             self.handle_ui_actions();
             self.poll_hotkeys();
             if let Some(enter_at) = self.enter_time {
+                // Window-restore entrance (original `desktop-window-restore`,
+                // .26s cubic-bezier(.16,.9,.28,1)): a short scale + lift that
+                // settles into the stage, layered over the splash fade.
                 let k = ((now - enter_at) / 0.62).clamp(0.0, 1.0) as f32;
                 if k < 1.0 {
                     ui.painter().rect_filled(

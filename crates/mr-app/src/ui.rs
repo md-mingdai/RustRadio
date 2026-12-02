@@ -1949,22 +1949,23 @@ fn draw_home_hero(
         12.0,
         white_a(170),
     );
+    // Clock stays left of the cover (hero is narrow), 52px.
     painter.text(
-        Pos2::new(rect.left() + 26.0, rect.top() + 92.0),
+        Pos2::new(rect.left() + 26.0, rect.top() + 84.0),
         Align2::LEFT_TOP,
         time,
-        FontId::proportional(64.0),
+        FontId::proportional(52.0),
         ink(),
     );
-    // Current cover art on the hero's right side (the original home shows the
-    // playing cover prominently).
-    let cover_side = 196.0f32.min(rect.height() * 0.54);
+    // Current cover art, top-right of the hero. The quote starts below it so
+    // the two never overlap (the hero is narrow, ~1/3 of the window).
+    let cover_side = 150.0f32.min(rect.width() * 0.46);
     // `home-visual-drift`: gentle 8.8 s vertical drift.
-    let drift = -5.0 * (0.5 + 0.5 * (s.now as f32 * std::f32::consts::TAU / 8.8).sin());
+    let drift = -4.0 * (0.5 + 0.5 * (s.now as f32 * std::f32::consts::TAU / 8.8).sin());
     let cover = Rect::from_center_size(
         Pos2::new(
-            rect.right() - cover_side * 0.5 - 30.0,
-            rect.top() + rect.height() * 0.40 + drift,
+            rect.right() - cover_side * 0.5 - 26.0,
+            rect.top() + 104.0 + cover_side * 0.5 + drift,
         ),
         Vec2::splat(cover_side),
     );
@@ -1982,15 +1983,12 @@ fn draw_home_hero(
         cover_art(painter, cover, s.active_track().hue, 18);
     }
 
-    let quote_y = rect.top() + 186.0;
-    // Long comments (real hot comments can be paragraphs) wrap inside the
-    // hero instead of running across the whole window.
-    // Wrap inside the space left of the cover art so the quote never runs
-    // under it or out of the card.
-    let wrap_w = (rect.width() - cover_side - 76.0).max(180.0);
+    // Quote sits under the clock + cover, full hero width.
+    let quote_y = cover.bottom() + 22.0;
+    let wrap_w = (rect.width() - 56.0).max(180.0);
     let galley = painter.layout(
         format!("“{}”", q.0),
-        FontId::proportional(26.0),
+        FontId::proportional(20.0),
         ink(),
         wrap_w,
     );
