@@ -189,6 +189,8 @@ pub struct UiState {
     pub fx_open: bool,
     /// The console was pinned open by a fab click (survives pointer leave).
     pub fx_pinned: bool,
+    /// Clock the mini queue opened (row stagger anchor).
+    pub mini_queue_at: f64,
     pub playlist_tab: usize,
     pub fx_tab: usize,
     pub selected_preset: u32,
@@ -292,6 +294,8 @@ pub struct UiState {
     pub account_switch_request: Option<String>,
     /// Fractional row offset of the search result list.
     pub search_scroll: f32,
+    /// Target of the eased search scroll.
+    pub search_scroll_target: f32,
     /// The in-flight daily fetch is a silent background refresh (startup):
     /// results load into the queue without opening the search overlay.
     pub daily_quiet: bool,
@@ -375,6 +379,7 @@ impl UiState {
             playlist_open: false,
             fx_open: false,
             fx_pinned: false,
+            mini_queue_at: 0.0,
             playlist_tab: 0,
             fx_tab: 0,
             selected_preset: 0,
@@ -437,6 +442,7 @@ impl UiState {
             accounts: Vec::new(),
             account_switch_request: None,
             search_scroll: 0.0,
+            search_scroll_target: 0.0,
             daily_quiet: false,
             account_announced: false,
             search_tracks: Vec::new(),
@@ -1567,8 +1573,18 @@ fn draw_search_results(
     if rect.contains(ui.input(|i| i.pointer.hover_pos()).unwrap_or(Pos2::new(-1.0, -1.0))) {
         let dy = ui.input(|i| i.smooth_scroll_delta.y);
         if dy.abs() > 0.01 {
-            s.search_scroll = (s.search_scroll - dy * 0.01).clamp(0.0, max_scroll);
+            // Wheel moves the target; the view eases after it (original
+            // `gsap.to(scrollTop, .24s power2.out)`).
+            s.search_scroll_target =
+                (s.search_scroll_target - dy * 0.012).clamp(0.0, max_scroll);
         }
+    }
+    s.search_scroll_target = s.search_scroll_target.clamp(0.0, max_scroll);
+    let dt = anim::frame_dt(ui);
+    let k = 1.0 - (-dt / 0.24 * 2.4).exp();
+    s.search_scroll += (s.search_scroll_target - s.search_scroll) * k;
+    if (s.search_scroll_target - s.search_scroll).abs() < 0.002 {
+        s.search_scroll = s.search_scroll_target;
     }
     s.search_scroll = s.search_scroll.clamp(0.0, max_scroll);
     let start = s.search_scroll.floor() as usize;
@@ -2734,6 +2750,9 @@ fn draw_player(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, full
                 }
                 if resp.clicked() {
                     s.mini_queue_open = !s.mini_queue_open;
+                    if s.mini_queue_open {
+                        s.mini_queue_at = s.now;
+                    }
                 }
             }
             _ => {}
@@ -2752,9 +2771,14 @@ fn draw_player(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, full
         let mq_w = 420.0f32.min(full.width() - 32.0);
         let rows = 8.0f32;
         let mq_h = (s.queue.len() as f32 * 34.0 + 52.0).clamp(120.0, rows * 34.0 + 52.0);
-        let mq = Rect::from_min_size(
-            Pos2::new(rect.right() - mq_w, rect.top() - 14.0 - mq_h + 12.0 * (1.0 - mq_anim)),
+        let mq_scale = 0.98 + 0.02 * mq_anim;
+        let mq_base = Rect::from_min_size(
+            Pos2::new(rect.right() - mq_w, rect.top() - 14.0 - mq_h),
             Vec2::new(mq_w, mq_h),
+        );
+        let mq = Rect::from_center_size(
+            mq_base.center() + Vec2::new(0.0, 12.0 * (1.0 - mq_anim)),
+            mq_base.size() * mq_scale,
         );
         let p = &painter_alpha(painter, mq_anim);
         // Non-blocking outside click: the rest of the UI keeps working while
@@ -2782,9 +2806,18 @@ fn draw_player(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, full
             s.mini_queue_open = false;
         }
         text_c(p, close.center(), "×", 14.0, lerp_color(muted(), ink(), hover_amount(ui, &close_resp)));
+        let mq_open_at = s.mini_queue_at;
         let mut y = mq.top() + 44.0;
         for (i, t) in s.queue.iter().take(8).enumerate() {
-            let row = Rect::from_min_size(Pos2::new(mq.left() + 8.0, y), Vec2::new(mq.width() - 16.0, 30.0));
+            // Rows stagger (original `animateListItems(y:6, stagger:.010,
+            // .20s, limit 16)`).
+            let age = (s.now - mq_open_at).max(0.0) as f32;
+            let t_in = ((age - i as f32 * 0.010) / 0.20).clamp(0.0, 1.0);
+            let st = anim::ease_out_cubic(t_in);
+            let row = Rect::from_min_size(
+                Pos2::new(mq.left() + 8.0, y + 6.0 * (1.0 - st)),
+                Vec2::new(mq.width() - 16.0, 30.0),
+            );
             if row.bottom() > mq.bottom() - 6.0 {
                 break;
             }

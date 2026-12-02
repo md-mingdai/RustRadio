@@ -984,6 +984,7 @@ impl AppCore {
                     self.ui.search_done = true;
                     self.search_provider_tracks = tracks.clone();
                     self.ui.search_scroll = 0.0;
+                    self.ui.search_scroll_target = 0.0;
                     self.ui.search_tracks = tracks
                         .iter()
                         .map(|t| ui::DemoTrack {
