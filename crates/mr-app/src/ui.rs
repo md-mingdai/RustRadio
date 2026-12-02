@@ -25,33 +25,34 @@ const HOME_BOTTOM: f32 = 118.0;
 // ---------------------------------------------------------------------------
 
 /// Home dashboard reveal — original `#empty-home` 720ms.
-const HOME_OPEN_S: f32 = 0.92;
+const HOME_OPEN_S: f32 = 0.72;
 /// Home dashboard dismissal when playback starts (same curve, a touch snappier).
-const HOME_CLOSE_S: f32 = 0.78;
-/// Player bar rises in over ~800ms (`#bottom-bar` / controls reveal).
-const PLAYER_OPEN_S: f32 = 1.00;
-/// Playlist panel: `--playlist-panel-open-ms` 280ms / close 180ms in the
-/// original; the native shell uses slightly softer 320/240ms.
-const PLAYLIST_OPEN_S: f32 = 0.46;
-const PLAYLIST_CLOSE_S: f32 = 0.36;
+const HOME_CLOSE_S: f32 = 0.62;
+/// Player bar: `opacity .34s`, `transform .46s cubic-bezier(.16,1,.3,1)`.
+const PLAYER_OPEN_S: f32 = 0.46;
+/// Playlist panel: `--playlist-panel-open-ms` 280ms / close 180ms.
+const PLAYLIST_OPEN_S: f32 = 0.28;
+const PLAYLIST_CLOSE_S: f32 = 0.18;
 /// FX console: `fx-panel-in .56s` / `fx-panel-out .26s` in the original.
-const FX_OPEN_S: f32 = 0.70;
-const FX_CLOSE_S: f32 = 0.40;
+const FX_OPEN_S: f32 = 0.56;
+const FX_CLOSE_S: f32 = 0.26;
 /// Login modal: mask `.38s power2.out`, panel `.68s expo.out`,
 /// close `.28s power2.in` (mask `.34s power2.inOut`).
-const LOGIN_MASK_OPEN_S: f32 = 0.48;
-const LOGIN_PANEL_OPEN_S: f32 = 0.82;
-const LOGIN_CLOSE_S: f32 = 0.42;
-/// Search / chrome fade.
-const SEARCH_OPEN_S: f32 = 0.34;
-const SEARCH_CLOSE_S: f32 = 0.26;
+const LOGIN_MASK_OPEN_S: f32 = 0.38;
+const LOGIN_PANEL_OPEN_S: f32 = 0.68;
+const LOGIN_PANEL_CLOSE_S: f32 = 0.28;
+const LOGIN_MASK_CLOSE_S: f32 = 0.34;
+/// Search / chrome: `top -76px -> 24px`, `.45s cubic-bezier(.2,.7,.2,1)`,
+/// `opacity .35s`.
+const SEARCH_OPEN_S: f32 = 0.45;
+const SEARCH_CLOSE_S: f32 = 0.35;
 /// Lyric stage and active-line crossfade.
 const LYRIC_STAGE_OPEN_S: f32 = 0.44;
 const LYRIC_STAGE_CLOSE_S: f32 = 0.34;
 const LYRIC_LINE_S: f32 = 0.30;
 /// Toast: `.18s` fade/slide in, `.30s` fade out at the end of its lifetime.
-const TOAST_IN_S: f64 = 0.26;
-const TOAST_OUT_S: f64 = 0.42;
+const TOAST_IN_S: f64 = 0.30;
+const TOAST_OUT_S: f64 = 0.30;
 /// Hover / press smoothing (original list rows & buttons `.14–.18s`).
 const HOVER_S: f32 = 0.20;
 const HOVER_FAST_S: f32 = 0.18;
@@ -551,7 +552,8 @@ impl UiState {
             let curve = if self.fx_open {
                 Easing::Bezier16_1_3_1
             } else {
-                Easing::OutCubic
+                // `fx-panel-out .26s cubic-bezier(.5,0,.7,1)`.
+                Easing::Bezier5_0_7_1
             };
             self.fx_mix.update(dt, curve);
         }
@@ -561,12 +563,12 @@ impl UiState {
         let mask_dur = if self.login_open {
             LOGIN_MASK_OPEN_S
         } else {
-            LOGIN_CLOSE_S
+            LOGIN_MASK_CLOSE_S
         };
         let panel_dur = if self.login_open {
             LOGIN_PANEL_OPEN_S
         } else {
-            LOGIN_CLOSE_S
+            LOGIN_PANEL_CLOSE_S
         };
         self.login_mask_mix.set(login_target, mask_dur);
         self.login_mix.set(login_target, panel_dur);
@@ -580,9 +582,10 @@ impl UiState {
                 Easing::InOutCubic
             };
             let panel_curve = if self.login_open {
-                Easing::Bezier22_1_36_1
+                // Original panel entrance is `expo.out`.
+                Easing::OutExpo
             } else {
-                Easing::InOutCubic
+                Easing::InCubic
             };
             self.login_mask_mix.update(dt, mask_curve);
             self.login_mix.update(dt, panel_curve);
@@ -599,7 +602,7 @@ impl UiState {
         if first {
             self.search_mix.snap(search_target);
         } else {
-            self.search_mix.update(dt, Easing::OutCubic);
+            self.search_mix.update(dt, Easing::Bezier2_8_2_1);
         }
 
         // Lyric stage fade.
@@ -688,7 +691,7 @@ pub fn draw(ui: &mut egui::Ui, s: &mut UiState) {
     // Home dashboard: fade + translateY(18px -> 0) + scale(.985 -> 1).
     let home_mix = s.home_mix.value();
     if home_mix > 0.01 {
-        let scale = 0.985 + 0.015 * home_mix;
+        let scale = 0.992 + 0.008 * home_mix;
         let home_full = Rect::from_center_size(
             full.center() + Vec2::new(0.0, 18.0 * (1.0 - home_mix)),
             full.size() * scale,
@@ -1374,7 +1377,8 @@ fn draw_search(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, full
     }
     // The search cluster fades and slides down from -12px while appearing.
     let painter = &painter_alpha(painter, mix);
-    let offset = Vec2::new(0.0, -12.0 * (1.0 - mix));
+    // Original: top -76px -> 24px (100px drop).
+    let offset = Vec2::new(0.0, -100.0 * (1.0 - mix));
     let w = SEARCH_W.min(full.width() - 56.0);
     let rect = Rect::from_min_size(
         Pos2::new(full.center().x - w * 0.5, full.top() + 24.0),
@@ -3040,7 +3044,8 @@ fn draw_playlist_panel(
 ) {
     let mix = mix.clamp(0.0, 1.0);
     // Slide in from the left (-60px) while fading (opacity + this offset).
-    let offset = Vec2::new(-60.0 * (1.0 - mix), 0.0);
+    // Original: translate3d(calc(-100% - 64px), 0, 0) -> 0.
+    let offset = Vec2::new(-404.0 * (1.0 - mix), 0.0);
     let painter = &painter_alpha(painter, mix);
     let rect = Rect::from_min_size(
         Pos2::new(full.left() + 32.0, full.top() + 78.0),
@@ -3183,12 +3188,12 @@ fn preset_names() -> [(&'static str, &'static str, f32); 13] {
 fn draw_fx_panel(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, full: Rect, mix: f32) {
     let mix = mix.clamp(0.0, 1.0);
     // Enter from +80px right, 18px down and scale .97 -> 1.
-    let scale = 0.97 + 0.03 * mix;
+    let scale = 0.96 + 0.04 * mix;
     let w = 444.0f32.min(full.width() - 48.0);
     let h = (full.height() - 132.0).min(650.0);
     let base = Rect::from_min_size(Pos2::new(full.right() - w - 24.0, full.bottom() - 92.0 - h), Vec2::new(w, h));
     let rect = Rect::from_center_size(
-        base.center() + Vec2::new(80.0 * (1.0 - mix), 18.0 * (1.0 - mix)),
+        base.center() + Vec2::new(32.0 * (1.0 - mix), 18.0 * (1.0 - mix)),
         base.size() * scale,
     );
     let painter = &painter_alpha(painter, mix);
@@ -3836,7 +3841,7 @@ fn draw_toast(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, full:
     let fade_in = anim::ease_out_cubic((age / TOAST_IN_S).clamp(0.0, 1.0) as f32);
     let fade_out = anim::smoothstep((remaining / TOAST_OUT_S).clamp(0.0, 1.0) as f32);
     let alpha = fade_in.min(fade_out);
-    let dy = -6.0 * (1.0 - fade_in);
+    let dy = -8.0 * (1.0 - fade_in);
     // Original #toast: 10px radius, 12.5px text, 10/18 padding, top 84px.
     let w = (msg.len() as f32 * 13.0 + 36.0).clamp(120.0, 520.0);
     let rect = Rect::from_center_size(
