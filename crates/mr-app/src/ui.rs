@@ -291,6 +291,10 @@ pub struct UiState {
     fx_peek_enter_at: f64,
     /// Pointer left the FX zone; console closes when this passes.
     fx_peek_leave_at: f64,
+    /// Pointer entered the top search hot zone; the bar peeks open.
+    search_peek_enter_at: f64,
+    /// Pointer left; the bar retracts when this passes (170 ms).
+    search_peek_leave_at: f64,
     /// Rects of interactive panels this frame (rebuilt every draw).
     pub hot_rects: Vec<Rect>,
     /// The capsule play button asked for a play/pause toggle; consumed by the
@@ -440,6 +444,8 @@ impl UiState {
             mode_pop_at: 0.0,
             fx_peek_enter_at: 0.0,
             fx_peek_leave_at: 0.0,
+            search_peek_enter_at: 0.0,
+            search_peek_leave_at: 0.0,
             hot_rects: Vec::new(),
             lyric_timing_offset: 0.0,
             lyric_timing_open: false,
@@ -621,8 +627,20 @@ impl UiState {
             self.login_mix.update(dt, panel_curve);
         }
 
-        // Search chrome.
-        let search_target = if self.immersive { 0.0 } else { 1.0 };
+        // Search chrome: always visible on the home dashboard; on the stage
+        // it peeks in when the pointer reaches the top 66px band or hovers
+        // the bar, and retracts 170 ms after the pointer leaves.
+        let search_target = if self.immersive {
+            0.0
+        } else if self.home {
+            1.0
+        } else if self.search_peek_enter_at > 0.0
+            && self.now < self.search_peek_leave_at
+        {
+            1.0
+        } else {
+            0.0
+        };
         let search_dur = if self.immersive {
             SEARCH_CLOSE_S
         } else {
@@ -799,6 +817,34 @@ pub fn draw(ui: &mut egui::Ui, s: &mut UiState) {
 
     // Which regions swallow the scene wheel zoom (original isPointerOverUi).
     let pointer = ui.input(|i| i.pointer.hover_pos());
+    // Top hot band: y < 66px or hovering the search cluster / its drop-down.
+    let search_hover = pointer
+        .map(|p| {
+            p.y < 66.0
+                || Rect::from_min_size(
+                    Pos2::new(full.center().x - SEARCH_W.min(full.width() - 56.0) * 0.5 - 12.0, full.top() + 24.0),
+                    Vec2::new(SEARCH_W.min(full.width() - 56.0) + 100.0, SEARCH_H + 24.0),
+                )
+                .expand(24.0)
+                .contains(p)
+                || (s.search_results
+                    && Rect::from_min_max(
+                        Pos2::new(full.center().x - SEARCH_W.min(full.width() - 56.0) * 0.5, full.top() + 90.0),
+                        Pos2::new(full.center().x + SEARCH_W.min(full.width() - 56.0) * 0.5, full.top() + 460.0),
+                    )
+                    .expand(42.0)
+                    .contains(p))
+        })
+        .unwrap_or(false);
+    if search_hover || s.search_focus || s.search_results {
+        if s.search_peek_enter_at <= 0.0 {
+            s.search_peek_enter_at = s.now;
+        }
+        s.search_peek_leave_at = s.now + 0.17;
+    } else if s.search_peek_leave_at > 0.0 && s.now > s.search_peek_leave_at {
+        s.search_peek_enter_at = 0.0;
+        s.search_peek_leave_at = 0.0;
+    }
     s.pointer_over_ui = match pointer {
         Some(p) => s.hot_rects.iter().any(|r| r.contains(p)),
         None => false,
@@ -1425,6 +1471,7 @@ fn search_modes() -> [&'static str; 6] {
 fn draw_search(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, full: Rect) {
     let mix = s.search_mix.value();
     if mix <= 0.01 {
+        s.search_focus = false;
         return;
     }
     // The search cluster fades and slides down from -12px while appearing.
