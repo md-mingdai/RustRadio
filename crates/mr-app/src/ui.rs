@@ -236,6 +236,8 @@ pub struct UiState {
     search_anim_at: f64,
     /// Last seen result count, so a new search restarts the stagger.
     search_anim_len: usize,
+    /// Wall clock the playlist panel opened; queue rows stagger from it.
+    playlist_rows_at: f64,
     /// Visual guide step (`None` = inactive).
     pub guide_step: Option<usize>,
     /// The guide was completed once (persisted).
@@ -374,6 +376,7 @@ impl UiState {
             mini_queue_open: false,
             search_anim_at: 0.0,
             search_anim_len: 0,
+            playlist_rows_at: 0.0,
             guide_step: None,
             guide_seen: false,
             pointer_over_ui: false,
@@ -498,6 +501,10 @@ impl UiState {
         } else {
             PLAYLIST_CLOSE_S
         };
+        if playlist_target > 0.5 && self.playlist_mix.value() < 0.05 {
+            // Fresh open: restart the queue-row stagger clock.
+            self.playlist_rows_at = self.now;
+        }
         self.playlist_mix.set(playlist_target, playlist_dur);
         if first {
             self.playlist_mix.snap(playlist_target);
@@ -2939,9 +2946,17 @@ fn draw_playlist_panel(
         Vec::new()
     };
     if s.playlist_tab == 0 {
+        // Rows stagger in from the panel-open clock (original
+        // `animateListItems(x:-8, y:6, stagger:.01, .20s, limit 16)`).
+        let stagger_age = (s.now - s.playlist_rows_at).max(0.0) as f32;
         let mut y = list_top;
         for (i, track) in s.queue.clone().iter().enumerate() {
-            let row = Rect::from_min_size(Pos2::new(rect.left() + 10.0, y), Vec2::new(rect.width() - 20.0, 58.0));
+            let t = ((stagger_age - i as f32 * 0.010) / 0.20).clamp(0.0, 1.0);
+            let st = if i < 16 { anim::ease_out_cubic(t) } else { 1.0 };
+            let row = Rect::from_min_size(
+                Pos2::new(rect.left() + 10.0 - 8.0 * (1.0 - st), y + 6.0 * (1.0 - st)),
+                Vec2::new(rect.width() - 20.0, 58.0),
+            );
             let resp = interact(ui, row, &format!("queue-row-{i}"), Sense::click());
             let rh = hover_anim(ui, &resp, HOVER_ROW_S);
             if s.active == i {
@@ -2953,7 +2968,7 @@ fn draw_playlist_panel(
                 ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
             }
             let art = Rect::from_min_size(Pos2::new(row.left() + 6.0, row.center().y - 21.0), Vec2::splat(42.0));
-            cover_art(painter, art, track.hue, 10);
+            track_art(ui, painter, s, art, track, 10);
             text_l(
                 painter,
                 Pos2::new(art.right() + 10.0, row.center().y - 9.0),
