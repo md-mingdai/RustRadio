@@ -232,6 +232,10 @@ pub struct UiState {
     pub cover_requests: Vec<String>,
     /// Mini-queue popover above the player bar (original `miniQueueOpen`).
     pub mini_queue_open: bool,
+    /// Wall clock the search-results list (re)appeared; rows stagger from it.
+    search_anim_at: f64,
+    /// Last seen result count, so a new search restarts the stagger.
+    search_anim_len: usize,
     /// Visual guide step (`None` = inactive).
     pub guide_step: Option<usize>,
     /// The guide was completed once (persisted).
@@ -368,6 +372,8 @@ impl UiState {
             covers: std::collections::HashMap::new(),
             cover_requests: Vec::new(),
             mini_queue_open: false,
+            search_anim_at: 0.0,
+            search_anim_len: 0,
             guide_step: None,
             guide_seen: false,
             pointer_over_ui: false,
@@ -1440,6 +1446,12 @@ fn draw_search_results(
         text_c(painter, rect.center(), hint, 12.0, muted());
         return;
     }
+    // Results (re)appear / change → restart the stagger (original
+    // `animateListItems('.search-result', y:6, stagger.012, .18s)`).
+    if s.search_anim_len != matches.len() || s.search_anim_at <= 0.0 {
+        s.search_anim_len = matches.len();
+        s.search_anim_at = s.now;
+    }
     // Scroll wheel moves the window over the full result list.
     let total = matches.len();
     let max_scroll = total.saturating_sub(rows) as f32;
@@ -1459,6 +1471,13 @@ fn draw_search_results(
             y += 54.0;
             continue;
         }
+        // Stagger: row i starts 12 ms after its predecessor, slides 6px up
+        // and fades over 180 ms.
+        let age = (s.now - s.search_anim_at).max(0.0) as f32;
+        let delay = (idx as f32 - start as f32) * 0.012;
+        let t = ((age - delay) / 0.18).clamp(0.0, 1.0);
+        let stagger = anim::ease_out_cubic(t);
+        let row = row.translate(Vec2::new(0.0, 6.0 * (1.0 - stagger)));
         let resp = interact(ui, row, &format!("search-row-{idx}"), Sense::click());
         let rh = hover_anim(ui, &resp, HOVER_ROW_S);
         if rh > 0.005 {
