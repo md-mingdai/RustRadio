@@ -81,6 +81,15 @@ pub struct AppCore {
     /// The queue mirrors `provider_tracks` (daily mix), so an active-index
     /// change should ask the provider to play that track.
     queue_from_provider: bool,
+    /// Provider tracks for every queue row (daily mix, playlist or restored
+    /// session), so next/prev can resolve any row.
+    queue_provider: Vec<mr_providers::Track>,
+    /// Provider tracks of the playlist opened in the shelf detail panel.
+    shelf_tracks_provider: Vec<mr_providers::Track>,
+    /// Seconds to seek to once the next loaded track decodes (session restore).
+    resume_at: Option<f64>,
+    /// Restore in flight: the first audio load should not auto-play.
+    restoring: bool,
     /// Cover URLs already requested from the provider (dedupe; the UI asks
     /// again every frame for every visible card).
     cover_requested: std::collections::HashSet<String>,
@@ -149,6 +158,7 @@ impl AppCore {
         ui.cuefield = saved.cuefield;
         ui.guide_seen = saved.guide_seen;
         ui.fx = saved.fx;
+        ui.play_mode = saved.play_mode.min(2);
         if saved.listen_today == persist::today() {
             ui.listen_today_secs = saved.listen_secs;
             ui.listen_today_count = saved.listen_count;
@@ -157,6 +167,34 @@ impl AppCore {
         // A stored NetEase cookie means the user is still signed in across
         // restarts (the provider loads it lazily when it needs it).
         ui.login_ok = mr_providers::has_stored_cookie();
+        // Restore the previous session's queue so the next/prev and the
+        // panels work immediately; playback resumes (paused, at the saved
+        // position) once the shell enters the main stage.
+        let mut queue_provider = saved.queue.clone();
+        let mut ui = ui;
+        if !queue_provider.is_empty() {
+            ui.queue = queue_provider
+                .iter()
+                .map(|t| ui::DemoTrack {
+                    title: t.title.clone(),
+                    artist: if t.artist.is_empty() {
+                        "网易云音乐".to_string()
+                    } else {
+                        t.artist.clone()
+                    },
+                    duration: t.duration_secs.max(1),
+                    hue: (t.id.bytes().fold(0u32, |a, b| {
+                        a.wrapping_mul(31).wrapping_add(b as u32)
+                    }) % 360) as f32
+                        / 360.0,
+                    source: t.source.tag(),
+                    cover_url: t.cover_url.clone(),
+                })
+                .collect();
+            ui.active = saved.active.min(queue_provider.len() - 1);
+        }
+        let restored_position = saved.position;
+        let has_restored = !queue_provider.is_empty();
         Self {
             start_time: None,
             main_start: None,
@@ -189,7 +227,15 @@ impl AppCore {
             current_lrc: String::new(),
             current_bytes: None,
             cuefield: cuefield::CuefieldRuntime::default(),
-            queue_from_provider: false,
+            queue_from_provider: has_restored,
+            queue_provider: std::mem::take(&mut queue_provider),
+            shelf_tracks_provider: Vec::new(),
+            resume_at: if has_restored {
+                Some(restored_position)
+            } else {
+                None
+            },
+            restoring: has_restored,
             cover_requested: std::collections::HashSet::new(),
             seek_resume: false,
             end_handled: false,
@@ -219,6 +265,34 @@ impl AppCore {
             last_persist_at: 0.0,
             window_rect: None,
             ui,
+        }
+    }
+
+    /// Loads any cover already present in the disk cache for the current
+    /// queue (startup path; no network).
+    pub fn preload_cached_covers(&mut self, ctx: &egui::Context) {
+        let urls: Vec<String> = self
+            .ui
+            .queue
+            .iter()
+            .filter_map(|t| t.cover_url.clone())
+            .collect();
+        for url in urls {
+            if self.ui.covers.contains_key(&url) {
+                continue;
+            }
+            let Some(bytes) = mr_providers::cached_cover(&url) else {
+                continue;
+            };
+            if let Ok(img) = image::load_from_memory(&bytes) {
+                let rgba = img.to_rgba8();
+                let size = [rgba.width() as usize, rgba.height() as usize];
+                let color = egui::ColorImage::from_rgba_unmultiplied(size, rgba.as_raw());
+                let tex = ctx.load_texture("mineradio-cover", color, egui::TextureOptions::LINEAR);
+                self.ui.covers.insert(url.clone(), tex.clone());
+                self.ui.shelf.covers.insert(url.clone(), tex);
+                self.cover_requested.insert(url);
+            }
         }
     }
 
@@ -252,6 +326,15 @@ impl AppCore {
             listen_count: self.ui.listen_today_count,
             listen_last_artist: self.ui.listen_last_artist.clone(),
             window: self.window_rect.or(self.persisted.window),
+            queue: self.queue_provider.clone(),
+            active: self.ui.active,
+            position: self
+                .audio
+                .as_ref()
+                .filter(|e| e.has_track())
+                .map(|e| e.position())
+                .unwrap_or(self.persisted.position),
+            play_mode: self.ui.play_mode,
         }
     }
 
@@ -937,6 +1020,47 @@ impl AppCore {
                     SceneCallback::new(frame),
                 ));
             crate::ui::draw(ui, &mut self.ui);
+            // Shelf: real playlist fetch / detail track play.
+            if let Some(id) = self.ui.shelf.load_playlist.take() {
+                if let Some(p) = &self.provider {
+                    p.playlist_songs(&id);
+                }
+            }
+            if let Some(idx) = self.ui.shelf.play_track.take() {
+                if let Some(track) = self.shelf_tracks_provider.get(idx).cloned() {
+                    // Make the opened playlist the queue and play the row.
+                    self.queue_provider = self.shelf_tracks_provider.clone();
+                    self.ui.queue = self
+                        .shelf_tracks_provider
+                        .iter()
+                        .map(|t| ui::DemoTrack {
+                            title: t.title.clone(),
+                            artist: t.artist.clone(),
+                            duration: t.duration_secs.max(1),
+                            hue: (t.id.bytes().fold(0u32, |a, b| {
+                                a.wrapping_mul(31).wrapping_add(b as u32)
+                            }) % 360) as f32
+                                / 360.0,
+                            source: t.source.tag(),
+                            cover_url: t.cover_url.clone(),
+                        })
+                        .collect();
+                    self.queue_from_provider = true;
+                    self.ui.active = idx.min(self.ui.queue.len().saturating_sub(1));
+                    self.ui.playing = true;
+                    self.ui.home = false;
+                    self.ui.shelf.preview_playing = true;
+                    if let Some(p) = &self.provider {
+                        p.play(track, "exhigh");
+                    }
+                }
+            }
+            // Shelf detail rows share the shell's cover cache.
+            if !self.ui.shelf.cover_requests.is_empty() {
+                self.ui
+                    .cover_requests
+                    .extend(std::mem::take(&mut self.ui.shelf.cover_requests));
+            }
             // Fetch any newly visible card covers (deduped; failed URLs are
             // retried only when the UI asks again after a cache eviction).
             for url in std::mem::take(&mut self.ui.cover_requests) {
@@ -1058,6 +1182,21 @@ impl AppCore {
                             self.current_bytes = Some(cache);
                             self.current_lrc.clear();
                             self.adopt_track_ui(&track, duration);
+                            if let Some(slot) = self.queue_provider.get_mut(self.ui.active) {
+                                *slot = track.clone();
+                            }
+                            if self.restoring {
+                                // Session restore: keep it paused; the resume
+                                // seek runs in `apply_ui_to_audio` once the
+                                // engine has the track.
+                                self.restoring = false;
+                                self.ui.playing = false;
+                                self.ui.home = false;
+                                if let Some(secs) = self.resume_at {
+                                    self.ui.progress = (secs / duration.max(0.1))
+                                        .clamp(0.0, 1.0) as f32;
+                                }
+                            }
                             self.current_provider = Some(track.clone());
                             if let Some(p) = &self.provider {
                                 p.lyric_track(&track);
@@ -1075,6 +1214,52 @@ impl AppCore {
                         }
                     }
                 }
+                mr_providers::ProviderEvent::Playlists(list) => {
+                    if !list.is_empty() {
+                        self.ui.shelf.playlists = list
+                            .into_iter()
+                            .map(|p| crate::shelf::ShelfPlaylist {
+                                name: p.name,
+                                count: p.count,
+                                source: "NE",
+                                hue: (p.id.bytes().fold(0u32, |a, b| {
+                                    a.wrapping_mul(31).wrapping_add(b as u32)
+                                }) % 360) as f32
+                                    / 360.0,
+                                id: p.id,
+                                creator: p.creator,
+                                cover_url: p.cover_url,
+                            })
+                            .collect();
+                        self.ui.shelf.center = self
+                            .ui
+                            .shelf
+                            .center
+                            .clamp(0.0, self.ui.shelf.playlists.len().saturating_sub(1) as f32);
+                    }
+                }
+                mr_providers::ProviderEvent::PlaylistSongs { id, tracks } => {
+                    if self.ui.shelf.detail.is_some()
+                        && self
+                            .ui
+                            .shelf
+                            .playlists
+                            .get(self.ui.shelf.detail.unwrap_or(0))
+                            .map(|p| p.id == id)
+                            .unwrap_or(false)
+                    {
+                        self.ui.shelf.tracks = tracks
+                            .iter()
+                            .map(|t| crate::shelf::ShelfTrack {
+                                title: t.title.clone(),
+                                artist: t.artist.clone(),
+                                duration: t.duration_secs,
+                                cover_url: t.cover_url.clone(),
+                            })
+                            .collect();
+                        self.shelf_tracks_provider = tracks;
+                    }
+                }
                 mr_providers::ProviderEvent::Cover { url, bytes } => {
                     if let Some(bytes) = bytes {
                         if let Ok(img) = image::load_from_memory(&bytes) {
@@ -1084,14 +1269,13 @@ impl AppCore {
                                 size,
                                 rgba.as_raw(),
                             );
-                            self.ui.covers.insert(
-                                url,
-                                ctx.load_texture(
-                                    "mineradio-cover",
-                                    color,
-                                    egui::TextureOptions::LINEAR,
-                                ),
+                            let tex = ctx.load_texture(
+                                "mineradio-cover",
+                                color,
+                                egui::TextureOptions::LINEAR,
                             );
+                            self.ui.covers.insert(url.clone(), tex.clone());
+                            self.ui.shelf.covers.insert(url, tex);
                         }
                     }
                 }
@@ -1724,10 +1908,15 @@ impl AppCore {
             if let Some(Some(path)) = self.local_paths.get(self.ui.active) {
                 let path = path.clone();
                 self.load_local_audio(&path);
-            } else if self.queue_from_provider {
-                // Queue rows mirror provider tracks (daily mix): clicking a
-                // row or pressing next/prev asks the provider to play it.
-                if let Some(track) = self.provider_tracks.get(self.ui.active).cloned() {
+            } else if self.queue_from_provider || !self.queue_provider.is_empty() {
+                // Queue rows mirror provider tracks: clicking a row or
+                // pressing next/prev asks the provider to play it.
+                if let Some(track) = self
+                    .queue_provider
+                    .get(self.ui.active)
+                    .or_else(|| self.provider_tracks.get(self.ui.active))
+                    .cloned()
+                {
                     if let Some(p) = &self.provider {
                         self.ui.toast("正在解析音源…");
                         p.play(track, "exhigh");
@@ -1757,6 +1946,14 @@ impl AppCore {
                 self.seek_resume = false;
                 self.ui.playing = true;
                 engine.play();
+            }
+        }
+        if let Some(secs) = self.resume_at {
+            self.resume_at = None;
+            let duration = engine.duration();
+            if duration > 0.5 {
+                engine.seek(secs.clamp(0.0, (duration - 0.5).max(0.0)));
+                self.ui.progress = (engine.position() / duration).clamp(0.0, 1.0) as f32;
             }
         }
         if self.ui.playing && !engine.is_playing() {
@@ -1815,6 +2012,16 @@ impl AppCore {
             self.guide_auto_at = Some(now + 1.4);
             self.enter_time = Some(now);
             self.ui.play_entrance();
+            if self.restoring {
+                if let Some(track) = self.queue_provider.get(self.ui.active).cloned() {
+                    if let Some(p) = &self.provider {
+                        p.play(track, "exhigh");
+                    }
+                } else {
+                    self.restoring = false;
+                    self.resume_at = None;
+                }
+            }
             // A check that finished during the splash was held back so the
             // notice lands on the toast layer the user can actually see.
             if let Some(msg) = self.update_pending_toast.take() {
@@ -2101,6 +2308,13 @@ impl EframeApp {
         // Pull the account profile (when signed in) and the daily mix so the
         // shell starts with live data instead of the demo placeholders.
         core.startup_refresh();
+        // Preload cached covers for the restored queue so the cards have art
+        // immediately, even offline.
+        core.preload_cached_covers(&cc.egui_ctx);
+        // Real playlists for the 3D shelf.
+        if let Some(p) = &core.provider {
+            p.playlists();
+        }
         let tray = tray_tray::TrayUi::new(cc.egui_ctx.clone());
         Ok(Self {
             core,
@@ -2115,18 +2329,23 @@ impl eframe::App for EframeApp {
         // Closing the window keeps the app running in the background (the
         // original's "close to tray" behaviour); the tray's 退出 entry really
         // quits.
-        if ui.input(|i| i.viewport().close_requested()) && self.tray.is_some() {
-            // With a tray available, closing hides the window (unmapped, so it
-            // leaves the taskbar — not a minimize) and keeps the process
-            // running; the tray 退出 entry really quits. Without a tray the
-            // close proceeds so the app can never become unreachable.
-            ui.ctx().send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            self.core.persist_now();
-            self.window_visible = false;
-            if let Some(tray) = &self.tray {
-                tray.set_window_visible(false);
+        // The titlebar × and the WM's close button request Close. With a tray
+        // we convert it to "hide to tray" (the process keeps running); the
+        // tray 退出 entry really quits. Without a tray the close proceeds.
+        if ui.input(|i| i.viewport().close_requested()) {
+            if self.tray.is_some() {
+                ui.ctx().send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                self.core.persist_now();
+                self.window_visible = false;
+                if let Some(tray) = &self.tray {
+                    tray.set_window_visible(false);
+                }
+                ui.ctx().send_viewport_cmd(egui::ViewportCommand::Visible(false));
+            } else {
+                // No tray: honour the close. Persist first so the next launch
+                // restores the session.
+                self.core.persist_now();
             }
-            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Visible(false));
         }
         self.core.ui(ui);
         // Feed the client rect to the persistence layer and flush settings at
@@ -2313,9 +2532,9 @@ mod tray_tray {
                 core.persist_now();
                 std::process::exit(0);
             }
-            // 显示/隐藏 is driven by the menu thread (it can act while the
-            // window is unmapped); mirror its state so the hidden-window
-            // repaint tick below stays in sync.
+            // 显示/隐藏 is driven by the menu thread. Mirror the tray's own
+            // flag (not the UI field) so the hidden-window repaint tick stays
+            // in sync without ever forcing a hidden window back on screen.
             *window_visible = self.window_visible.load(Ordering::Relaxed);
             if self.play_pause.swap(false, Ordering::Relaxed) {
                 core.toggle_play_pause();

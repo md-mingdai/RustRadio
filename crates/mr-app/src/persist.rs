@@ -43,6 +43,14 @@ pub struct PersistedState {
     pub listen_last_artist: Option<String>,
     /// Client-area geometry of the main window.
     pub window: Option<WindowRect>,
+    /// Last session's queue and playback position, restored on launch so the
+    /// player continues where the user left it (original resume snapshot).
+    pub queue: Vec<mr_providers::Track>,
+    pub active: usize,
+    /// Position of the active track in seconds at the last flush.
+    pub position: f64,
+    /// Play mode: 0 loop, 1 shuffle, 2 single.
+    pub play_mode: u8,
 }
 
 impl Default for PersistedState {
@@ -62,6 +70,10 @@ impl Default for PersistedState {
             listen_count: 0,
             listen_last_artist: None,
             window: None,
+            queue: Vec::new(),
+            active: 0,
+            position: 0.0,
+            play_mode: 0,
         }
     }
 }

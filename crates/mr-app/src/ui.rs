@@ -191,6 +191,8 @@ pub struct UiState {
     pub fx_pinned: bool,
     /// Clock the mini queue opened (row stagger anchor).
     pub mini_queue_at: f64,
+    /// Rotation offset of the FOR YOU strip (换一首 advances it).
+    pub foryou_offset: usize,
     /// Controls auto-hide is on (original `fx.controlsAutoHide`, default off).
     pub auto_hide_controls: bool,
     /// The bar is currently tucked away (soft-hidden, translateY 88px).
@@ -394,6 +396,7 @@ impl UiState {
             fx_open: false,
             fx_pinned: false,
             mini_queue_at: 0.0,
+            foryou_offset: 0,
             auto_hide_controls: false,
             controls_hidden: false,
             controls_awake_at: 0.0,
@@ -2270,6 +2273,16 @@ fn draw_for_you(
 ) {
     panel(painter, rect, 20, Color32::from_rgba_unmultiplied(12, 14, 19, 216));
     text_l(painter, Pos2::new(rect.left() + 16.0, rect.top() + 20.0), "FOR YOU · 为你挑选", 9.5, white_a(150));
+    // 换一首: rotate the strip and re-request the daily mix.
+    let swap = Rect::from_min_size(
+        Pos2::new(rect.left() + rect.width() * 0.40 - 62.0, rect.top() + 36.0),
+        Vec2::new(54.0, 22.0),
+    );
+    if pill(ui, painter, swap, "换一首", "foryou-swap", false, enabled).clicked() {
+        s.foryou_offset = s.foryou_offset.wrapping_add(1);
+        s.daily_request = true;
+        s.daily_loading = true;
+    }
     painter.text(
         Pos2::new(rect.left() + 16.0, rect.top() + 36.0),
         Align2::LEFT_TOP,
@@ -2296,14 +2309,24 @@ fn draw_for_you(
         text_l(painter, Pos2::new(note.left() + 14.0, note.top() + 22.0), "等待你的音乐", 12.0, ink());
         text_l(painter, Pos2::new(note.left() + 14.0, note.top() + 42.0), "登录平台或导入本地音乐后生成推荐。", 9.5, muted());
     }
-    let items: Vec<(String, String, f32, Option<String>)> = s
+    // FOR YOU rotates through the queue so "换一首" surfaces new songs
+    // (original: a rotating recommendation slice, not always the first 3).
+    let start = if s.queue.is_empty() {
+        0
+    } else {
+        s.foryou_offset % s.queue.len()
+    };
+    let items: Vec<(usize, String, String, f32, Option<String>)> = s
         .queue
         .iter()
-        .take(3)
-        .map(|t| (t.title.clone(), t.artist.clone(), t.hue, t.cover_url.clone()))
+        .enumerate()
+        .cycle()
+        .skip(start)
+        .take(3.min(s.queue.len()))
+        .map(|(idx, t)| (idx, t.title.clone(), t.artist.clone(), t.hue, t.cover_url.clone()))
         .collect();
     let item_w = (rect.width() * 0.40 - 46.0) / 3.0;
-    for (i, (title, artist, hue, cover_url)) in items.iter().enumerate() {
+    for (i, (track_idx, title, artist, hue, cover_url)) in items.iter().enumerate() {
         let x = rect.left() + 16.0 + i as f32 * (item_w + 8.0);
         let r = Rect::from_min_size(Pos2::new(x, rect.top() + 66.0), Vec2::new(item_w, rect.height() - 96.0));
         if r.width() < 70.0 {
@@ -2344,7 +2367,8 @@ fn draw_for_you(
             );
         }
         if enabled && resp.clicked() && !s.queue.is_empty() {
-            s.active = i % s.queue.len();
+            // Play the actual row (the list is a rotated window now).
+            s.active = *track_idx % s.queue.len();
             s.playing = true;
             s.home = false;
         }

@@ -49,6 +49,15 @@ const DEMO_TRACKS: [(&str, &str, u32); 6] = [
     ("夜航星", "不才", 265),
 ];
 
+/// One row of the second-level playlist detail.
+#[derive(Clone, Debug, Default)]
+pub struct ShelfTrack {
+    pub title: String,
+    pub artist: String,
+    pub duration: u32,
+    pub cover_url: Option<String>,
+}
+
 // ---------------------------------------------------------------------------
 // state
 // ---------------------------------------------------------------------------
@@ -68,6 +77,11 @@ pub struct ShelfPlaylist {
     pub count: u32,
     pub source: &'static str,
     pub hue: f32,
+    /// NetEase playlist id (empty for local/demo rows).
+    pub id: String,
+    /// Creator nickname shown on the card.
+    pub creator: String,
+    pub cover_url: Option<String>,
 }
 
 fn playlist(name: &str, count: u32, source: &'static str, hue: f32) -> ShelfPlaylist {
@@ -76,6 +90,9 @@ fn playlist(name: &str, count: u32, source: &'static str, hue: f32) -> ShelfPlay
         count,
         source,
         hue,
+        id: String::new(),
+        creator: String::new(),
+        cover_url: None,
     }
 }
 
@@ -121,6 +138,15 @@ pub struct ShelfState {
     /// Pointer parallax, eased every frame (`pointerParallax *= 0.040` in the
     /// original, i.e. a ~0.25 s follow).
     parallax: (f32, f32),
+    /// Songs of the currently opened detail playlist.
+    pub tracks: Vec<ShelfTrack>,
+    /// Texture cache shared with the shell (cloned handle per frame).
+    pub covers: std::collections::HashMap<String, egui::TextureHandle>,
+    /// Cover URLs the shell should fetch.
+    pub cover_requests: Vec<String>,
+    /// Provider request the app should issue: (playlist id, or track index).
+    pub load_playlist: Option<String>,
+    pub play_track: Option<usize>,
     /// Wall clock the shelf started opening (per-card summon stagger anchor).
     opened_at: f64,
     /// Open state of the previous frame (detects false -> true).
@@ -153,6 +179,11 @@ impl ShelfState {
             drag_accum: 0.0,
             last_rail: Rect::NOTHING,
             parallax: (0.0, 0.0),
+            tracks: Vec::new(),
+            covers: std::collections::HashMap::new(),
+            cover_requests: Vec::new(),
+            load_playlist: None,
+            play_track: None,
             opened_at: -10.0,
             was_open: false,
         }
@@ -472,7 +503,14 @@ pub fn draw(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut ShelfState, full
         if resp.clicked() {
             if (idx as f32 - s.center).abs() < 0.5 {
                 s.detail = Some(idx);
-                s.selected_track = Some(0);
+                s.selected_track = None;
+                // Real playlist: ask the shell to fetch its songs.
+                s.tracks.clear();
+                if let Some(pl) = s.playlists.get(idx) {
+                    if !pl.id.is_empty() {
+                        s.load_playlist = Some(pl.id.clone());
+                    }
+                }
             } else {
                 s.center = idx as f32;
             }
@@ -486,7 +524,17 @@ pub fn draw(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut ShelfState, full
             base.center() - Vec2::new(0.0, 10.5 * hover),
             base.size() * (1.0 + 0.075 * hover),
         );
-        draw_card(painter, draw_rect, pl, idx, dist, hover, vis * reveal);
+        let art_tex = pl
+            .cover_url
+            .as_ref()
+            .and_then(|u| s.covers.get(u))
+            .map(|t| t.id());
+        if let Some(url) = &pl.cover_url {
+            if !s.covers.contains_key(url) && !s.cover_requests.iter().any(|u| u == url) {
+                s.cover_requests.push(url.clone());
+            }
+        }
+        draw_card(painter, draw_rect, pl, idx, dist, hover, vis * reveal, art_tex);
     }
 
     // Floating header + corner controls (registered last so they stay on top
@@ -780,12 +828,30 @@ fn draw_detail(
         },
     );
 
-    // Six demo rows, staggered in from the detail-open clock (original
-    // `rowDuration .72s expo.out` with `absD * 0.040` per-row delay).
+    // Rows of the opened playlist, staggered in from the detail-open clock
+    // (original `rowDuration .72s expo.out` with `absD * 0.040` per row).
+    // Demo rows are only the offline placeholder when no real sheet is set.
     let detail_age = s.detail_anim.elapsed();
+    let rows_owned: Vec<ShelfTrack>;
+    let rows: &[ShelfTrack] = if s.tracks.is_empty() {
+        rows_owned = DEMO_TRACKS
+            .iter()
+            .map(|(t, a, d)| ShelfTrack {
+                title: (*t).to_string(),
+                artist: (*a).to_string(),
+                duration: *d,
+                cover_url: None,
+            })
+            .collect();
+        &rows_owned
+    } else {
+        &s.tracks
+    };
     let mut y = play.bottom() + 14.0;
-    for (i, track) in DEMO_TRACKS.iter().enumerate() {
-        let (title, artist, dur) = *track;
+    for (i, row_track) in rows.iter().enumerate().take(8) {
+        let title = row_track.title.as_str();
+        let artist = row_track.artist.as_str();
+        let dur = row_track.duration;
         let rt = if s.detail_anim.is_running() {
             ((detail_age - i as f32 * 0.040) / 0.72).clamp(0.0, 1.0)
         } else {
@@ -801,7 +867,11 @@ fn draw_detail(
             break;
         }
         let rr = interact(ui, row, &format!("shelf-track-{i}"), Sense::click());
-        let active = s.preview_playing && s.selected_track == Some(i);
+        if rr.clicked() {
+            s.selected_track = Some(i);
+            s.play_track = Some(i);
+        }
+        let active = s.selected_track == Some(i) || (s.preview_playing && s.selected_track == Some(i));
         let row_h = hover_amount(ui, &rr, ROW_HOVER_S);
         if row_h > 0.005 {
             painter.rect_filled(row, corner(12), white_a((12.0 * row_a * row_h) as u8));
@@ -823,7 +893,27 @@ fn draw_detail(
             Pos2::new(row.left() + 8.0, row.center().y - 17.0),
             Vec2::splat(34.0),
         );
-        shelf_cover(&art_painter, art, hue, 9);
+        let painted_cover = row_track
+            .cover_url
+            .as_ref()
+            .and_then(|u| s.covers.get(u))
+            .map(|tex| tex.id());
+        match painted_cover {
+            Some(tex_id) => {
+                art_painter.image(
+                    tex_id,
+                    art,
+                    Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                    Color32::WHITE,
+                );
+            }
+            None => shelf_cover(&art_painter, art, hue, 9),
+        }
+        if let Some(url) = &row_track.cover_url {
+            if !s.covers.contains_key(url) && !s.cover_requests.iter().any(|u| u == url) {
+                s.cover_requests.push(url.clone());
+            }
+        }
         text_l(
             painter,
             Pos2::new(art.right() + 10.0, row.center().y - 8.0),
@@ -893,6 +983,7 @@ fn draw_card(
     dist: f32,
     hover: f32,
     vis: f32,
+    art_tex: Option<egui::TextureId>,
 ) {
     let is_center = dist < 0.45;
     let radius = (18.0 - dist * 1.6).max(14.0) as u8;
@@ -958,7 +1049,17 @@ fn draw_card(
     );
     // Cover art is painted opaque; fade it with the shelf's visibility.
     let art_painter = painter_alpha(painter, vis);
-    shelf_cover(&art_painter, cover, pl.hue, 12);
+    match art_tex {
+        Some(tex) => {
+            art_painter.image(
+                tex,
+                cover,
+                Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                Color32::WHITE,
+            );
+        }
+        None => shelf_cover(&art_painter, cover, pl.hue, 12),
+    }
 
     // "Visual preview" hover: play glyph over the cover.
     if hover > 0.02 {

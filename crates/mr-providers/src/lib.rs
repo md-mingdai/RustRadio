@@ -25,7 +25,8 @@ use kugou::{KugouProvider, KugouTrack};
 use qishui::QishuiProvider;
 use qq::{QqProvider, QqTrack};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Source {
     Netease,
     Qq,
@@ -34,6 +35,16 @@ pub enum Source {
 }
 
 impl Source {
+    pub fn from_tag(tag: &str) -> Option<Self> {
+        match tag {
+            "NE" => Some(Self::Netease),
+            "QQ" => Some(Self::Qq),
+            "KG" => Some(Self::Kugou),
+            "QS" => Some(Self::Qishui),
+            _ => None,
+        }
+    }
+
     pub fn tag(self) -> &'static str {
         match self {
             Source::Netease => "NE",
@@ -44,7 +55,7 @@ impl Source {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Track {
     pub id: String,
     pub source: Source,
@@ -54,6 +65,17 @@ pub struct Track {
     pub album: String,
     pub duration_secs: u32,
     pub cover_url: Option<String>,
+}
+
+/// One playlist owned / collected by the signed-in account.
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub struct PlaylistSummary {
+    pub id: String,
+    pub name: String,
+    pub count: u32,
+    pub cover_url: Option<String>,
+    /// Creator nickname (the original shelf shows it on the card).
+    pub creator: String,
 }
 
 /// One remembered NetEase login (cookie snapshot + display name).
@@ -108,6 +130,10 @@ pub enum ProviderEvent {
     Lyric(String),
     /// Cover image bytes for a track card (fetched by URL, cached by the UI).
     Cover { url: String, bytes: Option<Vec<u8>> },
+    /// Playlists of the signed-in account (my playlists / collected).
+    Playlists(Vec<PlaylistSummary>),
+    /// Songs of one playlist, plus the playlist id it belongs to.
+    PlaylistSongs { id: String, tracks: Vec<Track> },
     QrCode(Vec<u8>),
     QrStatus(String),
     LoginOk,
@@ -133,8 +159,16 @@ enum ProviderCmd {
     SwitchAccount { user_id: String },
     HotComment { track_id: String },
     Cover { url: String },
+    Playlists,
+    PlaylistSongs { id: String },
     LoginQr,
     SetCookie(String),
+}
+
+/// Reads a cover from the disk cache (startup preload, no network).
+pub fn cached_cover(url: &str) -> Option<Vec<u8>> {
+    let path = cover_cache_path(url)?;
+    std::fs::read(path).ok().filter(|b| !b.is_empty())
 }
 
 pub struct ProviderHandle {
@@ -191,6 +225,18 @@ impl ProviderHandle {
     pub fn cover(&self, url: &str) {
         let _ = self.tx.send(ProviderCmd::Cover {
             url: url.to_string(),
+        });
+    }
+
+    /// Requests the signed-in account's playlists (shelf cards).
+    pub fn playlists(&self) {
+        let _ = self.tx.send(ProviderCmd::Playlists);
+    }
+
+    /// Requests the songs of one playlist.
+    pub fn playlist_songs(&self, id: &str) {
+        let _ = self.tx.send(ProviderCmd::PlaylistSongs {
+            id: id.to_string(),
         });
     }
 
@@ -258,6 +304,8 @@ struct Netease {
     qq: QqProvider,
     kugou: KugouProvider,
     qishui: QishuiProvider,
+    /// user id of the last fetched profile (playlist queries need it).
+    last_user_id: Option<String>,
 }
 
 impl Netease {
@@ -288,6 +336,7 @@ impl Netease {
             qq: QqProvider::new(),
             kugou: KugouProvider::new(),
             qishui: QishuiProvider::new(),
+            last_user_id: None,
         }
     }
 
@@ -442,11 +491,41 @@ impl Netease {
                     }
                 }
             }
+            ProviderCmd::Playlists => {
+                let list = self.user_playlists().await.unwrap_or_default();
+                if let Some(ev) = ev {
+                    let _ = ev.send(ProviderEvent::Playlists(list));
+                }
+            }
+            ProviderCmd::PlaylistSongs { id } => {
+                let tracks = self.playlist_songs(&id).await.unwrap_or_default();
+                if let Some(ev) = ev {
+                    let _ = ev.send(ProviderEvent::PlaylistSongs { id, tracks });
+                }
+            }
             ProviderCmd::Cover { url } => {
-                let bytes = self
-                    .download_with(&url, "https://music.163.com/")
-                    .await
-                    .ok();
+                // Disk cache first: covers must survive restarts without a
+                // network round-trip (and offline).
+                let bytes = match cover_cache_path(&url) {
+                    Some(path) if path.exists() => std::fs::read(&path).ok(),
+                    _ => None,
+                };
+                let bytes = match bytes {
+                    Some(b) if !b.is_empty() => Some(b),
+                    _ => {
+                        let fetched = self
+                            .download_with(&url, "https://music.163.com/")
+                            .await
+                            .ok();
+                        if let (Some(b), Some(path)) = (&fetched, cover_cache_path(&url)) {
+                            if let Some(dir) = path.parent() {
+                                let _ = std::fs::create_dir_all(dir);
+                            }
+                            let _ = std::fs::write(&path, b);
+                        }
+                        fetched
+                    }
+                };
                 if let Some(ev) = ev {
                     let _ = ev.send(ProviderEvent::Cover { url, bytes });
                 }
@@ -961,6 +1040,99 @@ impl Netease {
             .collect())
     }
 
+    /// Playlists of the signed-in account (`/api/user/playlist`). Guests get
+    /// the public personalized playlist feed so the shelf is never empty.
+    async fn user_playlists(&mut self) -> Result<Vec<PlaylistSummary>> {
+        let csrf = self.ensure_csrf();
+        let uid = self.last_user_id.clone().unwrap_or_default();
+        let mut out: Vec<PlaylistSummary> = Vec::new();
+        if !uid.is_empty() {
+            let v = self
+                .weapi_post(
+                    "/api/user/playlist",
+                    json!({ "uid": uid, "limit": 100, "offset": 0, "csrf_token": csrf }),
+                    &[],
+                )
+                .await?;
+            let list = v
+                .pointer("/playlist")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            for pl in &list {
+                let id = pl["id"].as_u64().map(|n| n.to_string()).unwrap_or_default();
+                if id.is_empty() {
+                    continue;
+                }
+                out.push(PlaylistSummary {
+                    id,
+                    name: pl["name"].as_str().unwrap_or("歌单").to_string(),
+                    count: pl["trackCount"].as_u64().unwrap_or(0) as u32,
+                    cover_url: pl["coverImgUrl"].as_str().map(str::to_string),
+                    creator: pl
+                        .pointer("/creator/nickname")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string(),
+                });
+            }
+        }
+        if out.is_empty() {
+            // Public fallback (original guest shelf shows recommendation lists).
+            let v = self
+                .weapi_post(
+                    "/api/personalized/playlist",
+                    json!({ "limit": 12, "csrf_token": csrf }),
+                    &[],
+                )
+                .await?;
+            for pl in v
+                .get("result")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default()
+            {
+                let id = pl["id"].as_u64().map(|n| n.to_string()).unwrap_or_default();
+                if id.is_empty() {
+                    continue;
+                }
+                out.push(PlaylistSummary {
+                    id,
+                    name: pl["name"].as_str().unwrap_or("歌单").to_string(),
+                    count: pl["trackCount"].as_u64().unwrap_or(0) as u32,
+                    cover_url: pl["picUrl"]
+                        .as_str()
+                        .or_else(|| pl["coverImgUrl"].as_str())
+                        .map(str::to_string),
+                    creator: pl
+                        .pointer("/creator/nickname")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string(),
+                });
+            }
+        }
+        Ok(out)
+    }
+
+    /// Songs of one playlist (`/api/v6/playlist/detail`).
+    async fn playlist_songs(&mut self, id: &str) -> Result<Vec<Track>> {
+        let v = self
+            .weapi_post(
+                "/api/v6/playlist/detail",
+                json!({ "id": id, "n": 1000, "s": 8 }),
+                &[],
+            )
+            .await?;
+        let songs = v
+            .pointer("/playlist/tracks")
+            .or_else(|| v.pointer("/playlist/songs"))
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        Ok(songs.iter().filter_map(parse_track).collect())
+    }
+
     /// Signed-in account profile: `/api/nickname/get` first, then the
     /// `/api/w/nuser/account/get` fallback. Downloads the avatar so the shell
     /// can show it without a second network path.
@@ -1020,6 +1192,9 @@ impl Netease {
             None => None,
         };
         tracing::info!(nickname = %nickname, vip, has_avatar = avatar.is_some(), "netease account profile");
+        if !user_id.is_empty() {
+            self.last_user_id = Some(user_id.clone());
+        }
         if !user_id.is_empty() && self.cookie_jar.contains_key("MUSIC_U") {
             self.remember_current_account(&user_id, &nickname);
         }
@@ -1320,6 +1495,26 @@ fn lyric_to_lrc(text: &str) -> String {
 /// Per-user config directory (`%APPDATA%/RustRadio`, macOS Application
 /// Support, or `$XDG_CONFIG_HOME/RustRadio`). Shared by the NetEase cookie
 /// and the persisted Qishui session.
+/// Stable on-disk file name for a cover URL (FNV-1a hash + extension).
+pub fn cover_cache_path(url: &str) -> Option<PathBuf> {
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for b in url.as_bytes() {
+        hash ^= *b as u64;
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    let ext = if url.contains(".png") {
+        "png"
+    } else if url.contains(".webp") {
+        "webp"
+    } else {
+        "jpg"
+    };
+    config_dir().map(|dir| {
+        dir.join("covers")
+            .join(format!("{hash:016x}.{ext}"))
+    })
+}
+
 pub(crate) fn config_dir() -> Option<PathBuf> {
     if cfg!(windows) {
         std::env::var("APPDATA")
