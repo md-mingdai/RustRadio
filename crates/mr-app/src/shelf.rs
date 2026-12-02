@@ -121,6 +121,10 @@ pub struct ShelfState {
     /// Pointer parallax, eased every frame (`pointerParallax *= 0.040` in the
     /// original, i.e. a ~0.25 s follow).
     parallax: (f32, f32),
+    /// Wall clock the shelf started opening (per-card summon stagger anchor).
+    opened_at: f64,
+    /// Open state of the previous frame (detects false -> true).
+    was_open: bool,
 }
 
 impl Default for ShelfState {
@@ -149,6 +153,8 @@ impl ShelfState {
             drag_accum: 0.0,
             last_rail: Rect::NOTHING,
             parallax: (0.0, 0.0),
+            opened_at: -10.0,
+            was_open: false,
         }
     }
 
@@ -255,7 +261,15 @@ pub fn draw(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut ShelfState, full
         detail_target,
         if detail_target > 0.5 { DETAIL_OPEN_S } else { DETAIL_CLOSE_S },
     );
+    if s.open && !s.was_open {
+        s.opened_at = now;
+    }
+    s.was_open = s.open;
     if first {
+        // A snapped shelf is fully summoned from the start.
+        if open_target > 0.5 {
+            s.opened_at = now - SUMMON_OPEN_S as f64 * 2.0;
+        }
         s.open_anim.snap(open_target);
         s.detail_anim.snap(detail_target);
         s.center_anim = s.center;
@@ -420,13 +434,9 @@ pub fn draw(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut ShelfState, full
         // A snapped (idle) shelf is fully revealed; only a live summon
         // animates the per-card stagger (the headless capture snaps the
         // transition, and elapsed() is 0 there).
-        let reveal = if s.open_anim.is_running() {
-            let raw = ((s.open_anim.elapsed() - dist * 0.035) / SUMMON_OPEN_S)
-                .clamp(0.0, 1.0);
-            anim::smoothstep(raw)
-        } else {
-            1.0
-        };
+        let raw = (((now - s.opened_at) as f32 - dist * 0.035) / SUMMON_OPEN_S)
+            .clamp(0.0, 1.0);
+        let reveal = anim::smoothstep(raw);
         let entry = (1.0 - reveal) * (0.82 + dist * 0.075) * 1.9;
         let scale = (1.0 - dist * 0.105).max(0.60) * (1.0 - (1.0 - reveal) * 0.12);
         // Breathing: only while floating (not pinned, no detail panel).
