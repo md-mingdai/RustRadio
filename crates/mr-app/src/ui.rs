@@ -187,6 +187,8 @@ pub struct UiState {
     pub search_results: bool,
     pub playlist_open: bool,
     pub fx_open: bool,
+    /// The console was pinned open by a fab click (survives pointer leave).
+    pub fx_pinned: bool,
     pub playlist_tab: usize,
     pub fx_tab: usize,
     pub selected_preset: u32,
@@ -273,6 +275,10 @@ pub struct UiState {
     pub pulses: Vec<Pulse>,
     /// Play-mode switch animation clock (0 = settled).
     pub mode_pop_at: f64,
+    /// FX fab hover clock (drives the peek of the visual console).
+    fx_peek_enter_at: f64,
+    /// Pointer left the FX zone; console closes when this passes.
+    fx_peek_leave_at: f64,
     /// Rects of interactive panels this frame (rebuilt every draw).
     pub hot_rects: Vec<Rect>,
     /// The capsule play button asked for a play/pause toggle; consumed by the
@@ -368,6 +374,7 @@ impl UiState {
             search_results: false,
             playlist_open: false,
             fx_open: false,
+            fx_pinned: false,
             playlist_tab: 0,
             fx_tab: 0,
             selected_preset: 0,
@@ -411,6 +418,8 @@ impl UiState {
             btn_fx: std::collections::HashMap::new(),
             pulses: Vec::new(),
             mode_pop_at: 0.0,
+            fx_peek_enter_at: 0.0,
+            fx_peek_leave_at: 0.0,
             hot_rects: Vec::new(),
             lyric_timing_offset: 0.0,
             lyric_timing_open: false,
@@ -719,6 +728,7 @@ pub fn draw(ui: &mut egui::Ui, s: &mut UiState) {
         draw_player(ui, &p, s, full, player_mix);
     }
 
+    draw_fx_fab(ui, &painter, s, full);
     let playlist_mix = s.playlist_mix.value();
     if s.playlist_open || playlist_mix > 0.01 {
         draw_playlist_panel(ui, &painter, s, full, playlist_mix);
@@ -813,6 +823,7 @@ pub fn draw(ui: &mut egui::Ui, s: &mut UiState) {
             // the shelf itself.
         } else if s.fx_open {
             s.fx_open = false;
+            s.fx_pinned = false;
         } else if s.playlist_open {
             s.playlist_open = false;
         } else if s.search_results {
@@ -2289,6 +2300,89 @@ fn draw_entry_card(
     }
 }
 
+/// Bottom-right visual-console fab (original `#fx-fab`: 54px glass circle,
+/// mint border, hover -2px scale 1.04). Hovering it (or the console itself)
+/// peeks the console open; leaving closes it after the original 170 ms.
+fn draw_fx_fab(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, full: Rect) {
+    if s.immersive || !s.diy {
+        // Original simple mode hides the fab and the console entirely.
+        s.fx_open = false;
+        return;
+    }
+    let center = Pos2::new(full.right() - 51.0, full.bottom() - 51.0);
+    let resp = interact(
+        ui,
+        Rect::from_center_size(center, Vec2::splat(54.0)),
+        "fx-fab",
+        Sense::click(),
+    );
+    let h = hover_amount(ui, &resp);
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    // Peek state machine: 170 ms hide delay, hover on the fab or console
+    // keeps it open.
+    let now = s.now;
+    let console_rect = fx_console_rect(full);
+    let over_console = ui
+        .input(|i| i.pointer.hover_pos())
+        .map(|p| console_rect.expand(24.0).contains(p) || p.y > full.bottom() - 96.0)
+        .unwrap_or(false);
+    if resp.hovered() || over_console {
+        if s.fx_peek_enter_at <= 0.0 {
+            s.fx_peek_enter_at = now;
+        }
+        s.fx_peek_leave_at = now + 0.17;
+    } else if s.fx_peek_leave_at > 0.0 && now > s.fx_peek_leave_at {
+        s.fx_peek_enter_at = 0.0;
+        s.fx_peek_leave_at = 0.0;
+    }
+    let peeking = s.fx_peek_enter_at > 0.0 && s.fx_peek_leave_at > now;
+    s.fx_open = s.fx_open || peeking;
+
+    // Circle: glass fill, mint border, hover lift.
+    let scale = 1.0 + 0.04 * h;
+    let c = center + Vec2::new(0.0, -2.0 * h);
+    painter.circle_filled(c, 27.0 * scale, Color32::from_rgba_unmultiplied(24, 28, 34, 200));
+    painter.circle_filled(
+        c,
+        27.0 * scale,
+        Color32::from_rgba_unmultiplied(0, 245, 212, (10.0 + 10.0 * h) as u8),
+    );
+    painter.circle_stroke(
+        c,
+        27.0 * scale,
+        Stroke::new(1.0, Color32::from_rgba_unmultiplied(0, 245, 212, (77.0 + 51.0 * h) as u8)),
+    );
+    let col = lerp_color(Color32::from_rgba_unmultiplied(232, 236, 239, 224), Color32::WHITE, h);
+    // Sliders glyph (original fab SVG).
+    painter.line_segment([c + Vec2::new(-8.0, -5.0), c + Vec2::new(0.0, -5.0)], Stroke::new(1.6, col));
+    painter.line_segment([c + Vec2::new(4.0, -5.0), c + Vec2::new(8.0, -5.0)], Stroke::new(1.6, col));
+    painter.circle_stroke(c + Vec2::new(2.0, -5.0), 2.2, Stroke::new(1.6, col));
+    painter.line_segment([c + Vec2::new(-8.0, 5.0), c + Vec2::new(-4.0, 5.0)], Stroke::new(1.6, col));
+    painter.line_segment([c + Vec2::new(0.0, 5.0), c + Vec2::new(8.0, 5.0)], Stroke::new(1.6, col));
+    painter.circle_stroke(c + Vec2::new(-2.0, 5.0), 2.2, Stroke::new(1.6, col));
+    if resp.clicked() {
+        // Click pins the console open; a second click (or its × button)
+        // unpins it.
+        s.fx_pinned = !s.fx_pinned;
+        s.fx_open = s.fx_pinned;
+        s.fx_peek_enter_at = 0.0;
+        s.fx_peek_leave_at = 0.0;
+    }
+    s.hot_rects.push(Rect::from_center_size(center, Vec2::splat(54.0)));
+}
+
+/// Console rect used by the peek hit test (same geometry as `draw_fx_panel`).
+fn fx_console_rect(full: Rect) -> Rect {
+    let w = 444.0f32.min(full.width() - 48.0);
+    let h = (full.height() - 132.0).min(650.0);
+    Rect::from_min_size(
+        Pos2::new(full.right() - w - 24.0, full.bottom() - 92.0 - h),
+        Vec2::new(w, h),
+    )
+}
+
 // ---------------------------------------------------------------------------
 // player bar
 // ---------------------------------------------------------------------------
@@ -3204,6 +3298,7 @@ fn draw_fx_panel(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, fu
     s.hot_rects.push(rect);
     if outside_click(ui, full, rect, "fx-console") {
         s.fx_open = false;
+        s.fx_pinned = false;
     }
     panel(painter, rect, 20, Color32::from_rgba_unmultiplied(6, 8, 10, 244));
     text_l(painter, Pos2::new(rect.left() + 18.0, rect.top() + 26.0), "视觉控制台", 14.0, ink());
@@ -3218,6 +3313,7 @@ fn draw_fx_panel(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, fu
     text_c(painter, close.center(), "×", 13.0, lerp_color(muted(), ink(), close_h));
     if close_resp.clicked() {
         s.fx_open = false;
+        s.fx_pinned = false;
     }
 
     let tabs = ["常用", "界面", "歌词", "动效", "歌单架", "系统"];
