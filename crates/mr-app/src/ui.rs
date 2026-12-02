@@ -191,6 +191,12 @@ pub struct UiState {
     pub fx_pinned: bool,
     /// Clock the mini queue opened (row stagger anchor).
     pub mini_queue_at: f64,
+    /// Controls auto-hide is on (original `fx.controlsAutoHide`, default off).
+    pub auto_hide_controls: bool,
+    /// The bar is currently tucked away (soft-hidden, translateY 88px).
+    pub controls_hidden: bool,
+    /// Pointer last interacted with the controls; the hide delay runs from it.
+    controls_awake_at: f64,
     pub playlist_tab: usize,
     pub fx_tab: usize,
     pub selected_preset: u32,
@@ -266,6 +272,10 @@ pub struct UiState {
     pub guide_step: Option<usize>,
     /// The guide was completed once (persisted).
     pub guide_seen: bool,
+    /// Clock the current guide step appeared (entrance + scan-line phase).
+    pub guide_started_at: f64,
+    /// Last step index drawn (restarts the entrance clock on change).
+    guide_step_index: usize,
     /// Pointer is over a panel/control; suppresses the scene wheel zoom.
     pub pointer_over_ui: bool,
     /// Files are being dragged over the window (drop overlay).
@@ -380,6 +390,9 @@ impl UiState {
             fx_open: false,
             fx_pinned: false,
             mini_queue_at: 0.0,
+            auto_hide_controls: false,
+            controls_hidden: false,
+            controls_awake_at: 0.0,
             playlist_tab: 0,
             fx_tab: 0,
             selected_preset: 0,
@@ -418,6 +431,8 @@ impl UiState {
             playlist_rows_at: 0.0,
             guide_step: None,
             guide_seen: false,
+            guide_started_at: 0.0,
+            guide_step_index: usize::MAX,
             pointer_over_ui: false,
             drag_hover: false,
             btn_fx: std::collections::HashMap::new(),
@@ -2316,6 +2331,38 @@ fn draw_entry_card(
     }
 }
 
+/// 164×4 white pill at the bottom edge (original `#bottom-handle`); it fades
+/// in as the controls tuck away and lifts on hover.
+fn draw_bottom_handle(
+    ui: &mut egui::Ui,
+    painter: &egui::Painter,
+    s: &mut UiState,
+    full: Rect,
+    vis: f32,
+    hovered: bool,
+) {
+    let hit = Rect::from_center_size(
+        Pos2::new(full.center().x, full.bottom() - 13.0 - 14.0),
+        Vec2::new(236.0, 28.0),
+    );
+    let resp = interact(ui, hit, "bottom-handle", Sense::click());
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    let h = hover_amount(ui, &resp);
+    let alpha = ((0.14 + 0.68 * h.max(if hovered { 0.5 } else { 0.0 })) * vis).clamp(0.0, 1.0);
+    let w = 164.0 * (0.88 + 0.12 * h);
+    let bar = Rect::from_center_size(
+        Pos2::new(full.center().x, full.bottom() - 13.0 - 2.0 * h),
+        Vec2::new(w, 4.0),
+    );
+    painter.rect_filled(bar, corner(2), white_a((185.0 * alpha) as u8));
+    if resp.clicked() {
+        s.controls_hidden = false;
+        s.controls_awake_at = s.now;
+    }
+}
+
 /// Bottom-right visual-console fab (original `#fx-fab`: 54px glass circle,
 /// mint border, hover -2px scale 1.04). Hovering it (or the console itself)
 /// peeks the console open; leaving closes it after the original 170 ms.
@@ -2412,6 +2459,40 @@ fn draw_player(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, full
     // Rise 36px and scale .972 -> 1 while fading in (original #bottom-bar:
     // translateY(36px) scale(.972), .46s cubic-bezier(.16,1,.3,1)).
     let full = full.translate(Vec2::new(0.0, 36.0 * (1.0 - mix)));
+
+    // Controls auto-hide (original `fx.controlsAutoHide`, off by default):
+    // 480 ms after the pointer leaves the bar the controls tuck away
+    // (soft-hidden: translateY 88px) and a 164x4 handle appears.
+    let bar_guess = Rect::from_min_size(
+        Pos2::new(full.center().x - 540.0, full.bottom() - PLAYER_H - 16.0),
+        Vec2::new(1080.0, PLAYER_H),
+    );
+    let pointer = ui.input(|i| i.pointer.hover_pos());
+    let over_bar = pointer
+        .map(|p| bar_guess.expand(18.0).contains(p) || p.y > full.bottom() - 60.0)
+        .unwrap_or(false);
+    if s.auto_hide_controls {
+        if over_bar {
+            s.controls_awake_at = s.now;
+            s.controls_hidden = false;
+        } else if s.now - s.controls_awake_at > 0.48 {
+            s.controls_hidden = true;
+        }
+    } else {
+        s.controls_hidden = false;
+        s.controls_awake_at = s.now;
+    }
+    let hidden_anim = ui.ctx().animate_bool_with_time_and_easing(
+        egui::Id::new(("mineradio", "controls-hidden")),
+        s.controls_hidden,
+        0.42,
+        anim::ease_out_cubic,
+    );
+    if hidden_anim > 0.01 {
+        draw_bottom_handle(ui, painter, s, full, hidden_anim, over_bar);
+    }
+    let full = full.translate(Vec2::new(0.0, 88.0 * hidden_anim));
+    let mix = mix * (1.0 - hidden_anim);
     let w = if s.immersive {
         620.0
     } else {
@@ -2932,7 +3013,13 @@ fn draw_player(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, full
                 );
                 painter.line_segment([c + Vec2::new(-3.0, 0.0), c + Vec2::new(3.0, 0.0)], Stroke::new(1.2, col));
                 if resp.clicked() {
-                    s.toast("控制台自动隐藏");
+                    s.auto_hide_controls = !s.auto_hide_controls;
+                    s.controls_awake_at = s.now;
+                    s.toast(if s.auto_hide_controls {
+                        "控制台自动隐藏：开"
+                    } else {
+                        "控制台自动隐藏：关"
+                    });
                 }
             }
             "volume" => {
@@ -4204,8 +4291,13 @@ fn guide_target_rect(target: GuideTarget, full: Rect) -> Rect {
 
 fn draw_guide(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, full: Rect) {
     let Some(idx) = s.guide_step else {
+        s.guide_started_at = 0.0;
         return;
     };
+    if s.guide_started_at <= 0.0 || s.guide_step_index != idx {
+        s.guide_started_at = s.now;
+        s.guide_step_index = idx;
+    }
     let steps: &[GuideStep] = if s.diy { &GUIDE_STEPS_DIY } else { &GUIDE_STEPS };
     let idx = idx.min(steps.len() - 1);
     let step = &steps[idx];
@@ -4279,6 +4371,35 @@ fn draw_guide(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, full:
     if surface.clicked() {
         advance_guide(s, steps.len());
     }
+
+    // Entrance: card rises 10px and scales .982 -> 1 over .38s; the ring
+    // slides to the new target (both handled by easing this frame's offsets
+    // against the guide clock).
+    let guide_t = ((s.now - s.guide_started_at) / 0.38).clamp(0.0, 1.0) as f32;
+    let g_ease = anim::Easing::Bezier16_1_3_1.eval(guide_t);
+    let card = Rect::from_center_size(
+        card.center() + Vec2::new(0.0, 10.0 * (1.0 - g_ease)),
+        card.size() * (0.982 + 0.018 * g_ease),
+    );
+    let card_painter = &painter_alpha(painter, 0.4 + 0.6 * g_ease);
+    let painter = card_painter;
+
+    // Scanning line inside the ring (original `visual-guide-scan 1.8s`:
+    // translateY 0 -> 82px, opacity .26 -> .72 -> .18).
+    let scan_t = ((s.now - s.guide_started_at) % 1.8) / 1.8;
+    let scan_y = ring.top() + ring.height() * scan_t as f32;
+    let scan_a = if scan_t < 0.5 {
+        0.26 + (0.72 - 0.26) * (scan_t as f32 / 0.5)
+    } else {
+        0.72 + (0.18 - 0.72) * ((scan_t as f32 - 0.5) / 0.5)
+    };
+    painter.line_segment(
+        [
+            Pos2::new(ring.left() + 6.0, scan_y),
+            Pos2::new(ring.right() - 6.0, scan_y),
+        ],
+        Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 255, 255, (scan_a * 255.0) as u8)),
+    );
 
     // Card glass.
     for i in 0..4 {
