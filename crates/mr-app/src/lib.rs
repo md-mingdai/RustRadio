@@ -2340,7 +2340,12 @@ impl eframe::App for EframeApp {
                 if let Some(tray) = &self.tray {
                     tray.set_window_visible(false);
                 }
+                // Unmap first (leaves the taskbar); some Wayland compositors
+                // ignore a bare Visible(false), so minimise as a fallback —
+                // whichever the compositor honours, the process keeps running
+                // behind the tray icon.
                 ui.ctx().send_viewport_cmd(egui::ViewportCommand::Visible(false));
+                ui.ctx().send_viewport_cmd(egui::ViewportCommand::Minimized(true));
             } else {
                 // No tray: honour the close. Persist first so the next launch
                 // restores the session.
@@ -2480,6 +2485,7 @@ mod tray_tray {
                                     ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
                                 } else {
                                     ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+                                    ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
                                 }
                             }
                             ID_PLAY_PAUSE => play_thread.store(true, Ordering::Relaxed),

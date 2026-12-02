@@ -1102,7 +1102,11 @@ fn draw_card(
     text_l(
         painter,
         Pos2::new(tx, rect.top() + 60.0),
-        format!("{} 首 · 歌单", pl.count),
+        if pl.creator.is_empty() {
+            format!("{} 首 · 歌单", pl.count)
+        } else {
+            format!("{} 首 · {}", pl.count, truncate(&pl.creator, text_w - 34.0, 10.0))
+        },
         10.0,
         muted_c,
     );
