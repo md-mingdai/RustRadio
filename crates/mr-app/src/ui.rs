@@ -688,6 +688,7 @@ pub fn draw(ui: &mut egui::Ui, s: &mut UiState) {
         draw_login_modal(ui, &painter, s, full, login_mix, login_mask);
     }
 
+    draw_thumb(ui, &painter, s, full);
     draw_toast(ui, &painter, s, full);
     draw_guide(ui, &painter, s, full);
 
@@ -699,7 +700,11 @@ pub fn draw(ui: &mut egui::Ui, s: &mut UiState) {
     };
 
     if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-        if s.shelf.on_escape() {
+        if s.guide_step.is_some() {
+            // Escape leaves the guide (counts as seen, like 跳过).
+            s.guide_step = None;
+            s.guide_seen = true;
+        } else if s.shelf.on_escape() {
             // The shelf eats Escape to close its detail panel first, then
             // the shelf itself.
         } else if s.fx_open {
@@ -1559,7 +1564,8 @@ fn draw_home(
         Vec2::new(cw, (bottom - top).max(240.0)),
     );
     let gap = 14.0;
-    let hero_w = (cw * 0.37).max(330.0);
+    // Original grid: minmax(320px,.82fr) | minmax(0,1.78fr).
+    let hero_w = (cw * 0.315).max(320.0);
     let hero = Rect::from_min_size(container.min, Vec2::new(hero_w, container.height()));
     let right_x = hero.right() + gap;
     let right_w = container.right() - right_x;
@@ -1586,8 +1592,20 @@ fn draw_home(
         if resp.hovered() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         }
-        // Cards lift 2.5px and scale 1.009 on hover (original .22s settle).
-        let draw_rect = lift_scale(r, 2.5 * hover, 1.0 + 0.009 * hover);
+        // Cards float on a 7.4 s cycle (original `home-card-float`, delays
+        // -1.4/-2.6/-3.8 s) and lift 3px on hover, which freezes the float.
+        let float = if hover > 0.05 {
+            0.0
+        } else {
+            let phase = s.now as f32 * (std::f32::consts::TAU / 7.4)
+                - i as f32 * (std::f32::consts::TAU / 7.4) * 1.4;
+            phase.sin() * 2.4
+        };
+        let draw_rect = lift_scale(
+            r.translate(Vec2::new(0.0, float)),
+            3.0 * hover,
+            1.0 + 0.009 * hover,
+        );
         let art_track = match i {
             1 => None,
             2 if !s.queue.is_empty() => Some(0),
@@ -3484,14 +3502,15 @@ fn draw_toast(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, full:
     let fade_out = anim::smoothstep((remaining / TOAST_OUT_S).clamp(0.0, 1.0) as f32);
     let alpha = fade_in.min(fade_out);
     let dy = -6.0 * (1.0 - fade_in);
-    let w = (msg.len() as f32 * 14.0 + 40.0).clamp(120.0, 520.0);
+    // Original #toast: 10px radius, 12.5px text, 10/18 padding, top 84px.
+    let w = (msg.len() as f32 * 13.0 + 36.0).clamp(120.0, 520.0);
     let rect = Rect::from_center_size(
         Pos2::new(full.center().x, full.top() + 84.0 + dy),
-        Vec2::new(w, 34.0),
+        Vec2::new(w, 38.0),
     );
     let p = painter_alpha(painter, alpha);
-    panel(&p, rect, 17, Color32::from_rgba_unmultiplied(14, 17, 22, 242));
-    text_c(&p, rect.center(), msg, 11.5, ink());
+    panel(&p, rect, 10, Color32::from_rgba_unmultiplied(20, 20, 28, 190));
+    text_c(&p, rect.center(), msg, 12.5, ink());
     if s.update_toast {
         // The "发现新版本" notice doubles as a shortcut to the release page.
         let resp = interact(ui, rect, "toast-update", Sense::click());
@@ -3504,6 +3523,54 @@ fn draw_toast(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, full:
             s.update_toast = false;
         }
     }
+}
+
+/// Bottom-left cover chip (original `#thumb-wrap`: 64×64 art, 8px radius,
+/// title/artist beside it). Only shown when the player bar is hidden or the
+/// stage is immersive, like the original's idle thumbnail.
+fn draw_thumb(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, full: Rect) {
+    let show = s.playing && (s.immersive || s.player_mix.value() < 0.55);
+    let anim = ui.ctx().animate_bool_with_time_and_easing(
+        egui::Id::new(("mineradio", "thumb-anim")),
+        show,
+        0.5,
+        anim::ease_out_cubic,
+    );
+    if anim <= 0.01 {
+        return;
+    }
+    let p = painter_alpha(painter, anim);
+    let art = Rect::from_min_size(
+        Pos2::new(full.left() + 24.0, full.bottom() - 24.0 - 64.0),
+        Vec2::splat(64.0),
+    );
+    let track = s.active_track().clone();
+    match &s.cover_texture {
+        Some(tex) => rounded_texture(ui, tex, art, 8),
+        None => cover_art(&p, art, track.hue, 8),
+    }
+    let resp = interact(ui, art, "thumb-art", Sense::click());
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    if resp.clicked() {
+        s.home = false;
+    }
+    text_l(
+        &p,
+        Pos2::new(art.right() + 14.0, art.center().y - 9.0),
+        truncate(&track.title, 230.0, 13.0),
+        13.0,
+        ink(),
+    );
+    text_l(
+        &p,
+        Pos2::new(art.right() + 14.0, art.center().y + 9.0),
+        truncate(&track.artist, 230.0, 11.0),
+        11.0,
+        muted(),
+    );
+    s.hot_rects.push(Rect::from_min_max(art.min, Pos2::new(art.right() + 250.0, art.bottom())));
 }
 
 // ---------------------------------------------------------------------------
