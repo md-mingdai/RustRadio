@@ -639,12 +639,24 @@ impl LyricStage {
             u.view_proj = view_proj.to_cols_array_2d();
             let world_h = height;
             let world_w = (world_h * row_gpu.aspect).min(8.0);
+            // Original per-row entrance (`14-stage-lyrics-rendering`): the
+            // current row's age drives a smoothstep `a`; the row slides in
+            // along its direction and picks up a two-frequency "breathe".
+            let age = (now - row_gpu.row.start).max(0.0) as f32;
+            let a = smoothstep01((age / 0.54).min(1.0));
+            let seed = i as f32 * 1.37;
+            let breathe = (now as f32 * 0.92 + seed).sin() * 0.050
+                + (now as f32 * 0.41 + seed * 0.7).sin() * 0.028;
             let bob = if is_current {
-                (now as f32 * 1.6).sin() * 0.006 + beat * 0.02
+                0.34 * (1.0 - a) + breathe * 0.06
             } else {
                 0.0
             };
-            let scale = if is_current { 1.0 + beat * 0.012 } else { 1.0 };
+            let scale = if is_current {
+                0.96 + 0.055 * a + breathe + beat * 0.038
+            } else {
+                1.0
+            };
             // The original lyric group copies the particle world quaternion
             // (Three.js Euler 'XYZ': R = Rx * Ry), so the whole stage tilts
             // with the drag-spun dot matrix.
@@ -1003,4 +1015,8 @@ mod tests {
         // Interior pixels keep a low halo (the stroke ring is at the border).
         assert!(h.data[(16 * 32 + 16) as usize] < 0.95);
     }
+}
+fn smoothstep01(t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
 }

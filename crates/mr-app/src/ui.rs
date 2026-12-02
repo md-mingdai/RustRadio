@@ -49,7 +49,7 @@ const SEARCH_CLOSE_S: f32 = 0.35;
 /// Lyric stage and active-line crossfade.
 const LYRIC_STAGE_OPEN_S: f32 = 0.44;
 const LYRIC_STAGE_CLOSE_S: f32 = 0.34;
-const LYRIC_LINE_S: f32 = 0.30;
+const LYRIC_LINE_S: f32 = 0.90;
 /// Toast: `.18s` fade/slide in, `.30s` fade out at the end of its lifetime.
 const TOAST_IN_S: f64 = 0.30;
 const TOAST_OUT_S: f64 = 0.30;
@@ -2950,12 +2950,16 @@ fn draw_lyrics(painter: &egui::Painter, s: &UiState, full: Rect, now: f64) {
             // then recedes to neighbour size while fading out.
             let a = if off.abs() == 1 { 120.0 } else { 54.0 };
             if is_prev {
-                let t_old = (1.0 - fade).clamp(0.0, 1.0);
-                let size = active_size * (0.58 + 0.42 * t_old);
-                let alpha = (a + (255.0 - a) * t_old).clamp(0.0, 255.0) as u8;
-                y += -6.0 * (1.0 - fade);
+                // `lyr-out`: flies to (+60, -40) and shrinks to .78 while the
+                // new line takes over.
+                let t_out = 1.0 - fade;
+                let e_out = anim::Easing::Bezier55_0_85_45.eval(t_out);
+                let size = active_size * (1.0 - 0.22 * e_out);
+                let alpha = (255.0 * (1.0 - t_out)).clamp(0.0, 255.0) as u8;
+                y += -40.0 * e_out;
+                let x = center.x + 60.0 * e_out;
                 painter.text(
-                    Pos2::new(center.x, y),
+                    Pos2::new(x, y),
                     Align2::CENTER_CENTER,
                     text,
                     FontId::proportional(size),
