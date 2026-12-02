@@ -230,6 +230,8 @@ pub struct UiState {
     pub covers: std::collections::HashMap<String, egui::TextureHandle>,
     /// URLs the UI wants fetched this frame; drained by the app.
     pub cover_requests: Vec<String>,
+    /// Mini-queue popover above the player bar (original `miniQueueOpen`).
+    pub mini_queue_open: bool,
     /// Visual guide step (`None` = inactive).
     pub guide_step: Option<usize>,
     /// The guide was completed once (persisted).
@@ -363,6 +365,7 @@ impl UiState {
             play_mode: 0,
             covers: std::collections::HashMap::new(),
             cover_requests: Vec::new(),
+            mini_queue_open: false,
             guide_step: None,
             guide_seen: false,
             pointer_over_ui: false,
@@ -2259,6 +2262,7 @@ fn draw_player(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, full
     let gap = 10.0;
     let total = 5.0 * btn + 58.0 + 5.0 * gap;
     let mut x = center.x - total * 0.5;
+    let mut queue_btn = Rect::NOTHING;
     for name in order.iter() {
         let is_play = *name == "play";
         let sz = if is_play { 58.0 } else { btn };
@@ -2400,6 +2404,7 @@ fn draw_player(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, full
                 }
             }
             "list" => {
+                queue_btn = r;
                 let c = r.center();
                 for i in -1..=1 {
                     painter.line_segment(
@@ -2408,10 +2413,84 @@ fn draw_player(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, full
                     );
                 }
                 if resp.clicked() {
-                    s.playlist_open = !s.playlist_open;
+                    s.mini_queue_open = !s.mini_queue_open;
                 }
             }
             _ => {}
+        }
+    }
+
+    // Mini queue popover (original #mini-queue-popover: 420 wide, 16 radius,
+    // rides 14px above the bar, row list scrollable).
+    let mq_anim = ui.ctx().animate_bool_with_time_and_easing(
+        egui::Id::new(("mineradio", "mini-queue-anim")),
+        s.mini_queue_open,
+        0.18,
+        anim::ease_out_cubic,
+    );
+    if s.mini_queue_open || mq_anim > 0.01 {
+        let mq_w = 420.0f32.min(full.width() - 32.0);
+        let rows = 8.0f32;
+        let mq_h = (s.queue.len() as f32 * 34.0 + 52.0).clamp(120.0, rows * 34.0 + 52.0);
+        let mq = Rect::from_min_size(
+            Pos2::new(rect.right() - mq_w, rect.top() - 14.0 - mq_h + 12.0 * (1.0 - mq_anim)),
+            Vec2::new(mq_w, mq_h),
+        );
+        let p = &painter_alpha(painter, mq_anim);
+        // Non-blocking outside click: the rest of the UI keeps working while
+        // the popover is open; a click anywhere outside closes it.
+        if s.mini_queue_open && ui.input(|i| i.pointer.any_click()) {
+            if let Some(pos) = ui.input(|i| i.pointer.interact_pos()) {
+                if !mq.contains(pos) && !queue_btn.contains(pos) {
+                    s.mini_queue_open = false;
+                }
+            }
+        }
+        s.hot_rects.push(mq);
+        panel(p, mq, 16, Color32::from_rgba_unmultiplied(10, 12, 17, 228));
+        text_l(p, Pos2::new(mq.left() + 16.0, mq.top() + 22.0), "当前队列", 13.0, ink());
+        text_r(
+            p,
+            Pos2::new(mq.right() - 42.0, mq.top() + 22.0),
+            format!("{} 首", s.queue.len()),
+            10.0,
+            muted(),
+        );
+        let close = Rect::from_center_size(Pos2::new(mq.right() - 24.0, mq.top() + 22.0), Vec2::splat(22.0));
+        let close_resp = interact(ui, close, "mini-queue-close", Sense::click());
+        if close_resp.clicked() {
+            s.mini_queue_open = false;
+        }
+        text_c(p, close.center(), "×", 14.0, lerp_color(muted(), ink(), hover_amount(ui, &close_resp)));
+        let mut y = mq.top() + 44.0;
+        for (i, t) in s.queue.iter().take(8).enumerate() {
+            let row = Rect::from_min_size(Pos2::new(mq.left() + 8.0, y), Vec2::new(mq.width() - 16.0, 30.0));
+            if row.bottom() > mq.bottom() - 6.0 {
+                break;
+            }
+            let resp = interact(ui, row, &format!("mini-queue-row-{i}"), Sense::click());
+            let rh = hover_anim(ui, &resp, HOVER_ROW_S);
+            let active = i == s.active;
+            if active {
+                p.rect_filled(row, corner(9), Color32::from_rgba_unmultiplied(0, 245, 212, 18));
+            } else if rh > 0.005 {
+                p.rect_filled(row, corner(9), white_a((10.0 * rh) as u8));
+            }
+            text_l(
+                p,
+                Pos2::new(row.left() + 10.0, row.center().y),
+                truncate(&t.title, row.width() - 120.0, 12.0),
+                12.0,
+                if active { home_accent() } else { ink() },
+            );
+            text_r(p, Pos2::new(row.right() - 10.0, row.center().y), t.artist.as_str(), 9.5, muted());
+            if resp.clicked() {
+                s.active = i;
+                s.playing = true;
+                s.home = false;
+                s.mini_queue_open = false;
+            }
+            y += 32.0;
         }
     }
 
@@ -2427,7 +2506,8 @@ fn draw_player(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, full
         white_a(128),
     );
     x -= time_w;
-    let buttons = ["lyrics-timing", "volume", "hide", "immersive", "fullscreen"];
+    let buttons = ["fullscreen", "immersive", "hide", "volume", "lyrics-timing"];
+    let mut volume_btn = Rect::NOTHING;
     for name in buttons {
         let r = Rect::from_center_size(Pos2::new(x - 18.0, rect.center().y), Vec2::new(30.0, 30.0));
         x -= 36.0;
@@ -2503,6 +2583,7 @@ fn draw_player(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, full
                 }
             }
             "volume" => {
+                volume_btn = r;
                 painter.line_segment([c + Vec2::new(-7.0, -3.0), c + Vec2::new(-3.0, -3.0)], Stroke::new(1.3, col));
                 painter.line_segment([c + Vec2::new(-3.0, -3.0), c + Vec2::new(2.0, -7.0)], Stroke::new(1.3, col));
                 painter.line_segment([c + Vec2::new(-3.0, 3.0), c + Vec2::new(2.0, 7.0)], Stroke::new(1.3, col));
@@ -2517,16 +2598,26 @@ fn draw_player(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, full
         }
     }
 
+    // Original opens the volume popover on hover (.volume-control:hover);
+    // do the same by treating hover as open.
+    let vol_hover = ui
+        .input(|i| i.pointer.hover_pos())
+        .map(|p| volume_btn.expand(6.0).contains(p))
+        .unwrap_or(false);
+    let vol_open = s.volume_open || vol_hover;
     let vol_anim = ui.ctx().animate_bool_with_time_and_easing(
         egui::Id::new(("mineradio", "volume-pop-anim")),
-        s.volume_open,
+        vol_open,
         0.16,
         anim::ease_out_cubic,
     );
-    if s.volume_open || vol_anim > 0.01 {
+    if vol_open || vol_anim > 0.01 {
         let pop = Rect::from_min_size(
-            Pos2::new(rect.right() - 230.0, rect.top() - 54.0 + 6.0 * (1.0 - vol_anim)),
-            Vec2::new(190.0, 40.0),
+            Pos2::new(
+                (volume_btn.center().x - 113.0).clamp(full.left() + 8.0, full.right() - 234.0),
+                rect.top() - 54.0 + 6.0 * (1.0 - vol_anim),
+            ),
+            Vec2::new(226.0, 40.0),
         );
         let painter = &painter_alpha(painter, vol_anim);
         if outside_click(ui, full, pop, "volume-pop") {
