@@ -154,6 +154,25 @@ impl DemoTrack {
     }
 }
 
+/// Composite hover/press animation for one player-bar control.
+#[derive(Clone, Copy, Default)]
+pub struct BtnFx {
+    pub hover: f32,
+    pub press: f32,
+    /// Icon rotation in radians (release flick, elastic settle).
+    pub icon_rot: f32,
+}
+
+/// A one-shot expanding ring (click pulse).
+#[derive(Clone, Copy)]
+pub struct Pulse {
+    pub center: Pos2,
+    pub radius: f32,
+    pub started: f64,
+    pub secs: f64,
+    pub color: Color32,
+}
+
 pub struct UiState {
     pub home: bool,
     pub diy: bool,
@@ -246,6 +265,13 @@ pub struct UiState {
     pub pointer_over_ui: bool,
     /// Files are being dragged over the window (drop overlay).
     pub drag_hover: bool,
+    /// Per-control hover/press state for the composite button feedback
+    /// (original GSAP `control-glass-animations`).
+    pub btn_fx: std::collections::HashMap<&'static str, BtnFx>,
+    /// One-shot click pulse rings: (centre, radius0, started at).
+    pub pulses: Vec<Pulse>,
+    /// Play-mode switch animation clock (0 = settled).
+    pub mode_pop_at: f64,
     /// Rects of interactive panels this frame (rebuilt every draw).
     pub hot_rects: Vec<Rect>,
     /// The capsule play button asked for a play/pause toggle; consumed by the
@@ -381,6 +407,9 @@ impl UiState {
             guide_seen: false,
             pointer_over_ui: false,
             drag_hover: false,
+            btn_fx: std::collections::HashMap::new(),
+            pulses: Vec::new(),
+            mode_pop_at: 0.0,
             hot_rects: Vec::new(),
             lyric_timing_offset: 0.0,
             lyric_timing_open: false,
@@ -708,6 +737,7 @@ pub fn draw(ui: &mut egui::Ui, s: &mut UiState) {
         draw_login_modal(ui, &painter, s, full, login_mix, login_mask);
     }
 
+    tick_pulses(s, &painter);
     draw_thumb(ui, &painter, s, full);
     draw_toast(ui, &painter, s, full);
     draw_drop_overlay(&painter, s, full);
@@ -918,6 +948,63 @@ fn press_amount(ui: &egui::Ui, resp: &egui::Response) -> f32 {
         PRESS_S,
         anim::ease_out_cubic,
     )
+}
+
+/// Release-flick magnitude: |rot| / 0.087 in 0..1 (used to swell the icon
+/// briefly while it swings back).
+fn fx_press_icon(icon_rot: f32) -> f32 {
+    (icon_rot.abs() / 0.087).clamp(0.0, 1.0)
+}
+
+/// Stable `'static` key for a player-bar control id.
+fn name_id(name: &str) -> &'static str {
+    match name {
+        "mode" => "mode",
+        "cuefield" => "cuefield",
+        "prev" => "prev",
+        "play" => "play",
+        "next" => "next",
+        "list" => "list",
+        _ => "other",
+    }
+}
+
+/// Advances one player-bar control's composite feedback and returns
+/// `(lift_px, scale, press, icon_rot)` (original `control-glass-animations`:
+/// hover y-2 scale 1.08 / .20s, press scale .90 / .10s, release
+/// back.out(1.9) / .24s, icon flick -5deg elastic).
+fn ctrl_fx(s: &mut UiState, ui: &egui::Ui, resp: &egui::Response, id: &'static str, is_play: bool) -> (f32, f32, f32, f32) {
+    let dt = anim::frame_dt(ui);
+    let fx = s.btn_fx.entry(id).or_default();
+    let hover_t = if resp.hovered() { 1.0 } else { 0.0 };
+    let press_t = if resp.is_pointer_button_down_on() { 1.0 } else { 0.0 };
+    let rate_h = 1.0 - (-dt / if hover_t > fx.hover { 0.070 } else { 0.090 }).exp();
+    let rate_p = 1.0 - (-dt / if press_t > fx.press { 0.035 } else { 0.085 }).exp();
+    fx.hover += (hover_t - fx.hover) * rate_h;
+    let was_pressed = fx.press > 0.25;
+    fx.press += (press_t - fx.press) * rate_p;
+    // Release flick: the icon swings -5deg and settles elastically.
+    if was_pressed && press_t < 0.5 {
+        fx.icon_rot = -0.087;
+    }
+    fx.icon_rot *= (-dt / 0.11).exp();
+    let lift = 2.0 * fx.hover;
+    let scale = 1.0 + if is_play { 0.012 * fx.hover } else { 0.08 * fx.hover } - 0.10 * fx.press;
+    (lift, scale, fx.press, fx.icon_rot)
+}
+
+/// Advances the one-shot pulse rings (expanding, fading stroke).
+fn tick_pulses(s: &mut UiState, painter: &egui::Painter) {
+    let now = s.now;
+    s.pulses.retain(|p| now - p.started < p.secs);
+    for p in &s.pulses {
+        let t = ((now - p.started) / p.secs).clamp(0.0, 1.0) as f32;
+        let e = anim::ease_out_cubic(t);
+        let r = p.radius + 18.0 * e;
+        let a = (0.34 * (1.0 - t)) * 255.0;
+        let col = Color32::from_rgba_unmultiplied(p.color.r(), p.color.g(), p.color.b(), a as u8);
+        painter.circle_stroke(p.center, r, Stroke::new(2.0, col));
+    }
 }
 
 /// Blend two colours (including alpha) in `0..=1` space.
@@ -2208,8 +2295,9 @@ fn fmt_time(secs: f32) -> String {
 }
 
 fn draw_player(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, full: Rect, mix: f32) {
-    // Rise 28px while the bar fades in (opacity applied by the caller).
-    let full = full.translate(Vec2::new(0.0, 28.0 * (1.0 - mix)));
+    // Rise 36px and scale .972 -> 1 while fading in (original #bottom-bar:
+    // translateY(36px) scale(.972), .46s cubic-bezier(.16,1,.3,1)).
+    let full = full.translate(Vec2::new(0.0, 36.0 * (1.0 - mix)));
     let w = if s.immersive {
         620.0
     } else {
@@ -2350,15 +2438,37 @@ fn draw_player(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, full
         let r = Rect::from_center_size(Pos2::new(x + sz * 0.5, center.y), Vec2::splat(sz));
         x += sz + gap;
         let resp = interact(ui, r, &format!("player-{name}"), Sense::click());
-        let h = hover_amount(ui, &resp);
+        let is_play_btn = *name == "play";
+        let (lift, fx_scale, press, icon_rot) =
+            ctrl_fx(s, ui, &resp, name_id(name), is_play_btn);
         if resp.hovered() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        // Composite transform: lift on hover, shrink on press, overshoot on
+        // release (the release flick is baked into icon_rot).
+        let r = Rect::from_center_size(
+            r.center() - Vec2::new(0.0, lift - 2.0 * press),
+            r.size() * fx_scale,
+        );
+        let h = s.btn_fx.get(name_id(name)).map(|f| f.hover).unwrap_or(0.0);
+        if resp.clicked() {
+            let col = if is_play_btn {
+                Color32::from_rgb(255, 63, 85)
+            } else {
+                Color32::WHITE
+            };
+            s.pulses.push(Pulse {
+                center: r.center(),
+                radius: r.width() * 0.5,
+                started: s.now,
+                secs: if is_play_btn { 0.58 } else { 0.42 },
+                color: col,
+            });
         }
         if is_play {
             // Original #play-btn: 58px glass circle (dark, inner white rim,
             // accent glow on hover), -1px + 1.012 scale on hover, .965 held.
-            let press = press_amount(ui, &resp);
-            let scale = 1.0 + 0.012 * h - 0.035 * press;
+            let scale = fx_scale;
             let radius = sz * 0.5 * scale;
             let center = r.center() + Vec2::new(0.0, -1.0 * h);
             if h > 0.005 {
@@ -2399,6 +2509,32 @@ fn draw_player(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, full
             painter.circle_filled(r.center(), r.width() * 0.38, white_a((14.0 * h) as u8));
         }
         let col = lerp_color(white_a(190), ink(), h);
+        // Icon layer: release flick rotation + mode-pop spring.
+        let mode_pop = if *name == "mode" {
+            let age = (s.now - s.mode_pop_at).max(0.0) as f32;
+            if s.mode_pop_at > 0.0 && age < 0.60 {
+                // 0..0.16s: scale up to 1.12/4deg; 0.16..0.50s: back.out(2.1).
+                if age < 0.16 {
+                    let t = anim::ease_out_cubic(age / 0.16);
+                    (1.0 + 0.12 * t, 4.0f32.to_radians() * t)
+                } else {
+                    let t = ((age - 0.16) / 0.34).clamp(0.0, 1.0);
+                    let e = anim::ease_out_back(t, 2.1);
+                    (1.12 + (1.0 - 1.12) * e, 4.0f32.to_radians() * (1.0 - e))
+                }
+            } else {
+                (1.0, 0.0)
+            }
+        } else {
+            (1.0, 0.0)
+        };
+        // Icon layer: the mode-pop spring and the release flick both scale
+        // the icon around the button centre.
+        let icon_scale = mode_pop.0 * (1.0 + 0.10 * fx_press_icon(icon_rot));
+        let r = Rect::from_center_size(r.center(), r.size() * icon_scale);
+        // Icon translation (release flick lifts the icon slightly).
+        let icon_dy = -1.5 * fx_press_icon(icon_rot);
+        let r = r.translate(Vec2::new(0.0, icon_dy));
         match *name {
             "mode" => {
                 // One play-mode button cycling loop -> shuffle -> single
@@ -2429,6 +2565,7 @@ fn draw_player(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, full
                 }
                 if resp.clicked() {
                     s.play_mode = (s.play_mode + 1) % 3;
+                    s.mode_pop_at = s.now;
                     s.toast(match s.play_mode {
                         1 => "播放模式: 随机播放",
                         2 => "播放模式: 单曲循环",

@@ -39,6 +39,10 @@ pub enum Easing {
     Bezier18_86_24_1,
     /// `cubic-bezier(.2, .8, .2, 1)` — small UI pops.
     Bezier2_8_2_1,
+    /// `cubic-bezier(.16, .84, .32, 1.02)` — lyric line entrance.
+    Bezier16_84_32_1_02,
+    /// `cubic-bezier(.55, 0, .85, .45)` — lyric line exit.
+    Bezier55_0_85_45,
 }
 
 impl Easing {
@@ -57,6 +61,8 @@ impl Easing {
             Self::Bezier5_0_7_1 => bezier_y(t, 0.5, 0.0, 0.7, 1.0),
             Self::Bezier18_86_24_1 => bezier_y(t, 0.18, 0.86, 0.24, 1.0),
             Self::Bezier2_8_2_1 => bezier_y(t, 0.2, 0.8, 0.2, 1.0),
+            Self::Bezier16_84_32_1_02 => bezier_y(t, 0.16, 0.84, 0.32, 1.02),
+            Self::Bezier55_0_85_45 => bezier_y(t, 0.55, 0.0, 0.85, 0.45),
         }
     }
 }
@@ -100,6 +106,27 @@ pub fn ease_in_out_cubic(t: f32) -> f32 {
         let f = -2.0 * t + 2.0;
         1.0 - f * f * f * 0.5
     }
+}
+
+/// GSAP `back.out(s)` — overshoots past the target then settles.
+pub fn ease_out_back(t: f32, s: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0) - 1.0;
+    1.0 + t * t * ((s + 1.0) * t + s)
+}
+
+/// GSAP `elastic.out(a, p)` — damped spring oscillation.
+pub fn ease_out_elastic(t: f32, amplitude: f32, period: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    if t <= 0.0 {
+        return 0.0;
+    }
+    if t >= 1.0 {
+        return 1.0;
+    }
+    let p = period.max(0.001);
+    let a = amplitude.max(1.0);
+    let s = p / std::f32::consts::TAU * (1.0 / a).clamp(-1.0, 1.0).acos();
+    a * 2f32.powf(-10.0 * t) * ((t - s) * std::f32::consts::TAU / p).sin() + 1.0
 }
 
 /// `t²(3 - 2t)`
@@ -235,6 +262,22 @@ impl Animated {
 
     pub fn value(&self) -> f32 {
         self.value
+    }
+
+    /// Seconds since the running tween started (0 when idle).
+    pub fn elapsed(&self) -> f32 {
+        self.elapsed
+    }
+
+    /// Advance with a different curve for the opening vs closing direction
+    /// (the original uses `power2.out` in, `power2.in` out, and so on).
+    pub fn update_dir(&mut self, dt: f32, opening: Easing, closing: Easing) {
+        let curve = if self.target >= self.from {
+            opening
+        } else {
+            closing
+        };
+        self.update(dt, curve);
     }
 
     pub fn is_animating(&self) -> bool {
