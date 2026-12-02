@@ -238,6 +238,8 @@ pub struct UiState {
     pub guide_seen: bool,
     /// Pointer is over a panel/control; suppresses the scene wheel zoom.
     pub pointer_over_ui: bool,
+    /// Files are being dragged over the window (drop overlay).
+    pub drag_hover: bool,
     /// Rects of interactive panels this frame (rebuilt every draw).
     pub hot_rects: Vec<Rect>,
     /// The capsule play button asked for a play/pause toggle; consumed by the
@@ -369,6 +371,7 @@ impl UiState {
             guide_step: None,
             guide_seen: false,
             pointer_over_ui: false,
+            drag_hover: false,
             hot_rects: Vec::new(),
             lyric_timing_offset: 0.0,
             lyric_timing_open: false,
@@ -632,6 +635,7 @@ pub fn draw(ui: &mut egui::Ui, s: &mut UiState) {
     let painter = ui.painter().clone();
     let now = s.now;
     s.hot_rects.clear();
+    s.drag_hover = !ui.input(|i| i.raw.hovered_files.is_empty());
 
     // Right-click on the empty canvas toggles the playlist shelf. Registered
     // before every other widget so controls keep priority for the click.
@@ -693,6 +697,7 @@ pub fn draw(ui: &mut egui::Ui, s: &mut UiState) {
 
     draw_thumb(ui, &painter, s, full);
     draw_toast(ui, &painter, s, full);
+    draw_drop_overlay(&painter, s, full);
     draw_guide(ui, &painter, s, full);
 
     // Which regions swallow the scene wheel zoom (original isPointerOverUi).
@@ -701,6 +706,56 @@ pub fn draw(ui: &mut egui::Ui, s: &mut UiState) {
         Some(p) => s.hot_rects.iter().any(|r| r.contains(p)),
         None => false,
     };
+
+    // Local keyboard shortcuts (original
+    // `10-shell/01-viewport-resize-shortcuts.js`): Space play/pause,
+    // ←/→ prev/next, ↑/↓ volume ±0.05, F fullscreen, L lyrics, I immersive,
+    // Home back to the dashboard. Suppressed while a text field has focus.
+    if !ui.ctx().wants_keyboard_input() {
+        let keys = ui.input(|i| {
+            (
+                i.key_pressed(egui::Key::Space),
+                i.key_pressed(egui::Key::ArrowLeft),
+                i.key_pressed(egui::Key::ArrowRight),
+                i.key_pressed(egui::Key::ArrowUp),
+                i.key_pressed(egui::Key::ArrowDown),
+                i.key_pressed(egui::Key::F),
+                i.key_pressed(egui::Key::L),
+                i.key_pressed(egui::Key::I),
+                i.key_pressed(egui::Key::Home),
+            )
+        });
+        if keys.0 {
+            s.play_toggle_request = true;
+        }
+        if keys.1 {
+            s.prev_track();
+        }
+        if keys.2 {
+            s.next_track();
+        }
+        if keys.3 {
+            s.volume = (s.volume + 0.05).clamp(0.0, 1.0);
+        }
+        if keys.4 {
+            s.volume = (s.volume - 0.05).clamp(0.0, 1.0);
+        }
+        if keys.5 {
+            s.fullscreen = !s.fullscreen;
+            ui.ctx()
+                .send_viewport_cmd(egui::ViewportCommand::Fullscreen(s.fullscreen));
+        }
+        if keys.6 {
+            s.desktop_lyrics = !s.desktop_lyrics;
+        }
+        if keys.7 {
+            s.immersive = !s.immersive;
+        }
+        if keys.8 {
+            s.home = true;
+            s.search_results = false;
+        }
+    }
 
     if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
         if s.guide_step.is_some() {
@@ -3992,4 +4047,48 @@ fn advance_guide(s: &mut UiState, total: usize) {
 fn close_guide(s: &mut UiState) {
     s.guide_step = None;
     s.guide_seen = true;
+}
+
+/// Full-screen drop target overlay (original `#drop-overlay`: black 85% +
+/// 10px blur, dashed frame, 18px letterspaced label).
+fn draw_drop_overlay(painter: &egui::Painter, s: &UiState, full: Rect) {
+    if !s.drag_hover {
+        return;
+    }
+    painter.rect_filled(full, corner(0), black_a(216));
+    let frame = full.shrink2(Vec2::new(48.0, 48.0));
+    let dash = 14.0;
+    let mut x = frame.left();
+    while x < frame.right() {
+        let x2 = (x + dash).min(frame.right());
+        painter.line_segment(
+            [Pos2::new(x, frame.top()), Pos2::new(x2, frame.top())],
+            Stroke::new(1.4, white_a(120)),
+        );
+        painter.line_segment(
+            [Pos2::new(x, frame.bottom()), Pos2::new(x2, frame.bottom())],
+            Stroke::new(1.4, white_a(120)),
+        );
+        x += dash * 2.0;
+    }
+    let mut y = frame.top();
+    while y < frame.bottom() {
+        let y2 = (y + dash).min(frame.bottom());
+        painter.line_segment(
+            [Pos2::new(frame.left(), y), Pos2::new(frame.left(), y2)],
+            Stroke::new(1.4, white_a(120)),
+        );
+        painter.line_segment(
+            [Pos2::new(frame.right(), y), Pos2::new(frame.right(), y2)],
+            Stroke::new(1.4, white_a(120)),
+        );
+        y += dash * 2.0;
+    }
+    painter.text(
+        full.center(),
+        Align2::CENTER_CENTER,
+        "拖 放 音 乐 或 封 面",
+        FontId::proportional(18.0),
+        white_a(200),
+    );
 }
