@@ -55,7 +55,7 @@ impl Source {
     }
 }
 
-#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Track {
     pub id: String,
     pub source: Source,
@@ -68,7 +68,7 @@ pub struct Track {
 }
 
 /// One playlist owned / collected by the signed-in account.
-#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct PlaylistSummary {
     pub id: String,
     pub name: String,
