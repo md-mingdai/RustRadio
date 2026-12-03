@@ -536,6 +536,11 @@ impl UiState {
         self.now = now;
     }
 
+    /// Current shell clock (egui time, seconds).
+    pub fn now(&self) -> f64 {
+        self.now
+    }
+
     pub fn toast(&mut self, msg: impl Into<String>) {
         // Keep the fade-in clock when a toast is already fully visible so a
         // rapid sequence of messages doesn't flicker; restart it when the old

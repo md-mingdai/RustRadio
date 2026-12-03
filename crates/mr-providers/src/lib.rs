@@ -137,6 +137,14 @@ pub enum ProviderEvent {
     QrCode(Vec<u8>),
     QrStatus(String),
     LoginOk,
+    /// Audio resolved ahead of time for the next queue entry (Cuefield's
+    /// post-switch preload / album gapless): the same payload as `Audio` but
+    /// the app keeps it parked instead of switching tracks.
+    Prefetched {
+        track: Track,
+        bytes: Vec<u8>,
+        cover: Option<Vec<u8>>,
+    },
     Error(String),
 }
 
@@ -147,6 +155,10 @@ enum ProviderCmd {
         limit: u32,
     },
     Play {
+        track: Track,
+        quality: String,
+    },
+    Prefetch {
         track: Track,
         quality: String,
     },
@@ -217,6 +229,16 @@ impl ProviderHandle {
 
     pub fn play(&self, track: Track, quality: &str) {
         let _ = self.tx.send(ProviderCmd::Play {
+            track,
+            quality: quality.to_string(),
+        });
+    }
+
+    /// Resolves the audio of the *next* queue entry ahead of time so Cuefield
+    /// can plan its transition while the current track still plays (original
+    /// `scheduleCuefieldAutoMixPrepare` after the 4.2 s post-switch delay).
+    pub fn prefetch(&self, track: Track, quality: &str) {
+        let _ = self.tx.send(ProviderCmd::Prefetch {
             track,
             quality: quality.to_string(),
         });
@@ -362,77 +384,24 @@ impl Netease {
                 }
             }
             ProviderCmd::Play { track, quality } => {
-                // With the `qishui-browser` feature a captured Qishui session
-                // is preferred over the NetEase cross-source fallback. Any
-                // failure (missing session, API error, decrypt error) logs and
-                // silently keeps the fallback below.
-                #[cfg(feature = "qishui-browser")]
-                if track.source == Source::Qishui {
-                    if let Some((bytes, cover)) = self.try_qishui_signed_play(&track).await {
-                        if let Some(ev) = ev.clone() {
-                            let _ = ev.send(ProviderEvent::Audio {
-                                track: track.clone(),
-                                bytes,
-                                quality: quality.clone(),
-                                cover,
-                            });
-                        }
-                        return Ok(());
-                    }
-                }
-                let (url, referer, out_track) = match track.source {
-                    Source::Netease => (
-                        self.song_url(&track.id, &quality).await?,
-                        "https://music.163.com/",
-                        track.clone(),
-                    ),
-                    Source::Qq => {
-                        let qt = qq_track_from(&track);
-                        (
-                            self.qq.song_url(&qt).await?,
-                            "https://y.qq.com/",
-                            track.clone(),
-                        )
-                    }
-                    Source::Kugou => {
-                        let kt = kugou_track_from(&track);
-                        (
-                            self.kugou.song_url(&kt).await?,
-                            "https://www.kugou.com/",
-                            track.clone(),
-                        )
-                    }
-                    Source::Qishui => {
-                        // The public catalogue has no stream; match the same
-                        // title/artist on NetEase (original auto fallback).
-                        let query = format!("{} {}", track.title, track.artist);
-                        let candidates = self.search_netease(&query, 5).await?;
-                        let best = candidates
-                            .into_iter()
-                            .find(|c| {
-                                c.title.eq_ignore_ascii_case(&track.title)
-                                    || c.title.contains(&track.title)
-                                    || track.title.contains(&c.title)
-                            })
-                            .ok_or_else(|| {
-                                anyhow!("汽水音乐播放需登录，且未找到可替换的其他音源")
-                            })?;
-                        let url = self.song_url(&best.id, &quality).await?;
-                        (url, "https://music.163.com/", best)
-                    }
-                };
-                tracing::info!(url = %url, source = ?out_track.source, "resolved stream");
-                let bytes = self.download_with(&url, referer).await?;
-                let cover = if let Some(cover_url) = &out_track.cover_url {
-                    self.download_with(cover_url, referer).await.ok()
-                } else {
-                    None
-                };
+                let (bytes, cover, out_track) = self.resolve_audio(track, quality).await?;
                 if let Some(ev) = ev {
                     let _ = ev.send(ProviderEvent::Audio {
                         track: out_track,
                         bytes,
                         quality,
+                        cover,
+                    });
+                }
+            }
+            ProviderCmd::Prefetch { track, quality } => {
+                // Same resolution as Play, but the result is parked for the
+                // app's Cuefield planner instead of being switched to.
+                let (bytes, cover, out_track) = self.resolve_audio(track, quality).await?;
+                if let Some(ev) = ev {
+                    let _ = ev.send(ProviderEvent::Prefetched {
+                        track: out_track,
+                        bytes,
                         cover,
                     });
                 }
@@ -592,6 +561,70 @@ impl Netease {
             }
         }
         Ok(())
+    }
+
+    /// Resolves a track to (audio bytes, cover bytes, the track that actually
+    /// plays). Shared by `Play` and `Prefetch`; Qishui prefers the signed
+    /// browser session and otherwise matches the song on NetEase, mirroring
+    /// the original cross-source fallback.
+    async fn resolve_audio(
+        &mut self,
+        track: Track,
+        quality: String,
+    ) -> Result<(Vec<u8>, Option<Vec<u8>>, Track)> {
+        #[cfg(feature = "qishui-browser")]
+        if track.source == Source::Qishui {
+            if let Some((bytes, cover)) = self.try_qishui_signed_play(&track).await {
+                return Ok((bytes, cover, track));
+            }
+        }
+        let (url, referer, out_track) = match track.source {
+            Source::Netease => (
+                self.song_url(&track.id, &quality).await?,
+                "https://music.163.com/",
+                track.clone(),
+            ),
+            Source::Qq => {
+                let qt = qq_track_from(&track);
+                (
+                    self.qq.song_url(&qt).await?,
+                    "https://y.qq.com/",
+                    track.clone(),
+                )
+            }
+            Source::Kugou => {
+                let kt = kugou_track_from(&track);
+                (
+                    self.kugou.song_url(&kt).await?,
+                    "https://www.kugou.com/",
+                    track.clone(),
+                )
+            }
+            Source::Qishui => {
+                // The public catalogue has no stream; match the same
+                // title/artist on NetEase (original auto fallback).
+                let query = format!("{} {}", track.title, track.artist);
+                let candidates = self.search_netease(&query, 5).await?;
+                let best = candidates
+                    .into_iter()
+                    .find(|c| {
+                        c.title.eq_ignore_ascii_case(&track.title)
+                            || c.title.contains(&track.title)
+                            || track.title.contains(&c.title)
+                    })
+                    .ok_or_else(|| anyhow!("汽水音乐播放需登录，且未找到可替换的其他音源"))?;
+                let url = self.song_url(&best.id, &quality).await?;
+                (url, "https://music.163.com/", best)
+            }
+        };
+        tracing::info!(url = %url, source = ?out_track.source, "resolved stream");
+        let bytes = self.download_with(&url, referer).await?;
+        let cover = if let Some(cover_url) = &out_track.cover_url {
+            self.download_with(cover_url, referer).await.ok()
+        } else {
+            None
+        };
+        Ok((bytes, cover, out_track))
     }
 
     /// Qishui signed-session playback: resolve the Luna PC stream from the

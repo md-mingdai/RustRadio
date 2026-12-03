@@ -76,6 +76,12 @@ pub struct AppCore {
     current_lrc: String,
     /// Bytes of the current track, kept for cuefield offline analysis.
     current_bytes: Option<Arc<Vec<u8>>>,
+    /// Wall-clock second the next queue entry's audio was requested for
+    /// prefetch (original `scheduleCuefieldAutoMixPrepare`, 4.2 s after the
+    /// switch); `None` when nothing is scheduled.
+    prefetch_at: Option<f64>,
+    /// The prefetched next track, waiting for the planner to consume it.
+    prefetched: Option<mr_providers::Track>,
     /// Cuefield automix runtime (background planning + timeline execution).
     cuefield: cuefield::CuefieldRuntime,
     /// The queue mirrors `provider_tracks` (daily mix), so an active-index
@@ -229,6 +235,8 @@ impl AppCore {
             lyric_rows: Arc::new(Vec::new()),
             current_lrc: String::new(),
             current_bytes: None,
+            prefetch_at: None,
+            prefetched: None,
             cuefield: cuefield::CuefieldRuntime::default(),
             queue_from_provider: has_restored,
             queue_provider: std::mem::take(&mut queue_provider),
@@ -503,6 +511,29 @@ impl AppCore {
         self.ui.lyrics_active = false;
         self.set_lyrics(None);
         self.ui.listen_today_count += 1;
+        // Schedule the Cuefield pre-planning of the next queue entry, 4.2 s
+        // after the switch (original `scheduleCuefieldAutoMixPrepare`).
+        self.prefetch_at = Some(self.ui.now() + 4.2);
+    }
+
+    /// Fires the scheduled prefetch of the next queue entry.
+    fn tick_prefetch(&mut self) {
+        let Some(at) = self.prefetch_at else {
+            return;
+        };
+        if self.ui.now() < at {
+            return;
+        }
+        self.prefetch_at = None;
+        if !self.ui.cuefield || self.ui.queue.len() < 2 || !self.ui.playing {
+            return;
+        }
+        let next = (self.ui.active + 1) % self.ui.queue.len();
+        if let Some(track) = self.queue_provider.get(next).cloned() {
+            if let Some(p) = &self.provider {
+                p.prefetch(track, "exhigh");
+            }
+        }
     }
 
     /// Starts the background cuefield planning for a cross-track switch.
@@ -872,6 +903,7 @@ impl AppCore {
         self.poll_provider(ui.ctx());
         self.poll_update_check();
         self.poll_cuefield(now, ui.ctx());
+        self.tick_prefetch();
 
         if self.entered {
             let main_start = *self.main_start.get_or_insert(now);
@@ -1273,6 +1305,23 @@ impl AppCore {
                             self.ui.toast(format!("无法解码音频：{err}"));
                         }
                     }
+                }
+                mr_providers::ProviderEvent::Prefetched {
+                    track,
+                    bytes,
+                    cover,
+                } => {
+                    // The next entry resolved ahead of time: keep it parked so
+                    // Cuefield can plan against it (the plan is armed when the
+                    // switch actually happens, mirroring the original's
+                    // `prepareCuefieldPendingAudio` hand-off).
+                    self.cuefield.incoming = Some(cuefield::IncomingAudio {
+                        track: track.clone(),
+                        bytes: Arc::new(bytes),
+                        cover,
+                    });
+                    self.prefetched = Some(track);
+                    tracing::info!("next track prefetched for cuefield");
                 }
                 mr_providers::ProviderEvent::Playlists(list) => {
                     if !list.is_empty() {
