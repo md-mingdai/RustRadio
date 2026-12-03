@@ -174,10 +174,11 @@ jobs:
         run: |
           LOCK=""
           [ -f Cargo.lock ] && LOCK="--locked"
-          cargo run --release $LOCK -p mr-shot -- \
-            --scenario splash --size 1600x900 --time 3.2 --out out/splash-3.2.png
-          cargo run --release $LOCK -p mr-shot -- \
-            --scenario home --size 1600x900 --time 3.2 --out out/home-3.2.png
+          for shot in splash home player search playlist fx; do
+            cargo run --release $LOCK -p mr-shot -- \
+              --scenario "$shot" --size 1600x900 --time 3.2 \
+              --out "out/$shot-3.2.png"
+          done
 
       - uses: actions/upload-artifact@v4
         if: always()
