@@ -384,12 +384,13 @@ impl Netease {
                 }
             }
             ProviderCmd::Play { track, quality } => {
-                let (bytes, cover, out_track) = self.resolve_audio(track, &quality).await?;
+                let (bytes, cover, out_track, granted) =
+                    self.resolve_audio(track, &quality).await?;
                 if let Some(ev) = ev {
                     let _ = ev.send(ProviderEvent::Audio {
                         track: out_track,
                         bytes,
-                        quality,
+                        quality: granted,
                         cover,
                     });
                 }
@@ -397,7 +398,8 @@ impl Netease {
             ProviderCmd::Prefetch { track, quality } => {
                 // Same resolution as Play, but the result is parked for the
                 // app's Cuefield planner instead of being switched to.
-                let (bytes, cover, out_track) = self.resolve_audio(track, &quality).await?;
+                let (bytes, cover, out_track, _granted) =
+                    self.resolve_audio(track, &quality).await?;
                 if let Some(ev) = ev {
                     let _ = ev.send(ProviderEvent::Prefetched {
                         track: out_track,
@@ -564,32 +566,33 @@ impl Netease {
     }
 
     /// Resolves a track to (audio bytes, cover bytes, the track that actually
-    /// plays). Shared by `Play` and `Prefetch`; Qishui prefers the signed
-    /// browser session and otherwise matches the song on NetEase, mirroring
-    /// the original cross-source fallback.
+    /// plays, the quality level the provider granted). Shared by `Play` and
+    /// `Prefetch`; Qishui prefers the signed browser session and otherwise
+    /// matches the song on NetEase, mirroring the original cross-source
+    /// fallback.
     async fn resolve_audio(
         &mut self,
         track: Track,
         quality: &str,
-    ) -> Result<(Vec<u8>, Option<Vec<u8>>, Track)> {
+    ) -> Result<(Vec<u8>, Option<Vec<u8>>, Track, String)> {
         #[cfg(feature = "qishui-browser")]
         if track.source == Source::Qishui {
             if let Some((bytes, cover)) = self.try_qishui_signed_play(&track).await {
-                return Ok((bytes, cover, track));
+                return Ok((bytes, cover, track, "standard".to_string()));
             }
         }
-        let (url, referer, out_track) = match track.source {
-            Source::Netease => (
-                self.song_url(&track.id, &quality).await?,
-                "https://music.163.com/",
-                track.clone(),
-            ),
+        let (url, referer, out_track, granted) = match track.source {
+            Source::Netease => {
+                let (url, level) = self.song_url(&track.id, quality).await?;
+                (url, "https://music.163.com/", track.clone(), level)
+            }
             Source::Qq => {
                 let qt = qq_track_from(&track);
                 (
                     self.qq.song_url(&qt).await?,
                     "https://y.qq.com/",
                     track.clone(),
+                    quality.to_string(),
                 )
             }
             Source::Kugou => {
@@ -598,6 +601,7 @@ impl Netease {
                     self.kugou.song_url(&kt).await?,
                     "https://www.kugou.com/",
                     track.clone(),
+                    quality.to_string(),
                 )
             }
             Source::Qishui => {
@@ -613,18 +617,18 @@ impl Netease {
                             || track.title.contains(&c.title)
                     })
                     .ok_or_else(|| anyhow!("汽水音乐播放需登录，且未找到可替换的其他音源"))?;
-                let url = self.song_url(&best.id, &quality).await?;
-                (url, "https://music.163.com/", best)
+                let (url, level) = self.song_url(&best.id, quality).await?;
+                (url, "https://music.163.com/", best, level)
             }
         };
-        tracing::info!(url = %url, source = ?out_track.source, "resolved stream");
+        tracing::info!(url = %url, source = ?out_track.source, quality = %granted, "resolved stream");
         let bytes = self.download_with(&url, referer).await?;
         let cover = if let Some(cover_url) = &out_track.cover_url {
             self.download_with(cover_url, referer).await.ok()
         } else {
             None
         };
-        Ok((bytes, cover, out_track))
+        Ok((bytes, cover, out_track, granted))
     }
 
     /// Qishui signed-session playback: resolve the Luna PC stream from the
@@ -1373,7 +1377,7 @@ impl Netease {
             .max_by_key(|(_, _, liked)| *liked))
     }
 
-    async fn song_url(&mut self, id: &str, quality: &str) -> Result<String> {
+    async fn song_url(&mut self, id: &str, quality: &str) -> Result<(String, String)> {
         let mut last_error: Option<anyhow::Error> = None;
         // Original `qualityCandidatesFrom` (server.js:1217-1249): start at the
         // requested level and step *down* the ladder. `jymaster`/`hires` need
@@ -1395,7 +1399,7 @@ impl Netease {
                         if level != quality {
                             tracing::info!(level, "netease quality fallback");
                         }
-                        return Ok(url.to_string());
+                        return Ok((url.to_string(), level.to_string()));
                     }
                 }
                 Err(e) => last_error = Some(anyhow::Error::new(e)),
@@ -1413,7 +1417,8 @@ impl Netease {
                         .and_then(Value::as_str)
                         .filter(|s| !s.is_empty())
                     {
-                        return Ok(url.to_string());
+                        let level = if br == "320000" { "exhigh" } else { "standard" };
+                        return Ok((url.to_string(), level.to_string()));
                     }
                 }
                 Err(e) => last_error = Some(anyhow::Error::new(e)),

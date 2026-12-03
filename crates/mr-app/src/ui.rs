@@ -253,6 +253,9 @@ pub struct UiState {
     /// `showLoading({trackSwitch:true})`): the bar shows a spinner over the
     /// cover until the new track lands.
     pub track_loading: bool,
+    /// Quality level actually resolved for the current track (e.g. "hires",
+    /// "lossless"); drives the player-bar badge. `None` = provider default.
+    pub quality_label: Option<String>,
     /// Home "每日推荐" / "平台推荐": fetch the daily mix.
     pub daily_request: bool,
     pub daily_loading: bool,
@@ -483,6 +486,7 @@ impl UiState {
             search_submit: false,
             search_loading: false,
             track_loading: false,
+            quality_label: None,
             daily_request: false,
             daily_loading: false,
             quote: None,
@@ -2803,6 +2807,45 @@ fn fx_console_rect(full: Rect) -> Rect {
 // player bar
 // ---------------------------------------------------------------------------
 
+/// Short quality badge (`playbackQualityShortLabel`, 00-api-quality-output.js).
+/// `label` is the requested level ("hires", "lossless", …); unknown falls back
+/// to the provider default.
+pub fn quality_short_label(label: Option<&str>, source: &str) -> String {
+    let provider = match source {
+        "QQ" => "qq",
+        "KG" => "kugou",
+        "QS" => "qishui",
+        _ => "netease",
+    };
+    let value = label.unwrap_or(match provider {
+        "qq" | "kugou" => "lossless",
+        "qishui" => "standard",
+        _ => "hires",
+    });
+    match provider {
+        "qishui" => "QS".to_string(),
+        "qq" => match value {
+            "hires" => "QQ Hires".to_string(),
+            "exhigh" => "QQ 320".to_string(),
+            "standard" => "QQ 128".to_string(),
+            _ => "QQ SQ".to_string(),
+        },
+        "kugou" => match value {
+            "hires" => "KG Hires".to_string(),
+            "exhigh" => "KG 320".to_string(),
+            "standard" => "KG 128".to_string(),
+            _ => "KG SQ".to_string(),
+        },
+        _ => match value {
+            "jymaster" => "母带".to_string(),
+            "lossless" => "SQ".to_string(),
+            "exhigh" => "HQ".to_string(),
+            "standard" => "STD".to_string(),
+            _ => "臻音".to_string(),
+        },
+    }
+}
+
 fn fmt_time(secs: f32) -> String {
     let secs = secs.max(0.0) as u32;
     format!("{}:{:02}", secs / 60, secs % 60)
@@ -2974,13 +3017,17 @@ fn draw_player(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, full
         .x
     };
     if !s.immersive {
+        // `#quality-btn` short label (`playbackQualityShortLabel`): 母带 /
+        // 臻音 / SQ / HQ / STD for NetEase, "QQ SQ" etc. for the others.
+        let label = quality_short_label(s.quality_label.as_deref(), &track.source);
+        let w = (label.len() as f32 * 6.2 + 12.0).max(30.0);
         let q = Rect::from_min_size(
             Pos2::new(art.right() + 12.0 + title_w + 8.0, rect.center().y - 20.0),
-            Vec2::new(34.0, 15.0),
+            Vec2::new(w, 15.0),
         );
         painter.rect_filled(q, corner(4), Color32::from_rgba_unmultiplied(86, 224, 255, 19));
         painter.rect_stroke(q, corner(4), Stroke::new(1.0, Color32::from_rgba_unmultiplied(86, 224, 255, 77)), StrokeKind::Inside);
-        text_c(painter, q.center(), "母带", 8.0, Color32::from_rgb(201, 245, 255));
+        text_c(painter, q.center(), &label, 8.0, Color32::from_rgb(201, 245, 255));
     }
     // Left group: heart + collect to the right of the meta block. Immersive
     // mode narrows the bar to 620px, so the extra cluster is dropped there.

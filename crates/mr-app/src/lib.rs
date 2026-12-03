@@ -1241,8 +1241,11 @@ impl AppCore {
                     track,
                     bytes,
                     cover,
-                    ..
+                    quality,
                 } => {
+                    // The quality badge shows what the provider actually
+                    // granted (`playbackQualityShortLabel`).
+                    self.ui.quality_label = Some(quality);
                     // With Cuefield on and a track already playing, the switch
                     // goes through the planned transition instead of a hard
                     // cut (planning happens on a worker thread).
