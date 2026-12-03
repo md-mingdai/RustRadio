@@ -76,6 +76,48 @@ impl OrbitCamera {
     }
 }
 
+/// Ray-casts the pointer (NDC in -1..1, +y up) into the cover-particle
+/// cloud's local plane, a port of `particleLocalPointFromNdc`
+/// (`02-visual/00-pointer-cover-particles.js`). The cloud sits at the world
+/// origin and is spun by `particle_rot` (Three.js Euler XYZ: Rx * Ry), so the
+/// hit is transformed back through the inverse rotation. `None` means the
+/// pointer missed the plane (or the plane is nearly edge-on, |dot| < 0.16).
+pub fn particle_pointer_local(
+    camera: &OrbitCamera,
+    aspect: f32,
+    particle_rot: [f32; 2],
+    ndc: [f32; 2],
+) -> Option<[f32; 2]> {
+    let inv = camera.view_proj(aspect).inverse();
+    let unproject = |z: f32| {
+        let v = inv * glam::Vec4::new(ndc[0], ndc[1], z, 1.0);
+        v.truncate() / v.w
+    };
+    let near = unproject(0.0);
+    let far = unproject(1.0);
+    let dir = (far - near).normalize_or_zero();
+    if dir.length_squared() < 1e-6 {
+        return None;
+    }
+    let rot = glam::Mat3::from_rotation_x(particle_rot[0])
+        * glam::Mat3::from_rotation_y(particle_rot[1]);
+    let normal = rot * glam::Vec3::Z;
+    let denom = normal.dot(dir);
+    if denom.abs() < 0.16 {
+        return None;
+    }
+    let t = -normal.dot(near) / denom;
+    if t <= 0.0 {
+        return None;
+    }
+    let local = rot.transpose() * (near + dir * t);
+    if local.x.abs() < 8.5 && local.y.abs() < 8.5 {
+        Some([local.x, local.y])
+    } else {
+        None
+    }
+}
+
 /// Preset orbit baselines from the original (`presetOrbitBaseline`).
 pub fn preset_orbit_baseline(preset: u32) -> Option<(f32, f32, f32)> {
     match preset {

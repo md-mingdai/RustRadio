@@ -24,6 +24,12 @@ use egui_wgpu::wgpu::util::DeviceExt as _;
 use egui_wgpu::{CallbackResources, CallbackTrait, RenderState, ScreenDescriptor};
 
 pub const SCENE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
+/// Intermediate format for the glass blur chain.
+const GLASS_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
+/// Max glass panels per frame, and the uniform slot stride (wgpu's minimum
+/// dynamic-offset alignment is 256). Each slot holds one `GlassUniform`.
+const GLASS_SLOTS: usize = 32;
+const GLASS_SLOT: usize = 256;
 pub const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 
 const COVER_SIZE: u32 = 512;
@@ -111,6 +117,34 @@ pub struct SceneFrame {
     /// Particle-group rotation (original `particles.rotation.x/y`, radians),
     /// driven by the drag spin inertia in the app.
     pub particle_rot: [f32; 2],
+    /// Pointer position in normalised device coords (-1..1, +y up), used for
+    /// the cover-particle dent (`particleLocalPointFromNdc`). `None` when the
+    /// pointer is outside the window or over the UI.
+    pub pointer_ndc: Option<[f32; 2]>,
+    /// Liquid-glass panels to composite over the scene this frame
+    /// (`public/index.html` `mineradio-*-glass-filter`).
+    pub glass: Vec<GlassPanel>,
+}
+
+/// One glass surface, in logical points relative to the scene rect.
+#[derive(Clone, Copy, Debug)]
+pub struct GlassPanel {
+    pub rect: [f32; 4],
+    pub radius: f32,
+    /// Chroma spread in px (`controlGlassChromaticOffset / 140 * 22`).
+    pub chroma: f32,
+    pub saturate: f32,
+    pub brightness: f32,
+    /// Glass wash (rgb, alpha), the `--saved-panel-glass-bg` equivalent.
+    pub wash: [f32; 4],
+    /// Rim highlight strength (1 = the original's inset white rims).
+    pub rim: f32,
+    /// Extra backdrop blur radius in px for the plain `blur(Npx)` panels
+    /// (search results, toasts, playlist panel). 0 keeps the sharp SVG-filter
+    /// refraction used by the player bar and search box.
+    pub soft: f32,
+    /// Whole-element opacity (the original's `.91` on the player bar).
+    pub opacity: f32,
 }
 
 impl Default for SceneFrame {
@@ -126,6 +160,8 @@ impl Default for SceneFrame {
             star_opacity: 0.34,
             preset: 0,
             particle_rot: [0.0, 0.0],
+            pointer_ndc: None,
+            glass: Vec::new(),
         }
     }
 }
@@ -250,6 +286,36 @@ struct SkullUniform {
     tint: [f32; 4],
 }
 
+#[repr(C)]
+#[derive(Clone, Copy, Debug, bytemuck::Pod, bytemuck::Zeroable)]
+struct GlassBlurUniform {
+    dir: [f32; 2],
+    texel: [f32; 2],
+}
+
+/// Mirrors `GlassUniform` in `glass.wgsl`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, bytemuck::Pod, bytemuck::Zeroable)]
+struct GlassUniform {
+    rect: [f32; 4],
+    params: [f32; 4],
+    wash: [f32; 4],
+    tone: [f32; 4],
+    misc: [f32; 4],
+}
+
+impl GlassUniform {
+    fn zeroed() -> Self {
+        Self {
+            rect: [0.0; 4],
+            params: [1.0, 1.0, 12.0, 7.86],
+            wash: [0.0, 0.0, 0.0, 0.10],
+            tone: [1.8, 1.16, 1.0, 0.0],
+            misc: [1.0, 0.0, 0.0, 0.0],
+        }
+    }
+}
+
 pub struct SceneResources {
     size: [u32; 2],
     scene_tex: wgpu::Texture,
@@ -296,6 +362,24 @@ pub struct SceneResources {
 
     /// 3D lyric stage, fed through `SceneFrame::lyrics`.
     pub(crate) lyric_stage: lyrics::LyricStage,
+
+    // --- liquid glass ------------------------------------------------------
+    /// Half-resolution ping-pong pair holding the blurred backdrop.
+    glass_a_tex: wgpu::Texture,
+    glass_a_view: wgpu::TextureView,
+    glass_b_tex: wgpu::Texture,
+    glass_b_view: wgpu::TextureView,
+    glass_size: [u32; 2],
+    blur_bgl: wgpu::BindGroupLayout,
+    blur_pipeline: wgpu::RenderPipeline,
+    blur_uniform_h: wgpu::Buffer,
+    blur_uniform_v: wgpu::Buffer,
+    blur_bg_a: wgpu::BindGroup,
+    blur_bg_b: wgpu::BindGroup,
+    glass_bgl: wgpu::BindGroupLayout,
+    glass_pipeline: wgpu::RenderPipeline,
+    glass_uniform: wgpu::Buffer,
+    glass_bg: wgpu::BindGroup,
 }
 
 pub fn install(
@@ -332,6 +416,11 @@ impl SceneResources {
             mag_filter: wgpu::FilterMode::Linear,
             min_filter: wgpu::FilterMode::Linear,
             mipmap_filter: wgpu::MipmapFilterMode::Linear,
+            // The glass shader samples the backdrop well outside the panel
+            // (blur radius + refraction offsets), so clamp instead of the
+            // default (which is ClampToEdge already, kept explicit here).
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
             ..Default::default()
         });
 
@@ -701,6 +790,131 @@ impl SceneResources {
             ],
         });
 
+        // --- liquid glass: blur chain + refraction pass --------------------
+        let blur_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("mr.glass.blur"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("glass_blur.wgsl").into()),
+        });
+        let glass_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("mr.glass"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("glass.wgsl").into()),
+        });
+        let blur_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("mr.glass.blur.bgl"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+                texture_bgl_entry(1),
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+            ],
+        });
+        let blur_layout = pipeline_layout(device, "mr.glass.blur.layout", &[Some(&blur_bgl)]);
+        let blur_targets = [Some(wgpu::ColorTargetState {
+            format: GLASS_FORMAT,
+            blend: Some(wgpu::BlendState::REPLACE),
+            write_mask: wgpu::ColorWrites::ALL,
+        })];
+        let blur_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("mr.glass.blur.pipeline"),
+            layout: Some(&blur_layout),
+            vertex: vertex_state(&blur_shader, "vs_main", &[]),
+            fragment: Some(fragment_state(&blur_shader, "fs_main", &blur_targets)),
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+        let blur_uniform_h = create_uniform_buffer(
+            device,
+            "mr.glass.blur.uniform.h",
+            &GlassBlurUniform {
+                dir: [1.0, 0.0],
+                texel: [0.0, 0.0],
+            },
+        );
+        let blur_uniform_v = create_uniform_buffer(
+            device,
+            "mr.glass.blur.uniform.v",
+            &GlassBlurUniform {
+                dir: [0.0, 1.0],
+                texel: [0.0, 0.0],
+            },
+        );
+        let (glass_a_tex, glass_a_view) = create_glass_target(device, 16, 16);
+        let (glass_b_tex, glass_b_view) = create_glass_target(device, 16, 16);
+        let blur_bg_a = make_blur_bg(device, &blur_bgl, &scene_view, &blur_uniform_h, &sampler);
+        let blur_bg_b = make_blur_bg(device, &blur_bgl, &glass_a_view, &blur_uniform_v, &sampler);
+
+        let glass_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("mr.glass.bgl"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: true,
+                        min_binding_size: wgpu::BufferSize::new(
+                            std::mem::size_of::<GlassUniform>() as u64,
+                        ),
+                    },
+                    count: None,
+                },
+                texture_bgl_entry(1),
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+            ],
+        });
+        let glass_layout = pipeline_layout(device, "mr.glass.layout", &[Some(&glass_bgl)]);
+        let glass_targets = [Some(wgpu::ColorTargetState {
+            format: SCENE_FORMAT,
+            blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+            write_mask: wgpu::ColorWrites::ALL,
+        })];
+        let glass_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("mr.glass.pipeline"),
+            layout: Some(&glass_layout),
+            vertex: vertex_state(&glass_shader, "vs_main", &[]),
+            fragment: Some(fragment_state(&glass_shader, "fs_main", &glass_targets)),
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+        // One 256-byte slot per panel, addressed with dynamic offsets: the
+        // slots are padded, so a `[GlassUniform; N]` array (80 bytes apart)
+        // cannot be uploaded as-is.
+        let mut slots = vec![0u8; GLASS_SLOTS * GLASS_SLOT];
+        for i in 0..GLASS_SLOTS {
+            let bytes = bytemuck::bytes_of(&GlassUniform::zeroed());
+            slots[i * GLASS_SLOT..i * GLASS_SLOT + bytes.len()].copy_from_slice(bytes);
+        }
+        let glass_uniform = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("mr.glass.uniform"),
+            contents: &slots,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        });
+        let glass_bg = make_glass_bg(device, &glass_bgl, &glass_b_view, &glass_uniform, &sampler);
+
         Self {
             size: [16, 16],
             scene_tex,
@@ -739,6 +953,21 @@ impl SceneResources {
             cover_rev: 0,
             last_cover: vec![0u8; (COVER_SIZE * COVER_SIZE * 4) as usize],
             lyric_stage: lyrics::LyricStage::new(device, target_format),
+            glass_a_tex,
+            glass_a_view,
+            glass_b_tex,
+            glass_b_view,
+            glass_size: [16, 16],
+            blur_bgl,
+            blur_pipeline,
+            blur_uniform_h,
+            blur_uniform_v,
+            blur_bg_a,
+            blur_bg_b,
+            glass_bgl,
+            glass_pipeline,
+            glass_uniform,
+            glass_bg,
         }
     }
 
@@ -755,6 +984,20 @@ impl SceneResources {
         self.depth_view = dview;
         self.size = size;
         self.blit_bg = make_blit_bg(device, &self.blit_bgl, &self.scene_view, &self.sampler);
+        // Half resolution: the glass only ever samples a blurred backdrop, and
+        // two full-size Rgba16Float targets would cost ~90 MB at 2× DPI.
+        let gw = (size[0] / 2).max(1);
+        let gh = (size[1] / 2).max(1);
+        let (a_tex, a_view) = create_glass_target(device, gw, gh);
+        let (b_tex, b_view) = create_glass_target(device, gw, gh);
+        self.glass_a_tex = a_tex;
+        self.glass_a_view = a_view;
+        self.glass_b_tex = b_tex;
+        self.glass_b_view = b_view;
+        self.glass_size = [gw, gh];
+        self.blur_bg_a = make_blur_bg(device, &self.blur_bgl, &self.scene_view, &self.blur_uniform_h, &self.sampler);
+        self.blur_bg_b = make_blur_bg(device, &self.blur_bgl, &self.glass_a_view, &self.blur_uniform_v, &self.sampler);
+        self.glass_bg = make_glass_bg(device, &self.glass_bgl, &self.glass_b_view, &self.glass_uniform, &self.sampler);
     }
 
     fn upload_cover(&mut self, queue: &wgpu::Queue, cover: &CoverPixels) {
@@ -865,6 +1108,14 @@ impl CallbackTrait for SceneCallback {
                 // have no per-frame accumulator here, so derive it from the
                 // scene clock with the instant bass value (good enough for the
                 // record's slow rotation).
+                let pointer_hit = self.frame.pointer_ndc.and_then(|ndc| {
+                    crate::camera::particle_pointer_local(
+                        &self.frame.camera,
+                        aspect,
+                        self.frame.particle_rot,
+                        ndc,
+                    )
+                });
                 let spin_speed = (0.40 + audio.bass * 0.09) * fx.speed.max(0.05);
                 let vinyl_spin = (self.frame.time * spin_speed) % std::f32::consts::TAU;
                 queue.write_buffer(
@@ -904,11 +1155,11 @@ impl CallbackTrait for SceneCallback {
                         burst: fx.burst,
                         vinyl_spin,
                         ai_boost: fx.ai_boost,
-                        // Pointer/hand interaction uniforms exist so the
-                        // shader matches the original, but nothing feeds them
-                        // yet: keep them at their inactive defaults.
-                        mouse_xy: [-999.0, -999.0],
-                        mouse_active: 0.0,
+                        // Pointer dent: the original ray-casts the cursor
+                        // onto the particle plane and pushes points within
+                        // 1.0 unit toward the viewer (see the shader).
+                        mouse_xy: pointer_hit.unwrap_or([-999.0, -999.0]),
+                        mouse_active: if pointer_hit.is_some() { 1.0 } else { 0.0 },
                         hand_active: 0.0,
                         hand_xy: [-999.0, -999.0],
                         gesture_grip: 0.0,
@@ -1000,6 +1251,106 @@ impl CallbackTrait for SceneCallback {
                 }
             }
         }
+
+        // --- liquid glass -------------------------------------------------
+        // The original stacks `backdrop-filter: url(#…glass-filter)` on the
+        // player bar, search box/pills and account pill. We reproduce that by
+        // blurring the finished scene into a half-resolution ping-pong pair,
+        // then drawing each panel with the refraction shader, which samples
+        // that blurred backdrop. The panels land in the scene texture, so the
+        // blit (and the egui layer above it) see them already composited.
+        if self.frame.mode == SceneMode::Main && !self.frame.glass.is_empty() {
+            let gw = res.glass_size[0] as f32;
+            let gh = res.glass_size[1] as f32;
+            queue.write_buffer(
+                &res.blur_uniform_h,
+                0,
+                bytemuck::bytes_of(&GlassBlurUniform {
+                    dir: [1.0, 0.0],
+                    // H samples the full-resolution scene target.
+                    texel: [1.0 / width.max(1.0), 1.0 / height.max(1.0)],
+                }),
+            );
+            queue.write_buffer(
+                &res.blur_uniform_v,
+                0,
+                bytemuck::bytes_of(&GlassBlurUniform {
+                    dir: [0.0, 1.0],
+                    texel: [1.0 / gw.max(1.0), 1.0 / gh.max(1.0)],
+                }),
+            );
+            // H: scene -> glass_a, V: glass_a -> glass_b.
+            for (label, target, bg) in [
+                ("mr.glass.blur.h", &res.glass_a_view, &res.blur_bg_a),
+                ("mr.glass.blur.v", &res.glass_b_view, &res.blur_bg_b),
+            ] {
+                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some(label),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: target,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    depth_stencil_attachment: None,
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
+                pass.set_pipeline(&res.blur_pipeline);
+                pass.set_bind_group(0, bg, &[]);
+                pass.draw(0..3, 0..1);
+            }
+
+            // `GlassPanel` rects are in logical points; the scene target is in
+            // physical pixels.
+            let scale = screen.pixels_per_point;
+            let count = self.frame.glass.len().min(GLASS_SLOTS);
+            for (i, panel) in self.frame.glass.iter().take(count).enumerate() {
+                let offset = (i * GLASS_SLOT) as u64;
+                let [x, y, w, h] = panel.rect;
+                queue.write_buffer(
+                    &res.glass_uniform,
+                    offset,
+                    bytemuck::bytes_of(&GlassUniform {
+                        rect: [x * scale, y * scale, w * scale, h * scale],
+                        params: [
+                            width,
+                            height,
+                            panel.radius * scale,
+                            panel.chroma * scale,
+                        ],
+                        wash: panel.wash,
+                        tone: [panel.saturate, panel.brightness, panel.rim, panel.soft * scale],
+                        misc: [panel.opacity, 0.0, 0.0, 0.0],
+                    }),
+                );
+            }
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("mr.glass.pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &res.scene_view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_pipeline(&res.glass_pipeline);
+            for i in 0..count {
+                pass.set_bind_group(0, &res.glass_bg, &[(i * GLASS_SLOT) as u32]);
+                pass.draw(0..6, 0..1);
+            }
+        }
         Vec::new()
     }
 
@@ -1044,6 +1395,83 @@ fn hash11(x: u32, y: u32) -> f32 {
     let mut h = x.wrapping_mul(374_761_393) ^ y.wrapping_mul(668_265_263);
     h = (h ^ (h >> 13)).wrapping_mul(1_274_126_177);
     ((h ^ (h >> 16)) & 0xffff) as f32 / 65535.0
+}
+
+fn create_glass_target(device: &wgpu::Device, width: u32, height: u32) -> (wgpu::Texture, wgpu::TextureView) {
+    let tex = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("mr.glass.blurred"),
+        size: wgpu::Extent3d {
+            width: width.max(1),
+            height: height.max(1),
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: GLASS_FORMAT,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+        view_formats: &[],
+    });
+    let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
+    (tex, view)
+}
+
+fn make_blur_bg(
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    source: &wgpu::TextureView,
+    uniform: &wgpu::Buffer,
+    sampler: &wgpu::Sampler,
+) -> wgpu::BindGroup {
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("mr.glass.blur.bg"),
+        layout,
+        entries: &[
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: uniform.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: wgpu::BindingResource::TextureView(source),
+            },
+            wgpu::BindGroupEntry {
+                binding: 2,
+                resource: wgpu::BindingResource::Sampler(sampler),
+            },
+        ],
+    })
+}
+
+fn make_glass_bg(
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    blurred: &wgpu::TextureView,
+    uniform: &wgpu::Buffer,
+    sampler: &wgpu::Sampler,
+) -> wgpu::BindGroup {
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("mr.glass.bg"),
+        layout,
+        entries: &[
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                    buffer: uniform,
+                    offset: 0,
+                    size: wgpu::BufferSize::new(GLASS_SLOT as u64),
+                }),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: wgpu::BindingResource::TextureView(blurred),
+            },
+            wgpu::BindGroupEntry {
+                binding: 2,
+                resource: wgpu::BindingResource::Sampler(sampler),
+            },
+        ],
+    })
 }
 
 fn create_scene_target(device: &wgpu::Device, width: u32, height: u32) -> (wgpu::Texture, wgpu::TextureView) {

@@ -82,6 +82,9 @@ pub struct FxSettings {
     /// Camera shake multiplier (original `fx.cinemaShake`, 0..1.8, default
     /// 0.5); scales the beat kicks, roll and FOV punch.
     pub cinema_shake: f32,
+    /// `fx.controlGlassChromaticOffset` (30..140, default 50): how far apart
+    /// the red/blue refraction channels sit on the glass panels.
+    pub glass_chroma: f32,
 }
 
 impl Default for FxSettings {
@@ -101,6 +104,7 @@ impl Default for FxSettings {
             cover_resolution: 1.55,
             bg_fade: 0.2,
             cinema_shake: 0.5,
+            glass_chroma: 50.0,
         }
     }
 }
@@ -206,6 +210,10 @@ pub struct UiState {
     pub cuefield: bool,
     /// Scene knobs driven by the FX console (persisted).
     pub fx: FxSettings,
+    /// Liquid-glass surfaces requested this frame, in window points. The scene
+    /// callback composites them over the 3D backdrop (see
+    /// `mr_scene::SceneFrame::glass`).
+    pub glass_panels: Vec<mr_scene::GlassPanel>,
     pub active: usize,
     pub queue: Vec<DemoTrack>,
     pub quote_index: usize,
@@ -405,6 +413,7 @@ impl UiState {
             selected_preset: 0,
             cuefield: false,
             fx: FxSettings::default(),
+            glass_panels: Vec::new(),
             active: 0,
             // Release builds start with an empty queue; the daily mix fills
             // it at startup. CI screenshots seed demo tracks explicitly via
@@ -717,8 +726,53 @@ impl UiState {
     }
 }
 
+/// Requests a liquid-glass surface for this frame. Panels are composited by
+/// the scene callback, which samples the blurred 3D backdrop; `ui::draw` fills
+/// `UiState::glass_panels` and `AppCore` hands the list to the next frame's
+/// scene callback (egui paints the callback before the 2D chrome). The rect is
+/// in window points.
+///
+/// `soft` adds a wide Gaussian-like backdrop blur (`0` keeps the sharp
+/// SVG-filter refraction the player bar and search box use), `rim` scales the
+/// inset white highlight and `opacity` is the whole-element alpha.
+#[allow(clippy::too_many_arguments)]
+pub fn glass(
+    s: &mut UiState,
+    rect: Rect,
+    radius: f32,
+    wash: [f32; 4],
+    saturate: f32,
+    brightness: f32,
+    rim: f32,
+    soft: f32,
+    opacity: f32,
+) {
+    if rect.width() < 2.0
+        || rect.height() < 2.0
+        || opacity <= 0.004
+        || (wash[3] <= 0.002 && rim <= 0.002)
+    {
+        return;
+    }
+    // `fx.controlGlassChromaticOffset / 140 * 22` (original
+    // `applyControlGlassChromaticOffsetToFilter`).
+    let chroma = (s.fx.glass_chroma.clamp(30.0, 140.0) / 140.0) * 22.0;
+    s.glass_panels.push(mr_scene::GlassPanel {
+        rect: [rect.left(), rect.top(), rect.width(), rect.height()],
+        radius,
+        chroma,
+        saturate,
+        brightness,
+        wash,
+        rim,
+        soft,
+        opacity,
+    });
+}
+
 pub fn draw(ui: &mut egui::Ui, s: &mut UiState) {
     s.set_now(ui.input(|i| i.time));
+    s.glass_panels.clear();
     let dt = anim::frame_dt(ui);
     let first = std::mem::replace(&mut s.first_frame, false);
     // The first frame snaps every mix to its current target so the headless
@@ -1491,8 +1545,13 @@ fn draw_search(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, full
     for i in 0..5 {
         painter.rect_filled(rect.expand(i as f32 * 2.5), corner(22), black_a(8));
     }
-    painter.rect_filled(rect, corner(22), Color32::from_rgba_unmultiplied(4, 6, 9, 190));
-    painter.rect_stroke(rect, corner(22), Stroke::new(1.0, white_a(34)), StrokeKind::Inside);
+    // `#search-area.peek #search-box`: saved-panel glass, 22px radius.
+    glass(s, rect, 22.0, [0.0, 0.0, 0.0, 0.10 * mix], 1.8, 1.16, mix, 0.0, mix);
+    painter.rect_filled(
+        rect,
+        corner(22),
+        Color32::from_rgba_unmultiplied(4, 6, 9, (40.0 * mix) as u8),
+    );
 
     let icon_c = Pos2::new(rect.left() + 24.0, rect.center().y);
     painter.circle_stroke(icon_c + Vec2::new(-1.0, -1.0), 6.0, Stroke::new(1.5, white_a(130)));
@@ -1558,8 +1617,12 @@ fn draw_search(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, full
     s.hot_rects.push(up);
     let up_resp = interact(ui, up, "upload", Sense::click());
     let up_h = hover_amount(ui, &up_resp);
-    painter.rect_filled(up, corner(22), Color32::from_rgba_unmultiplied(4, 6, 9, 190));
-    painter.rect_stroke(up, corner(22), Stroke::new(1.0, white_a(30)), StrokeKind::Inside);
+    glass(s, up, 22.0, [0.0, 0.0, 0.0, 0.10 * mix], 1.8, 1.16, mix, 0.0, mix);
+    painter.rect_filled(
+        up,
+        corner(22),
+        Color32::from_rgba_unmultiplied(4, 6, 9, (40.0 * mix) as u8),
+    );
     if up_h > 0.005 {
         painter.rect_filled(up, corner(22), white_a((10.0 * up_h) as u8));
     }
@@ -1586,6 +1649,19 @@ fn draw_search(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, full
         let y = rect.bottom() + 9.0;
         for (i, mode) in modes.iter().enumerate() {
             let r = Rect::from_min_size(Pos2::new(x, y), Vec2::new(tab_w, 24.0));
+            // `.search-mode-tabs button`: `--saved-button-glass-bg` under the
+            // 118/108/100-scale pill filter, i.e. a gentler lens than the bar.
+            glass(
+                s,
+                r,
+                9.0,
+                [0.0, 0.0, 0.0, 0.10 * mix],
+                1.8,
+                1.16,
+                0.55 * mix,
+                0.0,
+                mix,
+            );
             if pill(ui, painter, r, mode, &format!("search-mode-{i}"), s.search_mode == i, true).clicked() {
                 s.search_mode = i;
             }
@@ -1634,7 +1710,24 @@ fn draw_search_results(
         Vec2::new(search.width(), 18.0 + rows as f32 * 54.0),
     )
     .translate(Vec2::new(0.0, 6.0 * (1.0 - anim_mix)));
-    panel(painter, rect, 18, Color32::from_rgba_unmultiplied(10, 12, 17, 238));
+    // `#search-results.show`: 34px blur, saturate 1.34, brightness 1.08 over a
+    // 145° white-to-black gradient wash.
+    glass(
+        s,
+        rect,
+        18.0,
+        [0.055, 0.06, 0.07, 0.42 * anim_mix],
+        1.34,
+        1.08,
+        0.5 * anim_mix,
+        34.0,
+        anim_mix,
+    );
+    painter.rect_filled(
+        rect,
+        corner(18),
+        Color32::from_rgba_unmultiplied(10, 12, 17, (120.0 * anim_mix) as u8),
+    );
     if matches.is_empty() {
         let hint = if s.search_done {
             "没有找到相关歌曲"
@@ -1767,7 +1860,21 @@ fn draw_top_right(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, f
 
     let user_resp = interact(ui, user, "user", Sense::click());
     let user_h = hover_amount(ui, &user_resp);
-    painter.rect_filled(user, corner(19), Color32::from_rgba_unmultiplied(8, 10, 13, 180));
+    // `.top-account-pill::before`: `--saved-button-glass-bg` with the
+    // account-pill SVG filter (a shallow 28px refraction, so it reads as a
+    // soft frosted capsule rather than a lens).
+    glass(
+        s,
+        user,
+        19.0,
+        [0.0, 0.0, 0.0, 0.10],
+        1.0,
+        1.06,
+        0.6,
+        0.0,
+        1.0,
+    );
+    painter.rect_filled(user, corner(19), Color32::from_rgba_unmultiplied(8, 10, 13, 40));
     painter.rect_stroke(user, corner(19), Stroke::new(1.0, white_a(26)), StrokeKind::Inside);
     if user_h > 0.005 {
         painter.rect_filled(user, corner(19), white_a((12.0 * user_h) as u8));
@@ -1965,7 +2072,20 @@ fn draw_home_hero(
     rect: Rect,
     enabled: bool,
 ) {
-    panel(painter, rect, 28, Color32::from_rgba_unmultiplied(12, 14, 19, 230));
+    // `.home-hero`: gradient over `blur(30px) saturate(1.16)`.
+    let mix = s.home_mix.value();
+    glass(
+        s,
+        rect,
+        28.0,
+        [0.06, 0.055, 0.06, 0.68],
+        1.16,
+        1.0,
+        0.5,
+        30.0,
+        mix,
+    );
+    panel(painter, rect, 28, Color32::from_rgba_unmultiplied(12, 14, 19, 60));
     // subtle vertical light + grid lines
     for i in 0..10 {
         let x = rect.left() + rect.width() * (i as f32 / 9.0);
@@ -2081,9 +2201,22 @@ fn draw_home_card(
     art_track: Option<usize>,
 ) {
     let hover = hover.clamp(0.0, 1.0);
+    // `.home-card`: 142° gradient over `blur(24px) saturate(1.12)`.
+    let mix = s.home_mix.value();
+    glass(
+        s,
+        rect,
+        20.0,
+        [0.05, 0.055, 0.06, 0.70],
+        1.12,
+        1.0,
+        0.4,
+        24.0,
+        mix,
+    );
     let fill = lerp_color(
-        Color32::from_rgba_unmultiplied(12, 14, 19, 216),
-        Color32::from_rgba_unmultiplied(18, 21, 27, 228),
+        Color32::from_rgba_unmultiplied(12, 14, 19, 50),
+        Color32::from_rgba_unmultiplied(18, 21, 27, 70),
         hover,
     );
     painter.rect_filled(rect, corner(20), fill);
@@ -2137,7 +2270,19 @@ fn draw_listening_card(
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
     let rect = lift_scale(rect, 2.0 * hover, 1.0 + 0.006 * hover);
-    panel(painter, rect, 20, Color32::from_rgba_unmultiplied(12, 14, 19, 216));
+    let mix = s.home_mix.value();
+    glass(
+        s,
+        rect,
+        20.0,
+        [0.05, 0.055, 0.06, 0.70],
+        1.12,
+        1.0,
+        0.4,
+        24.0,
+        mix,
+    );
+    panel(painter, rect, 20, Color32::from_rgba_unmultiplied(12, 14, 19, 50));
     if hover > 0.005 {
         painter.rect_stroke(
             rect,
@@ -2230,7 +2375,19 @@ fn draw_next_card(
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
     let rect = lift_scale(rect, 2.5 * hover, 1.0 + 0.006 * hover);
-    panel(painter, rect, 20, Color32::from_rgba_unmultiplied(12, 14, 19, 216));
+    let mix = s.home_mix.value();
+    glass(
+        s,
+        rect,
+        20.0,
+        [0.05, 0.055, 0.06, 0.70],
+        1.12,
+        1.0,
+        0.4,
+        24.0,
+        mix,
+    );
+    panel(painter, rect, 20, Color32::from_rgba_unmultiplied(12, 14, 19, 50));
     let art = Rect::from_min_size(
         Pos2::new(rect.left() + 16.0, rect.center().y - 30.0),
         Vec2::splat(60.0),
@@ -2271,7 +2428,19 @@ fn draw_for_you(
     rect: Rect,
     enabled: bool,
 ) {
-    panel(painter, rect, 20, Color32::from_rgba_unmultiplied(12, 14, 19, 216));
+    let mix = s.home_mix.value();
+    glass(
+        s,
+        rect,
+        20.0,
+        [0.05, 0.055, 0.06, 0.70],
+        1.12,
+        1.0,
+        0.4,
+        24.0,
+        mix,
+    );
+    panel(painter, rect, 20, Color32::from_rgba_unmultiplied(12, 14, 19, 50));
     text_l(painter, Pos2::new(rect.left() + 16.0, rect.top() + 20.0), "FOR YOU · 为你挑选", 9.5, white_a(150));
     // 换一首: rotate the strip and re-request the daily mix.
     let swap = Rect::from_min_size(
@@ -2392,7 +2561,20 @@ fn draw_entry_card(
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
     let rect = lift_scale(rect, 2.5 * hover, 1.0 + 0.006 * hover);
-    panel(painter, rect, 20, Color32::from_rgba_unmultiplied(12, 14, 19, 216));
+    // `.home-tile`: same `--panel-glass-bg` family as the cards.
+    let mix = s.home_mix.value();
+    glass(
+        s,
+        rect,
+        20.0,
+        [0.05, 0.055, 0.06, 0.70],
+        1.12,
+        1.0,
+        0.4,
+        24.0,
+        mix,
+    );
+    panel(painter, rect, 20, Color32::from_rgba_unmultiplied(12, 14, 19, 50));
     text_l(painter, Pos2::new(rect.left() + 16.0, rect.top() + 20.0), label, 9.5, white_a((150.0 + 60.0 * hover) as u8));
     painter.text(
         Pos2::new(rect.left() + 16.0, rect.top() + 38.0),
@@ -2601,8 +2783,31 @@ fn draw_player(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, full
     for i in 0..6 {
         painter.rect_filled(rect.expand(i as f32 * 3.0), corner(50), black_a(9));
     }
-    painter.rect_filled(rect, corner(50), Color32::from_rgba_unmultiplied(6, 8, 11, 200));
-    painter.rect_stroke(rect, corner(50), Stroke::new(1.0, white_a(24)), StrokeKind::Inside);
+    // Liquid glass, the original's
+    // `backdrop-filter: url(#mineradio-control-glass-filter) saturate(1)` over
+    // `rgba(0,0,0,.10)`, with the inset white rims from
+    // `--saved-panel-glass-shadow`. The whole element sits at opacity .91.
+    if mix > 0.02 {
+        // `#bottom-bar.visible` sits at opacity .91; the rise-in multiplies it.
+        glass(
+            s,
+            rect,
+            50.0,
+            [0.0, 0.0, 0.0, 0.10 * mix],
+            1.8,
+            1.16,
+            mix,
+            0.0,
+            0.91 * mix,
+        );
+        painter.rect_filled(
+            rect,
+            corner(50),
+            Color32::from_rgba_unmultiplied(3, 4, 6, (14.0 * mix) as u8),
+        );
+    } else {
+        painter.rect_filled(rect, corner(50), Color32::from_rgba_unmultiplied(6, 8, 11, 200));
+    }
 
     let track = s.active_track().clone();
     let dur = track.duration as f32;
@@ -3369,7 +3574,19 @@ fn draw_playlist_panel(
     if outside_click(ui, full, rect, "playlist") {
         s.playlist_open = false;
     }
-    panel(painter, rect, 20, Color32::from_rgba_unmultiplied(8, 10, 14, 238));
+    // `#playlist-panel`: `rgba(12,12,18,.42)` under `blur(40px) saturate(1.4)`.
+    glass(
+        s,
+        rect,
+        20.0,
+        [0.047, 0.047, 0.07, 0.42 * mix],
+        1.4,
+        1.0,
+        0.0,
+        40.0,
+        mix,
+    );
+    panel(painter, rect, 20, Color32::from_rgba_unmultiplied(8, 10, 14, (70.0 * mix) as u8));
     text_l(painter, Pos2::new(rect.left() + 18.0, rect.top() + 26.0), "歌单 / 队列", 14.0, ink());
     text_l(painter, Pos2::new(rect.left() + 18.0, rect.top() + 46.0), "QUEUE · 鼠标移开自动隐藏", 9.0, muted());
     let shuffle = Rect::from_min_size(Pos2::new(rect.right() - 76.0, rect.top() + 16.0), Vec2::new(58.0, 24.0));
@@ -3515,7 +3732,19 @@ fn draw_fx_panel(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, fu
         s.fx_open = false;
         s.fx_pinned = false;
     }
-    panel(painter, rect, 20, Color32::from_rgba_unmultiplied(6, 8, 10, 244));
+    // `#fx-panel`: `--glass-bg` gradient over `blur(44px) saturate(1.34)`.
+    glass(
+        s,
+        rect,
+        20.0,
+        [0.055, 0.06, 0.065, 0.7 * mix],
+        1.34,
+        1.0,
+        0.0,
+        44.0,
+        mix,
+    );
+    panel(painter, rect, 20, Color32::from_rgba_unmultiplied(6, 8, 10, (80.0 * mix) as u8));
     text_l(painter, Pos2::new(rect.left() + 18.0, rect.top() + 26.0), "视觉控制台", 14.0, ink());
     text_l(painter, Pos2::new(rect.left() + 18.0, rect.top() + 46.0), "MINERADIO VISUALS · 鼠标移开自动隐藏", 9.0, muted());
     let close = Rect::from_min_size(Pos2::new(rect.right() - 34.0, rect.top() + 14.0), Vec2::new(20.0, 20.0));
@@ -3915,7 +4144,19 @@ fn draw_login_modal(
         s.login_open = false;
     }
     let painter = &painter_alpha(painter, panel_mix);
-    panel(painter, rect, 20, Color32::from_rgba_unmultiplied(10, 12, 16, 250));
+    // `.modal`: `--panel-glass-bg` over `--panel-glass-filter`.
+    glass(
+        s,
+        rect,
+        20.0,
+        [0.02, 0.022, 0.03, 0.74 * panel_mix],
+        1.22,
+        1.04,
+        0.45 * panel_mix,
+        22.0,
+        panel_mix,
+    );
+    panel(painter, rect, 20, Color32::from_rgba_unmultiplied(10, 12, 16, (50.0 * panel_mix) as u8));
     text_l(painter, Pos2::new(rect.left() + 24.0, rect.top() + 30.0), "登录网易云音乐", 16.0, ink());
     let subtitle = if s.login_ok {
         "已登录，Cookie 已保存到本机配置目录"
@@ -4164,7 +4405,20 @@ fn draw_toast(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, full:
         Vec2::new(w, 38.0),
     );
     let p = painter_alpha(painter, alpha);
-    panel(&p, rect, 10, Color32::from_rgba_unmultiplied(20, 20, 28, 190));
+    // `--panel-glass-bg` + `--panel-glass-filter: blur(22px) saturate(1.22)
+    // brightness(1.04)`.
+    glass(
+        s,
+        rect,
+        10.0,
+        [0.02, 0.022, 0.03, 0.72 * alpha],
+        1.22,
+        1.04,
+        0.5 * alpha,
+        22.0,
+        alpha,
+    );
+    panel(&p, rect, 10, Color32::from_rgba_unmultiplied(20, 20, 28, (40.0 * alpha) as u8));
     text_c(&p, rect.center(), msg, 12.5, ink());
     if s.update_toast {
         // The "发现新版本" notice doubles as a shortcut to the release page.

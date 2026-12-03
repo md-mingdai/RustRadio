@@ -4,16 +4,18 @@ fn main() -> eframe::Result {
     // winit's Wayland backend does not implement `set_visible` (documented
     // "Unsupported"), so hiding to the tray — a core behaviour of the
     // original — silently turns into a minimise and the window stays in the
-    // taskbar. Running through XWayland (X11 backend) makes hide a real
-    // unmap: the window leaves the taskbar while the process and tray stay
-    // alive. Set MINERADIO_WAYLAND=1 to opt back into native Wayland.
+    // taskbar. winit 0.30 picks Wayland whenever `WAYLAND_DISPLAY` is set and
+    // X11 otherwise, so dropping that variable runs the app through XWayland
+    // where a hide is a real unmap: the window leaves the taskbar while the
+    // process and tray stay alive. `MINERADIO_WAYLAND=1` opts back in.
     #[cfg(target_os = "linux")]
     {
-        let forced = std::env::var_os("WINIT_UNIX_BACKEND");
-        let want_wayland = std::env::var("MINERADIO_WAYLAND").map(|v| v == "1").unwrap_or(false);
-        if forced.is_none() && !want_wayland && std::env::var_os("DISPLAY").is_some() {
+        let want_wayland = std::env::var("MINERADIO_WAYLAND")
+            .map(|v| v == "1")
+            .unwrap_or(false);
+        if !want_wayland && std::env::var_os("DISPLAY").is_some() {
             // SAFETY: single-threaded, before any threads or the event loop.
-            unsafe { std::env::set_var("WINIT_UNIX_BACKEND", "x11") };
+            unsafe { std::env::remove_var("WAYLAND_DISPLAY") };
         }
     }
     let _ = tracing_subscriber::fmt()

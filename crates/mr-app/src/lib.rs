@@ -86,6 +86,9 @@ pub struct AppCore {
     queue_provider: Vec<mr_providers::Track>,
     /// Provider tracks of the playlist opened in the shelf detail panel.
     shelf_tracks_provider: Vec<mr_providers::Track>,
+    /// Glass surfaces collected by the last shell pass; the next frame hands
+    /// them to the scene callback (which paints before the UI).
+    glass_panels: Vec<mr_scene::GlassPanel>,
     /// Seconds to seek to once the next loaded track decodes (session restore).
     resume_at: Option<f64>,
     /// Restore in flight: the first audio load should not auto-play.
@@ -230,6 +233,7 @@ impl AppCore {
             queue_from_provider: has_restored,
             queue_provider: std::mem::take(&mut queue_provider),
             shelf_tracks_provider: Vec::new(),
+            glass_panels: Vec::new(),
             resume_at: if has_restored {
                 Some(restored_position)
             } else {
@@ -1022,7 +1026,14 @@ impl AppCore {
                 .ui
                 .fx
                 .to_scene_fx(self.cover.is_some(), self.preset_burst, color_mix);
-            let frame = SceneFrame {
+            // The glass panels are registered while `ui::draw` lays the shell
+            // out, but the scene callback has to be queued *before* it (egui
+            // paints in insertion order, and the 2D chrome must land on top of
+            // the composited glass). So the callback consumes the previous
+            // frame's panel list: the shell's layout is stable frame to frame,
+            // which keeps the panels exactly where the current frame draws
+            // their 2D contents.
+            let mut frame = SceneFrame {
                 mode: SceneMode::Main,
                 time: t,
                 camera: self.animated_camera(t),
@@ -1033,13 +1044,37 @@ impl AppCore {
                 star_opacity: 0.34,
                 preset: self.ui.selected_preset.min(12),
                 particle_rot: [self.particle_rot.0, self.particle_rot.1],
+                // Cursor dent on the cover cloud (original
+                // `particleLocalPointFromNdc`): the pointer drives it while it
+                // is over the canvas, and also mid-drag (the original keeps
+                // `mouseActive` alive while `orbit.rotating`).
+                pointer_ndc: if !over_ui || self.orbit_rotating {
+                    ui.input(|i| i.pointer.hover_pos()).map(|p| {
+                        let r = full;
+                        [
+                            (p.x - r.center().x) / (r.width() * 0.5).max(1.0),
+                            -(p.y - r.center().y) / (r.height() * 0.5).max(1.0),
+                        ]
+                    })
+                } else {
+                    None
+                },
+                glass: Vec::new(),
             };
+            // Panel rects are in window points; the scene target covers
+            // exactly `full`, so shift them into its local space.
+            frame.glass = std::mem::take(&mut self.glass_panels);
+            for panel in &mut frame.glass {
+                panel.rect[0] -= full.min.x;
+                panel.rect[1] -= full.min.y;
+            }
             ui.painter()
                 .add(egui_wgpu::Callback::new_paint_callback(
                     full,
                     SceneCallback::new(frame),
                 ));
             crate::ui::draw(ui, &mut self.ui);
+            self.glass_panels = std::mem::take(&mut self.ui.glass_panels);
             // Shelf: real playlist fetch / detail track play.
             if let Some(id) = self.ui.shelf.load_playlist.take() {
                 if let Some(p) = &self.provider {
@@ -2219,6 +2254,20 @@ impl AppCore {
     }
 }
 
+/// True when the window runs on the X11 backend (real X11 or XWayland), the
+/// only place winit's `set_visible(false)` actually unmaps the window. Mirrors
+/// the backend selection in `main.rs`: X11 whenever `DISPLAY` is set, unless
+/// `MINERADIO_WAYLAND=1` asks for native Wayland.
+pub(crate) fn x11_session() -> bool {
+    if !cfg!(target_os = "linux") {
+        return true;
+    }
+    std::env::var_os("DISPLAY").is_some()
+        && std::env::var("MINERADIO_WAYLAND")
+            .map(|v| v != "1")
+            .unwrap_or(true)
+}
+
 fn simulated_audio(t: f32) -> AudioLevels {
     // Until the real analyser is wired in M2, keep the stage alive with a
     // deterministic, music-like envelope (also gives stable CI screenshots).
@@ -2311,6 +2360,14 @@ pub struct EframeApp {
     tray: Option<tray_tray::TrayUi>,
     /// Main-window visibility, toggled by the tray menu.
     window_visible: bool,
+    /// Cursor auto-hide (original `CURSOR_HIDE_DELAY = 2500`): the pointer
+    /// vanishes after 2.5 s of stillness and returns on any activity.
+    /// `None` until the first tick arms the clock.
+    cursor_idle_at: Option<f64>,
+    cursor_hidden: bool,
+    /// Last known pointer position; `PointerMoved` alone drives the wake-up
+    /// (delta is zero on the frame a drag starts, for instance).
+    cursor_last: Option<egui::Pos2>,
 }
 
 impl EframeApp {
@@ -2343,18 +2400,58 @@ impl EframeApp {
             core,
             tray,
             window_visible: true,
+            cursor_idle_at: None,
+            cursor_hidden: false,
+            cursor_last: None,
         })
+    }
+
+    /// Hides the pointer after 2.5 s without input and restores it on the next
+    /// move/click/wheel, mirroring `04-bottom-controls-cursor.js`.
+    fn tick_cursor_auto_hide(&mut self, ctx: &egui::Context) {
+        let now = ctx.input(|i| i.time);
+        // The original listens to mousemove/pointermove/mousedown/wheel/
+        // touchstart. egui reports a `PointerMoved` event only when the
+        // position actually changed, so that plus clicks/wheel covers it.
+        let (activity, pos) = ctx.input(|i| {
+            let moved = i.events.iter().any(|e| {
+                matches!(
+                    e,
+                    egui::Event::PointerMoved(_) | egui::Event::PointerButton { .. }
+                )
+            }) || i.pointer.any_click()
+                || i.pointer.any_down()
+                || i.raw_scroll_delta != egui::Vec2::ZERO;
+            (moved, i.pointer.hover_pos())
+        });
+        let moved = activity || pos != self.cursor_last;
+        self.cursor_last = pos;
+        // The original arms the hide timer at init and re-arms it on every
+        // move, so a motionless pointer hides 2.5 s after the app starts too.
+        let idle_since = *self.cursor_idle_at.get_or_insert(now);
+        if moved {
+            self.cursor_idle_at = Some(now);
+            if self.cursor_hidden {
+                self.cursor_hidden = false;
+                ctx.send_viewport_cmd(egui::ViewportCommand::CursorVisible(true));
+            }
+            return;
+        }
+        if !self.cursor_hidden && now - idle_since > 2.5 {
+            self.cursor_hidden = true;
+            ctx.send_viewport_cmd(egui::ViewportCommand::CursorVisible(false));
+        }
     }
 }
 
 impl eframe::App for EframeApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        // Closing the window keeps the app running in the background (the
-        // original's "close to tray" behaviour); the tray's 退出 entry really
-        // quits.
-        // The titlebar × and the WM's close button request Close. With a tray
-        // we convert it to "hide to tray" (the process keeps running); the
-        // tray 退出 entry really quits. Without a tray the close proceeds.
+        // Close-to-tray. winit's Wayland backend cannot hide a mapped window
+        // ("set_visible: Unsupported"), so the app prefers the X11 backend
+        // (XWayland) on Linux where a hide is a real unmap: the window leaves
+        // the taskbar while the tray and the process keep running. Should the
+        // process still end up on native Wayland (no DISPLAY), minimise is the
+        // only available fallback; the tray's 退出 still quits everywhere.
         if ui.input(|i| i.viewport().close_requested()) {
             if self.tray.is_some() {
                 ui.ctx().send_viewport_cmd(egui::ViewportCommand::CancelClose);
@@ -2363,19 +2460,20 @@ impl eframe::App for EframeApp {
                 if let Some(tray) = &self.tray {
                     tray.set_window_visible(false);
                 }
-                // Unmap first (leaves the taskbar); some Wayland compositors
-                // ignore a bare Visible(false), so minimise as a fallback —
-                // whichever the compositor honours, the process keeps running
-                // behind the tray icon.
+                // Unmap the window (X11/XWayland only); native Wayland ignores
+                // it, so minimise as the fallback there. Either way the process
+                // and tray keep running.
                 ui.ctx().send_viewport_cmd(egui::ViewportCommand::Visible(false));
-                ui.ctx().send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+                if !crate::x11_session() {
+                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+                }
             } else {
-                // No tray: honour the close. Persist first so the next launch
-                // restores the session.
+                // No tray: honour the close, persisting the session first.
                 self.core.persist_now();
             }
         }
         self.core.ui(ui);
+        self.tick_cursor_auto_hide(ui.ctx());
         // Feed the client rect to the persistence layer and flush settings at
         // most once every 2 seconds (volume/preset/mode/geometry changes).
         if let Some(rect) = ui.ctx().input(|i| i.viewport().inner_rect) {
