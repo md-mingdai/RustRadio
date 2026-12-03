@@ -1236,6 +1236,7 @@ impl AppCore {
                         Ok(duration) => {
                             self.current_bytes = Some(cache);
                             self.current_lrc.clear();
+                            self.ui.track_loading = false;
                             self.adopt_track_ui(&track, duration);
                             if let Some(slot) = self.queue_provider.get_mut(self.ui.active) {
                                 *slot = track.clone();
@@ -1268,6 +1269,7 @@ impl AppCore {
                             }
                         }
                         Err(err) => {
+                            self.ui.track_loading = false;
                             self.ui.toast(format!("无法解码音频：{err}"));
                         }
                     }
@@ -1482,6 +1484,8 @@ impl AppCore {
                 }
                 mr_providers::ProviderEvent::Error(msg) => {
                     self.ui.search_loading = false;
+                    // A failed play resolution also ends the switch spinner.
+                    self.ui.track_loading = false;
                     self.ui.login_status = msg.clone();
                     self.ui.toast(msg);
                 }
@@ -2022,9 +2026,16 @@ impl AppCore {
     fn apply_ui_to_audio(&mut self) {
         if self.ui.active != self.last_active {
             self.last_active = self.ui.active;
+            // Track-switch transaction (original `playQueueAt`): the loading
+            // spinner comes up immediately and clears when the audio event
+            // lands, whether it plays or fails.
+            if self.ui.queue.len() > 1 {
+                self.ui.track_loading = true;
+            }
             if let Some(Some(path)) = self.local_paths.get(self.ui.active) {
                 let path = path.clone();
                 self.load_local_audio(&path);
+                self.ui.track_loading = false;
             } else if self.queue_from_provider || !self.queue_provider.is_empty() {
                 // Queue rows mirror provider tracks: clicking a row or
                 // pressing next/prev asks the provider to play it.
@@ -2035,10 +2046,15 @@ impl AppCore {
                     .cloned()
                 {
                     if let Some(p) = &self.provider {
-                        self.ui.toast("正在解析音源…");
                         p.play(track, "exhigh");
+                    } else {
+                        self.ui.track_loading = false;
                     }
+                } else {
+                    self.ui.track_loading = false;
                 }
+            } else {
+                self.ui.track_loading = false;
             }
         }
         let Some(engine) = self.audio.as_ref() else {

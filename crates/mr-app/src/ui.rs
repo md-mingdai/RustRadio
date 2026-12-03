@@ -249,6 +249,10 @@ pub struct UiState {
     pub lyric_timing_open: bool,
     pub search_submit: bool,
     pub search_loading: bool,
+    /// A track switch is resolving its audio source (original
+    /// `showLoading({trackSwitch:true})`): the bar shows a spinner over the
+    /// cover until the new track lands.
+    pub track_loading: bool,
     /// Home "每日推荐" / "平台推荐": fetch the daily mix.
     pub daily_request: bool,
     pub daily_loading: bool,
@@ -478,6 +482,7 @@ impl UiState {
             lyric_timing_open: false,
             search_submit: false,
             search_loading: false,
+            track_loading: false,
             daily_request: false,
             daily_loading: false,
             quote: None,
@@ -2925,6 +2930,27 @@ fn draw_player(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, full
         painter.rect_stroke(art, corner(20), Stroke::new(1.0, white_a(26)), StrokeKind::Inside);
     } else {
         cover_art(painter, art, track.hue, 20);
+    }
+    // Track-switch spinner (`showLoading({trackSwitch:true})`): a rotating arc
+    // over the dimmed cover while the next source resolves.
+    if s.track_loading {
+        painter.rect_filled(art, corner(20), black_a(150));
+        let c = art.center();
+        let phase = (s.now as f32 * 3.2) % std::f32::consts::TAU;
+        let r = 11.0;
+        let n = 24;
+        for i in 0..n {
+            let a0 = phase + i as f32 / n as f32 * std::f32::consts::TAU;
+            let a1 = a0 + std::f32::consts::TAU / n as f32 * 0.55;
+            let alpha = (i as f32 / n as f32 * 200.0) as u8 + 30;
+            painter.line_segment(
+                [
+                    c + Vec2::new(a0.cos(), a0.sin()) * r,
+                    c + Vec2::new(a1.cos(), a1.sin()) * r,
+                ],
+                Stroke::new(1.8, white_a(alpha)),
+            );
+        }
     }
     let title_text = truncate(&track.title, 130.0, 13.0);
     text_l(
