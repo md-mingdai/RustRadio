@@ -407,6 +407,11 @@ pub(crate) struct Deck {
     /// Fractional frame position for linear-interp rate playback.
     pos: f64,
     playing: bool,
+    /// The playhead reached the end of the buffer. Set by the render
+    /// callback, cleared on load/seek; the app's `audio.onended` equivalent
+    /// polls this instead of comparing positions (which misses the end on a
+    /// low frame rate).
+    ended: bool,
     params: AtomicParams,
     /// Echo delay in seconds (control-side only; the callback snapshots it
     /// once per buffer).
@@ -437,6 +442,7 @@ impl Deck {
             sample_rate,
             pos: 0.0,
             playing: false,
+            ended: false,
             params: AtomicParams::default(),
             echo_delay_sec: ECHO_DEFAULT_DELAY_SEC,
             echo_delay_samples: 0,

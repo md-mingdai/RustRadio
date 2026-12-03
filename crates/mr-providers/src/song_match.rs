@@ -69,23 +69,28 @@ pub fn looks_like_derivative(text: &str) -> bool {
 /// Splits an artist string the way the original does (`artistNameParts`):
 /// `/`, `,`, `&`, `feat.`, `ft.` separate names; each part is normalised.
 pub fn artist_parts(artist: &str) -> Vec<String> {
+    let lower: String = artist.to_lowercase();
     let mut parts = Vec::new();
-    let lower = artist.to_lowercase();
     let mut current = String::new();
-    let bytes: Vec<char> = artist.chars().collect();
+    let chars: Vec<char> = artist.chars().collect();
     let lower_chars: Vec<char> = lower.chars().collect();
     let mut i = 0;
-    while i < bytes.len() {
+    while i < chars.len() {
         let rest: String = lower_chars[i..].iter().collect();
-        let sep = ['/', ',', '&']
+        // `feat.` / `feat` / `ft.` / `ft` are separators and are dropped.
+        let feat_len = ["feat.", "feat ", "ft.", "ft "]
             .iter()
-            .find(|s| bytes[i] == **s)
-            .is_some()
-            || rest.starts_with(" feat. ")
-            || rest.starts_with(" feat ")
-            || rest.starts_with(" ft. ")
-            || rest.starts_with(" ft ");
-        if sep {
+            .find_map(|m| rest.starts_with(m).then_some(m.chars().count()));
+        if let Some(len) = feat_len {
+            let norm = normalize(&current);
+            if !norm.is_empty() {
+                parts.push(norm);
+            }
+            current.clear();
+            i += len;
+            continue;
+        }
+        if matches!(chars[i], '/' | ',' | '&') {
             let norm = normalize(&current);
             if !norm.is_empty() {
                 parts.push(norm);
@@ -94,7 +99,7 @@ pub fn artist_parts(artist: &str) -> Vec<String> {
             i += 1;
             continue;
         }
-        current.push(bytes[i]);
+        current.push(chars[i]);
         i += 1;
     }
     let norm = normalize(&current);
