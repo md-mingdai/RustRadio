@@ -2020,6 +2020,7 @@ impl AppCore {
         let position = engine.position();
         let playing = engine.is_playing();
         let volume = engine.volume();
+        let ended = engine.ended();
         // While the progress bar is being scrubbed the audio is paused and
         // the UI owns `progress` / `playing`; syncing would fight the drag.
         if !self.ui.seek_drag {
@@ -2033,15 +2034,15 @@ impl AppCore {
             self.ui.playing = playing;
         }
         // End-of-track advance (original `audio.onended`): single repeat
-        // replays, otherwise the queue moves on (loop wraps, shuffle picks
-        // a different row). The guard stops the parked deck from firing the
-        // advance every frame until the next track actually loads.
-        if !self.ui.seek_drag && playing && duration > 1.0 && position >= duration - 0.08 {
+        // replays, otherwise the queue moves on. The deck raises a sticky
+        // `ended` flag from the render callback, so a late frame cannot miss
+        // the end; the guard stops it firing again until the next load.
+        if !self.ui.seek_drag && duration > 1.0 && (ended || (playing && position >= duration - 0.08)) {
             if !self.end_handled {
                 self.end_handled = true;
                 self.handle_track_end();
             }
-        } else if position < duration - 0.5 {
+        } else if !ended && position < duration - 0.5 {
             self.end_handled = false;
         }
         self.ui.volume = volume;

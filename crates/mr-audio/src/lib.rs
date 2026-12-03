@@ -246,6 +246,12 @@ impl AudioEngine {
         self.mixer.lock().deck_a.is_playing()
     }
 
+    /// Whether the main deck reached the end of its buffer (the original's
+    /// `audio.onended`); polled instead of comparing positions.
+    pub fn ended(&self) -> bool {
+        self.mixer.lock().deck_a.ended()
+    }
+
     pub fn has_track(&self) -> bool {
         self.mixer.lock().deck_a.has_samples()
     }

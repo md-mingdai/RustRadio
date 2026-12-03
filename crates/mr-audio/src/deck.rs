@@ -506,6 +506,7 @@ impl Deck {
         self.samples = samples;
         self.pos = 0.0;
         self.playing = false;
+        self.ended = false;
         self.label = label;
         self.reset_defaults();
         self.echo_ring.fill(0.0);
@@ -517,6 +518,7 @@ impl Deck {
         self.samples.clear();
         self.pos = 0.0;
         self.playing = false;
+        self.ended = false;
         self.label.clear();
         self.reset_defaults();
         self.echo_ring.fill(0.0);
@@ -547,6 +549,13 @@ impl Deck {
         let frame = (secs.max(0.0) * self.sample_rate as f64) as usize;
         let max_frame = self.frames().saturating_sub(1);
         self.pos = frame.min(max_frame) as f64;
+        self.ended = false;
+    }
+
+    /// Whether the playhead has reached the end of the buffer (cleared by
+    /// [`Self::seek_sec`] / [`Self::load`]).
+    pub(crate) fn ended(&self) -> bool {
+        self.ended
     }
 
     pub(crate) fn is_playing(&self) -> bool {
@@ -674,6 +683,7 @@ impl Deck {
         }
         if self.pos as usize >= self.frames() {
             self.pos = 0.0;
+            self.ended = false;
         }
         self.playing = true;
     }
@@ -733,8 +743,9 @@ impl Deck {
         }
         let i0 = self.pos as usize;
         if i0 >= frames {
-            // Parked at the end: silence, position frozen (legacy behaviour:
-            // `is_playing` stays true and the app decides what to do next).
+            // Parked at the end: silence, position frozen. Flag the end so the
+            // app's `onended` equivalent fires even if the UI polls late.
+            self.ended = true;
             return (0.0, 0.0);
         }
         let i1 = (i0 + 1).min(frames - 1);
@@ -744,8 +755,9 @@ impl Deck {
         let l = l0 + (self.samples[i1 * 2] - l0) * frac;
         let r = r0 + (self.samples[i1 * 2 + 1] - r0) * frac;
         self.pos += self.params.get(param::RATE) as f64;
-        if self.pos > frames as f64 {
+        if self.pos >= frames as f64 {
             self.pos = frames as f64;
+            self.ended = true;
         }
         (l, r)
     }
@@ -1027,6 +1039,12 @@ impl DeckControl {
 
     pub fn is_playing(&self, deck: DeckId) -> bool {
         self.mixer.lock().deck(deck).is_playing()
+    }
+
+    /// Whether a deck's playhead reached the buffer end (the original's
+    /// `audio.onended`), reliable at any frame rate.
+    pub fn ended(&self, deck: DeckId) -> bool {
+        self.mixer.lock().deck(deck).ended()
     }
 
     pub fn gain(&self, deck: DeckId) -> f32 {
