@@ -384,7 +384,7 @@ impl Netease {
                 }
             }
             ProviderCmd::Play { track, quality } => {
-                let (bytes, cover, out_track) = self.resolve_audio(track, quality).await?;
+                let (bytes, cover, out_track) = self.resolve_audio(track, &quality).await?;
                 if let Some(ev) = ev {
                     let _ = ev.send(ProviderEvent::Audio {
                         track: out_track,
@@ -397,7 +397,7 @@ impl Netease {
             ProviderCmd::Prefetch { track, quality } => {
                 // Same resolution as Play, but the result is parked for the
                 // app's Cuefield planner instead of being switched to.
-                let (bytes, cover, out_track) = self.resolve_audio(track, quality).await?;
+                let (bytes, cover, out_track) = self.resolve_audio(track, &quality).await?;
                 if let Some(ev) = ev {
                     let _ = ev.send(ProviderEvent::Prefetched {
                         track: out_track,
@@ -570,7 +570,7 @@ impl Netease {
     async fn resolve_audio(
         &mut self,
         track: Track,
-        quality: String,
+        quality: &str,
     ) -> Result<(Vec<u8>, Option<Vec<u8>>, Track)> {
         #[cfg(feature = "qishui-browser")]
         if track.source == Source::Qishui {
