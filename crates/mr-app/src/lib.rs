@@ -2049,9 +2049,11 @@ impl AppCore {
         }
         engine.set_volume(self.ui.volume);
         if self.ui.seek_drag {
-            // Scrubbing: silence immediately, remember whether to resume.
+            // Scrubbing: silence immediately (original
+            // `setAudioOutputGainImmediate(0)`), remember whether to resume.
             if engine.is_playing() {
                 engine.pause();
+                engine.silence();
                 self.seek_resume = true;
             }
             return;
@@ -2063,6 +2065,9 @@ impl AppCore {
                 self.seek_resume = false;
                 self.ui.playing = true;
                 engine.play();
+                // Land at the new position at full gain instead of re-running
+                // the 460 ms fade (`restorePlaybackGain`).
+                engine.restore_gain();
             }
         }
         if let Some(secs) = self.resume_at {
@@ -2090,6 +2095,7 @@ impl AppCore {
         if self.ui.queue.len() <= 1 {
             engine.seek(0.0);
             engine.play();
+            engine.restore_gain();
             self.ui.progress = 0.0;
             self.end_handled = false;
             return;
@@ -2098,6 +2104,7 @@ impl AppCore {
             2 => {
                 engine.seek(0.0);
                 engine.play();
+                engine.restore_gain();
                 self.ui.progress = 0.0;
                 self.end_handled = false;
             }

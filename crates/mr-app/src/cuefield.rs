@@ -225,6 +225,8 @@ fn deck_id(name: &str) -> DeckId {
 fn gain_curve(name: &str) -> GainCurve {
     match name {
         "equal-power-in" | "equal-power-out" | "equal" => GainCurve::EqualPower,
+        "cubic-out" | "ease-out" | "cubic" => GainCurve::CubicOut,
+        "cubic-in" | "ease-in" => GainCurve::CubicIn,
         _ => GainCurve::Linear,
     }
 }

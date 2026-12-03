@@ -25,6 +25,11 @@ use cpal::{FromSample, SizedSample};
 use parking_lot::Mutex;
 use rustfft::num_complex::Complex;
 use rustfft::{Fft, FftPlanner};
+
+/// `AUDIO_FADE_IN_MS` / `AUDIO_FADE_OUT_MS` (02-preferences-ui-modes.js:15):
+/// the playback fade envelope, cubic ease-out / ease-in.
+pub const AUDIO_FADE_IN_MS: f32 = 460.0;
+pub const AUDIO_FADE_OUT_MS: f32 = 420.0;
 use symphonia::core::audio::SampleBuffer;
 use symphonia::core::codecs::{DecoderOptions, CODEC_TYPE_NULL};
 use symphonia::core::errors::Error as SymError;
@@ -182,7 +187,9 @@ impl AudioEngine {
         m.deck_a.load(samples, String::new());
         m.deck_a.legacy_play();
         let master = m.master_volume;
-        m.deck_a.set_gain_slew(master);
+        // Original `startPlaybackFadeIn`: cubic ease-out over AUDIO_FADE_IN_MS
+        // (460 ms) from silence to the master volume.
+        m.deck_a.set_gain(master, AUDIO_FADE_IN_MS, GainCurve::CubicOut);
         m.deck_b.reset_idle();
         m.history.clear();
     }
@@ -195,11 +202,14 @@ impl AudioEngine {
         let playing = m.deck_a.is_playing();
         let master = m.master_volume;
         if playing {
+            // Original `fadeOutAndPauseAudio`: cubic fade over 420 ms, pause
+            // after the ramp (the deck pauses immediately, the gain ramp still
+            // runs so there is no click).
             m.deck_a.pause();
-            m.deck_a.set_gain_slew(0.0);
+            m.deck_a.set_gain(0.0, AUDIO_FADE_OUT_MS, GainCurve::CubicIn);
         } else {
             m.deck_a.legacy_play();
-            m.deck_a.set_gain_slew(master);
+            m.deck_a.set_gain(master, AUDIO_FADE_IN_MS, GainCurve::CubicOut);
         }
     }
 
@@ -208,14 +218,28 @@ impl AudioEngine {
         if m.deck_a.has_samples() {
             m.deck_a.legacy_play();
             let master = m.master_volume;
-            m.deck_a.set_gain_slew(master);
+            m.deck_a.set_gain(master, AUDIO_FADE_IN_MS, GainCurve::CubicOut);
         }
     }
 
     pub fn pause(&self) {
         let mut m = self.mixer.lock();
         m.deck_a.pause();
-        m.deck_a.set_gain_slew(0.0);
+        m.deck_a.set_gain(0.0, AUDIO_FADE_OUT_MS, GainCurve::CubicIn);
+    }
+
+    /// Instant silence for scrubbing (`setAudioOutputGainImmediate(0)`).
+    pub fn silence(&self) {
+        let mut m = self.mixer.lock();
+        m.deck_a.set_gain(0.0, 0.0, GainCurve::Linear);
+    }
+
+    /// Restores the master gain instantly (`restorePlaybackGain`), used after
+    /// a seek lands so playback resumes at full volume without a re-fade.
+    pub fn restore_gain(&self) {
+        let mut m = self.mixer.lock();
+        let master = m.master_volume;
+        m.deck_a.set_gain(master, 0.0, GainCurve::Linear);
     }
 
     pub fn is_playing(&self) -> bool {
@@ -241,6 +265,9 @@ impl AudioEngine {
     }
 
     pub fn set_volume(&self, volume: f32) {
+        // Original `writeAudioOutputGain` applies `sqrt(value)` to *both* the
+        // element volume and the graph gain node, so the audible product is
+        // the plain value again — the deck's linear gain target matches.
         let volume = volume.clamp(0.0, 1.0);
         let mut m = self.mixer.lock();
         if (volume - m.last_volume_written).abs() < 1e-6 {

@@ -287,6 +287,10 @@ pub enum GainCurve {
     EqualPower,
     /// Linear ramp.
     Linear,
+    /// `1 - (1 - t)^3`: the original `rampAudioOutputGain` fade-in curve.
+    CubicOut,
+    /// `t^3`: the complementary fade-out curve.
+    CubicIn,
 }
 
 /// Shape of `cuefieldVolumeCurveValue(curve, progress)` applied to a ramp that
@@ -302,6 +306,11 @@ pub(crate) fn ramp_shape(curve: GainCurve, start: f32, target: f32, t: f32) -> f
                 target + (start - target) * (t * PI * 0.5).cos()
             }
         }
+        // The original `rampAudioOutputGain` always eases as `1-(1-t)^3`; the
+        // fade-out direction is the mirror of the same curve, which is what
+        // `CubicIn` provides for ramps heading to zero.
+        GainCurve::CubicOut => start + (target - start) * (1.0 - (1.0 - t).powi(3)),
+        GainCurve::CubicIn => start + (target - start) * t.powi(3),
     }
 }
 
@@ -313,6 +322,10 @@ mod curve_code {
     pub(super) const LINEAR: f32 = 1.0;
     /// Legacy first-order slew (engine play/pause/volume only).
     pub(super) const SLEW: f32 = 2.0;
+    /// Cubic ease-out (`1-(1-t)^3`).
+    pub(super) const CUBIC_OUT: f32 = 3.0;
+    /// Cubic ease-in (`t^3`).
+    pub(super) const CUBIC_IN: f32 = 4.0;
 }
 
 /// Incoming-deck entry progress from `albumGaplessEqualPowerEntryProgress`:
@@ -560,6 +573,8 @@ impl Deck {
             match curve {
                 GainCurve::EqualPower => curve_code::EQUAL_POWER,
                 GainCurve::Linear => curve_code::LINEAR,
+                GainCurve::CubicOut => curve_code::CUBIC_OUT,
+                GainCurve::CubicIn => curve_code::CUBIC_IN,
             },
         );
         self.params.bump();
@@ -791,7 +806,11 @@ impl Deck {
             return self.env_value;
         }
         let total = self.params.get(param::GAIN_RAMP_FRAMES).max(1.0);
-        let curve = if mode >= curve_code::LINEAR - 0.5 {
+        let curve = if mode >= curve_code::CUBIC_IN - 0.5 {
+            GainCurve::CubicIn
+        } else if mode >= curve_code::CUBIC_OUT - 0.5 {
+            GainCurve::CubicOut
+        } else if mode >= curve_code::LINEAR - 0.5 {
             GainCurve::Linear
         } else {
             GainCurve::EqualPower
