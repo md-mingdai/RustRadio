@@ -4097,10 +4097,17 @@ fn fx_slider(
         4.5 + glow * 1.5,
         Color32::WHITE,
     );
+    // The original prints integer ranges without decimals
+    // (`fx-glassaberration` is 30..140).
+    let shown = if id == "fx-glassaberration" {
+        format!("{:.0}", value)
+    } else {
+        format!("{value:.2}")
+    };
     text_r(
         painter,
         Pos2::new(content.right(), cy + 12.0),
-        format!("{value:.2}"),
+        shown,
         9.5,
         muted(),
     );
@@ -4123,6 +4130,9 @@ fn draw_fx_tab_content(
             fx_slider(ui, painter, content, &mut cy, "背景淡化", &mut s.fx.bg_fade, (0.0, 1.0), "fx-bgfade");
             fx_slider(ui, painter, content, &mut cy, "封面缩放", &mut s.fx.cover_resolution, (0.8, 2.2), "fx-cover");
             fx_slider(ui, painter, content, &mut cy, "粒子亮度", &mut s.fx.particle_dim, (0.2, 1.5), "fx-dim");
+            // `#fx-glassaberration`: the SVG glass chroma offset (30..140),
+            // shown as a plain number like the original.
+            fx_slider(ui, painter, content, &mut cy, "控制台玻璃色差", &mut s.fx.glass_chroma, (30.0, 140.0), "fx-glassaberration");
             cy += 6.0;
             let label = if s.immersive { "沉浸模式：开" } else { "沉浸模式：关" };
             let r = Rect::from_min_size(Pos2::new(content.left(), cy), Vec2::new(content.width(), 30.0));
