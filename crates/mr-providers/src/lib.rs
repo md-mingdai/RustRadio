@@ -20,6 +20,7 @@ pub mod qishui_audio;
 #[cfg(feature = "qishui-browser")]
 pub mod qishui_browser;
 pub mod qq;
+pub mod song_match;
 
 use kugou::{KugouProvider, KugouTrack};
 use qishui::QishuiProvider;
@@ -415,10 +416,17 @@ impl Netease {
                     Source::Kugou => self.kugou.lyric(&kugou_track_from(&track)).await?,
                     Source::Qishui => {
                         let candidates = self
-                            .search_netease(&format!("{} {}", track.title, track.artist), 5)
+                            .search_netease(&format!("{} {}", track.title, track.artist), 8)
                             .await?;
                         match candidates.into_iter().find(|c| {
-                            c.title.contains(&track.title) || track.title.contains(&c.title)
+                            song_match::reject_reason(
+                                &track.title,
+                                &track.artist,
+                                &c.title,
+                                &c.artist,
+                                &c.album,
+                            )
+                            .is_none()
                         }) {
                             Some(best) => self.lyric(&best.id).await?,
                             None => anyhow::bail!("汽水音乐暂无歌词"),
@@ -606,15 +614,22 @@ impl Netease {
             }
             Source::Qishui => {
                 // The public catalogue has no stream; match the same
-                // title/artist on NetEase (original auto fallback).
+                // title/artist on NetEase (original auto fallback) using the
+                // same strict matcher the source switch uses, so a cover never
+                // gets substituted for the real song.
                 let query = format!("{} {}", track.title, track.artist);
-                let candidates = self.search_netease(&query, 5).await?;
+                let candidates = self.search_netease(&query, 8).await?;
                 let best = candidates
                     .into_iter()
                     .find(|c| {
-                        c.title.eq_ignore_ascii_case(&track.title)
-                            || c.title.contains(&track.title)
-                            || track.title.contains(&c.title)
+                        song_match::reject_reason(
+                            &track.title,
+                            &track.artist,
+                            &c.title,
+                            &c.artist,
+                            &c.album,
+                        )
+                        .is_none()
                     })
                     .ok_or_else(|| anyhow!("汽水音乐播放需登录，且未找到可替换的其他音源"))?;
                 let (url, level) = self.song_url(&best.id, quality).await?;
