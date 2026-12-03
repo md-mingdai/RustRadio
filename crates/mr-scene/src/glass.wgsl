@@ -155,29 +155,29 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let disp = displacement(in.local, size, radius);
     let spread = u.params.w;
     let vspread = spread * 0.08;
-    // The original is `feDisplacementMap scale=180` (i.e. shift = (c-0.5)*scale
-    // in the map's own coordinate space) followed by `feOffset dx=-90`, then
-    // screen-blended back over the SourceGraphic. Reproducing that literally
-    // would add a ghost 90px to the left of every panel, so the refraction is
-    // expressed the way it reads visually: a modest per-channel lens shift at
-    // the rim that fades to zero in the flat centre.
+    // Faithful rebuild of the SVG chain:
+    //   feDisplacementMap scale = 180/170/160  -> shift = (map - 0.5) * scale
+    //   feOffset dx = -90 ∓ spread, dy = ∓vspread
+    //   feMerge(SourceGraphic, shifted) -> feBlend mode = screen
+    // The -90px ghost is what gives the original its star-field colour
+    // speckle inside the bar; the displacement map is flat 0.5 in the centre,
+    // so the ghost only refracts where the rim lens bends the backdrop.
     let px_scale = vec2<f32>(1.0 / surface.x, 1.0 / surface.y);
-    let lens = (disp - vec2<f32>(0.5, 0.5)) * 2.0;   // -1..1, zero at centre
-    let o_r = vec2<f32>(spread * 0.45, -vspread) * px_scale;
-    let o_g = vec2<f32>(0.0, 0.0);
-    let o_b = vec2<f32>(-spread * 0.45, vspread) * px_scale;
-    let uv_r = uv + lens * o_r;
-    let uv_g = uv + lens * o_g;
-    let uv_b = uv + lens * o_b;
+    let lens = disp - vec2<f32>(0.5, 0.5);           // zero in the flat centre
+    // Output(x) samples input at `x + scale*(map-0.5) - dx` (feOffset moves the
+    // layer by dx, so a negative dx pulls samples from the right).
+    let o_r = vec2<f32>(lens.x * 180.0 + 90.0 + spread, lens.y * 180.0 + vspread);
+    let o_g = vec2<f32>(lens.x * 170.0 + 90.0, lens.y * 170.0);
+    let o_b = vec2<f32>(lens.x * 160.0 + 90.0 - spread, lens.y * 160.0 - vspread);
 
-    let r = textureSampleLevel(t_blur, s_blur, uv_r, 0.0).r;
-    let g = textureSampleLevel(t_blur, s_blur, uv_g, 0.0).g;
-    let b = textureSampleLevel(t_blur, s_blur, uv_b, 0.0).b;
     let straight = textureSampleLevel(t_blur, s_blur, uv, 0.0);
-    var col = vec3<f32>(r, g, b);
-    // The original's `screen` blend brightens toward white; emulate with a
-    // soft-light-ish lift so the displaced channels read as glass, not neon.
-    col = 1.0 - (1.0 - col) * (1.0 - straight.rgb * 0.55);
+    let r = textureSampleLevel(t_blur, s_blur, uv + o_r * px_scale, 0.0).r;
+    let g = textureSampleLevel(t_blur, s_blur, uv + o_g * px_scale, 0.0).g;
+    let b = textureSampleLevel(t_blur, s_blur, uv + o_b * px_scale, 0.0).b;
+    // Per-channel `screen(source, shifted)`.
+    let src = straight.rgb;
+    let shifted = vec3<f32>(r, g, b);
+    var col = 1.0 - (1.0 - src) * (1.0 - shifted);
     col = tone_map(col);
     // 10% black wash, like `--saved-panel-glass-bg: rgba(0,0,0,.10)`.
     col = mix(col, u.wash.rgb, u.wash.a);
