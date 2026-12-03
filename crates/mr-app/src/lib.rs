@@ -1780,6 +1780,11 @@ impl AppCore {
             self.ui.search_submit = false;
             let q = self.ui.search.trim().to_string();
             if !q.is_empty() {
+                // `rememberSearchQuery`: newest first, case-insensitive dedupe,
+                // capped at 8.
+                self.ui.search_history.retain(|h| !h.eq_ignore_ascii_case(&q));
+                self.ui.search_history.insert(0, q.clone());
+                self.ui.search_history.truncate(8);
                 let source = match self.ui.search_mode {
                     2 => Some(mr_providers::Source::Qq),
                     3 => Some(mr_providers::Source::Kugou),

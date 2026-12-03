@@ -189,6 +189,9 @@ pub struct UiState {
     pub search_focus: bool,
     pub search_mode: usize,
     pub search_results: bool,
+    /// Recent search queries (original `searchHistory`, newest first, 8 max);
+    /// shown as chips when the box is focused and empty.
+    pub search_history: Vec<String>,
     pub playlist_open: bool,
     pub fx_open: bool,
     /// The console was pinned open by a fab click (survives pointer leave).
@@ -422,6 +425,7 @@ impl UiState {
             search_focus: false,
             search_mode: 0,
             search_results: false,
+            search_history: Vec::new(),
             playlist_open: false,
             fx_open: false,
             fx_pinned: false,
@@ -1758,6 +1762,87 @@ fn draw_search(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, full
     if s.search_results || results_anim > 0.01 {
         let rp = painter_alpha(painter, results_anim);
         draw_search_results(ui, &rp, s, rect, results_anim);
+    } else if s.search_focus && s.search.trim().is_empty() && !s.search_history.is_empty() {
+        // Empty focused box: the recent queries (`renderSearchHistory`).
+        draw_search_history(ui, painter, s, rect);
+    }
+}
+
+/// `#search-results.search-history-surface`: a "搜索历史" header with 清空 and
+/// a wrap of query chips.
+fn draw_search_history(
+    ui: &mut egui::Ui,
+    painter: &egui::Painter,
+    s: &mut UiState,
+    search: Rect,
+) {
+    let items = s.search_history.clone();
+    let per_row = 4usize;
+    let rows = items.len().div_ceil(per_row);
+    let rect = Rect::from_min_size(
+        Pos2::new(search.left(), search.bottom() + 42.0),
+        Vec2::new(search.width(), 46.0 + rows as f32 * 34.0),
+    );
+    glass(
+        s,
+        rect,
+        18.0,
+        [0.045, 0.05, 0.06, 0.68],
+        1.34,
+        1.08,
+        0.5,
+        34.0,
+        1.0,
+    );
+    painter.rect_filled(rect, corner(18), Color32::from_rgba_unmultiplied(10, 12, 17, 96));
+    text_l(
+        painter,
+        Pos2::new(rect.left() + 16.0, rect.top() + 22.0),
+        "搜索历史",
+        11.0,
+        muted(),
+    );
+    let clear = Rect::from_min_size(
+        Pos2::new(rect.right() - 58.0, rect.top() + 12.0),
+        Vec2::new(42.0, 20.0),
+    );
+    let resp = interact(ui, clear, "search-history-clear", Sense::click());
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    text_c(painter, clear.center(), "清空", 10.0, lerp_color(muted(), ink(), hover_amount(ui, &resp)));
+    if resp.clicked() {
+        s.search_history.clear();
+    }
+    let chip_w = (rect.width() - 32.0 - 3.0 * 8.0) / per_row as f32;
+    for (i, q) in items.iter().enumerate() {
+        let col = i % per_row;
+        let row = i / per_row;
+        let chip = Rect::from_min_size(
+            Pos2::new(
+                rect.left() + 16.0 + col as f32 * (chip_w + 8.0),
+                rect.top() + 40.0 + row as f32 * 34.0,
+            ),
+            Vec2::new(chip_w, 26.0),
+        );
+        let cresp = interact(ui, chip, &format!("search-history-{i}"), Sense::click());
+        let h = hover_amount(ui, &cresp);
+        painter.rect_filled(chip, corner(8), white_a((9.0 + 9.0 * h) as u8));
+        text_c(
+            painter,
+            chip.center(),
+            truncate(q, chip_w - 14.0, 10.5),
+            10.5,
+            lerp_color(muted(), ink(), h),
+        );
+        if cresp.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        if cresp.clicked() {
+            s.search = q.clone();
+            s.search_results = true;
+            s.search_submit = true;
+        }
     }
 }
 
