@@ -97,17 +97,22 @@ pub struct AudioEngine {
     _stream: cpal::Stream,
     device_rate: u32,
     plan: Arc<dyn Fft<f32>>,
-    bass_avg: f32,
+    /// Normalised-band envelopes (original `smoothBass`/`smoothMid`/
+    /// `smoothTreb`/`smoothEnergy`, asymmetric attack/release).
+    smooth_bass: f32,
+    smooth_mid: f32,
+    smooth_treb: f32,
+    smooth_energy: f32,
+    /// Decaying per-band peaks (original `bassPeak`/`midPeak`/`treblePeak`/
+    /// `energyPeak`).
     bass_peak: f32,
-    /// Adaptive peak-following normalization for the visual bands (the
-    /// original normalizes each band against a decaying peak so the dot
-    /// matrix swings across the full range at any listening volume).
-    bass_smooth: f32,
-    bass_norm_peak: f32,
-    mid_smooth: f32,
-    mid_norm_peak: f32,
-    treb_smooth: f32,
-    treb_norm_peak: f32,
+    mid_peak: f32,
+    treb_peak: f32,
+    energy_peak: f32,
+    /// Previous energy value for the energy onset term.
+    prev_energy: f32,
+    /// Beat pulse (original `beatPulse`, decayed in `levels`).
+    beat_pulse: f32,
 }
 
 impl AudioEngine {
@@ -136,14 +141,16 @@ impl AudioEngine {
             _stream: stream,
             device_rate,
             plan,
-            bass_avg: 0.0,
-            bass_peak: 0.1,
-            bass_smooth: 0.0,
-            bass_norm_peak: 0.12,
-            mid_smooth: 0.0,
-            mid_norm_peak: 0.10,
-            treb_smooth: 0.0,
-            treb_norm_peak: 0.08,
+            smooth_bass: 0.0,
+            smooth_mid: 0.0,
+            smooth_treb: 0.0,
+            smooth_energy: 0.0,
+            bass_peak: 0.030,
+            mid_peak: 0.026,
+            treb_peak: 0.018,
+            energy_peak: 0.030,
+            prev_energy: 0.0,
+            beat_pulse: 0.0,
         })
     }
 
@@ -362,11 +369,13 @@ impl AudioEngine {
             }
         };
         if samples.is_empty() {
-            self.bass_avg *= 0.92;
-            self.bass_peak = (self.bass_peak * 0.995).max(0.1);
-            self.bass_smooth *= 0.92;
-            self.mid_smooth *= 0.92;
-            self.treb_smooth *= 0.92;
+            // Original idle branch: envelopes decay, the pulse dies fast.
+            self.smooth_bass *= 0.91;
+            self.smooth_mid *= 0.91;
+            self.smooth_treb *= 0.91;
+            self.smooth_energy *= 0.91;
+            self.beat_pulse *= 0.82;
+            self.prev_energy *= 0.88;
             return Bands::default();
         }
         let mut buf: Vec<Complex<f32>> = samples[samples.len() - FFT_SIZE..]
@@ -381,72 +390,88 @@ impl AudioEngine {
         self.plan.process(&mut buf);
 
         let bin_hz = rate as f32 / FFT_SIZE as f32;
-        // Original five-band split (beat-camera runtime): sub/kick/body/vocal/snap.
+        // Original analysis (11-main-loop.js:363-402): five `beatBandRms`
+        // bands, then a peak-following normalisation per visual band.
         let sub = band_rms(&buf, bin_hz, 38.0, 74.0, FFT_SIZE);
-        let kick = band_rms(&buf, bin_hz, 52.0, 165.0, FFT_SIZE);
-        let body = band_rms(&buf, bin_hz, 165.0, 420.0, FFT_SIZE);
+        let kick_core = band_rms(&buf, bin_hz, 52.0, 165.0, FFT_SIZE);
+        let kick_body = band_rms(&buf, bin_hz, 165.0, 420.0, FFT_SIZE);
         let vocal = band_rms(&buf, bin_hz, 420.0, 2600.0, FFT_SIZE);
-        let snap = band_rms(&buf, bin_hz, 1800.0, 9200.0, FFT_SIZE);
-        let low = (kick * 0.86 + sub * 0.42).min(1.0);
-
-        let mut bass = 0.0f32;
-        let mut bass_n = 0usize;
-        let mut mid = 0.0f32;
-        let mut mid_n = 0usize;
-        let mut treble = 0.0f32;
-        let mut treble_n = 0usize;
-        for i in 1..FFT_SIZE / 2 {
-            let f = i as f32 * bin_hz;
-            let mag = buf[i].norm() / FFT_SIZE as f32;
-            if f < 165.0 {
-                bass += mag;
-                bass_n += 1;
-            } else if f < 2000.0 {
-                mid += mag;
-                mid_n += 1;
-            } else if f < 9000.0 {
-                treble += mag;
-                treble_n += 1;
-            }
-        }
-        // Peak-following normalization: smooth the raw band magnitude, track a
-        // slowly-decaying peak, and map smooth/peak to 0..1. This is what
-        // gives the original stage its large audio-driven swing (fixed gains
-        // kept the dot matrix nearly still at normal volumes).
-        let bass_raw = (bass / bass_n.max(1) as f32) * 7.0;
-        let mid_raw = (mid / mid_n.max(1) as f32) * 10.0;
-        let treb_raw = (treble / treble_n.max(1) as f32) * 14.0;
-        self.bass_smooth += (bass_raw - self.bass_smooth) * 0.12;
-        self.mid_smooth += (mid_raw - self.mid_smooth) * 0.14;
-        self.treb_smooth += (treb_raw - self.treb_smooth) * 0.16;
-        self.bass_norm_peak = (self.bass_norm_peak * 0.994).max(self.bass_smooth).max(0.12);
-        self.mid_norm_peak = (self.mid_norm_peak * 0.993).max(self.mid_smooth).max(0.10);
-        self.treb_norm_peak = (self.treb_norm_peak * 0.992).max(self.treb_smooth).max(0.08);
-        let bass = (self.bass_smooth / self.bass_norm_peak).clamp(0.0, 1.0).powf(0.75);
-        let mid = (self.mid_smooth / self.mid_norm_peak).clamp(0.0, 1.0).powf(0.8);
-        let treble = (self.treb_smooth / self.treb_norm_peak).clamp(0.0, 1.0).powf(0.85);
-        let energy = (samples[samples.len() - FFT_SIZE..]
+        let inst = band_rms(&buf, bin_hz, 2600.0, 6200.0, FFT_SIZE);
+        let high = band_rms(&buf, bin_hz, 6200.0, (rate as f32 * 0.5).min(16000.0), FFT_SIZE);
+        let b_kick = (kick_core * 0.86 + sub * 0.42 + kick_body * 0.10).min(1.0);
+        let rms = (samples[samples.len() - FFT_SIZE..]
             .iter()
             .map(|s| s * s)
             .sum::<f32>()
             / FFT_SIZE as f32)
-            .sqrt()
-            .clamp(0.0, 1.0)
-            .min(0.9);
+            .sqrt();
 
-        // Onset from the combined low band with adaptive peak tracking.
-        self.bass_avg += (low - self.bass_avg) * 0.12;
-        self.bass_peak = (self.bass_peak * 0.997).max(low).max(0.08);
-        let onset = (low - self.bass_avg).max(0.0) / self.bass_peak.max(0.1);
-        let beat = (onset * 1.8).clamp(0.0, 1.0) * (0.55 + 0.45 * vocal.clamp(0.0, 1.0));
-        let _ = (body, snap);
+        // Dynamic peak tracking (decay 0.994/0.993/0.992/0.995 with the
+        // original floors).
+        self.bass_peak = (self.bass_peak * 0.994).max(b_kick).max(0.030);
+        self.mid_peak = (self.mid_peak * 0.993).max(inst).max(0.026);
+        self.treb_peak = (self.treb_peak * 0.992).max(high).max(0.018);
+        self.energy_peak = (self.energy_peak * 0.995).max(rms).max(0.030);
+
+        let rb = (b_kick / (self.bass_peak * 0.66).max(0.038))
+            .min(1.0)
+            .powf(0.78);
+        let rm = (inst / (self.mid_peak * 0.70).max(0.025))
+            .min(1.0)
+            .powf(0.86);
+        let rt = (high / (self.treb_peak * 0.74).max(0.020))
+            .min(1.0)
+            .powf(0.92);
+        let re = (rms / (self.energy_peak * 0.68).max(0.034))
+            .min(1.0)
+            .powf(0.82);
+
+        // Onsets (used by the beat-camera gates in the original).
+        let bass_onset = (rb - self.smooth_bass).max(0.0);
+        let energy_onset = (re - self.prev_energy).max(0.0);
+        self.prev_energy = self.prev_energy * 0.88 + re * 0.12;
+
+        // Asymmetric attack/release (fast attack, slow release) — this is what
+        // makes the dot matrix punch on kicks instead of smearing.
+        fn env(prev: f32, next: f32, attack: f32, release: f32) -> f32 {
+            prev + (next - prev) * if next > prev { attack } else { release }
+        }
+        self.smooth_bass = env(
+            self.smooth_bass,
+            (rb * 0.78 + re * 0.025).min(0.82),
+            0.28,
+            0.075,
+        );
+        self.smooth_mid = env(
+            self.smooth_mid,
+            (rm * 0.64 + re * 0.025).min(0.68),
+            0.18,
+            0.060,
+        );
+        self.smooth_treb = env(self.smooth_treb, (rt * 0.54).min(0.56), 0.18, 0.055);
+        self.smooth_energy = env(self.smooth_energy, re.min(0.72), 0.16, 0.055);
+
+        // Beat pulse: a strong low-band + energy onset fires it, then it
+        // decays at 0.36^(dt*60) (~0.017 per frame at 60 Hz).
+        if bass_onset > 0.075 && rb > 0.32 && energy_onset > 0.020 {
+            self.beat_pulse = self
+                .beat_pulse
+                .max((bass_onset * 0.18).min(0.12));
+        }
+        self.beat_pulse *= 0.36f32.powf(1.0 / 60.0);
+
+        // Uniform mapping (11-main-loop.js:548-556).
+        let bass = (self.smooth_bass * 1.05 + self.beat_pulse * 0.18).min(0.90);
+        let mid = (self.smooth_mid * 1.12).min(0.72);
+        let treble = (self.smooth_treb * 1.20).min(0.62);
+        let energy = self.smooth_energy.max(self.beat_pulse * 0.30).clamp(0.0, 1.0);
 
         Bands {
             bass,
             mid,
             treble,
             energy,
-            beat,
+            beat: self.beat_pulse.clamp(0.0, 1.0),
         }
     }
 }

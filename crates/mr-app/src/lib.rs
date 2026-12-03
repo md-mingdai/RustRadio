@@ -1377,10 +1377,12 @@ impl AppCore {
                     self.ui.qr_texture = None;
                     self.ui.login_status.clear();
                     self.ui.login_ok = true;
-                    // Auto refresh: profile (avatar/nickname) and the daily
-                    // mix should update the moment the login lands.
+                    // Auto refresh (original `refreshLoginStatus`): profile,
+                    // the user's playlists and the daily mix all refresh the
+                    // moment the login lands.
                     if let Some(p) = &self.provider {
                         p.account();
+                        p.playlists();
                         self.ui.daily_loading = true;
                         self.ui.daily_quiet = false;
                         p.daily();
@@ -1418,7 +1420,11 @@ impl AppCore {
                         }
                     }
                     None => {
-                        if !self.ui.login_ok {
+                        // The profile endpoint reported "not signed in": the
+                        // stored cookie expired. Mirror the original
+                        // `refreshLoginStatus` and drop the signed-in state.
+                        if self.ui.login_ok {
+                            self.ui.login_ok = false;
                             self.ui.account_nickname = None;
                             self.ui.account_avatar = None;
                             self.ui.account_vip = false;
@@ -1666,6 +1672,43 @@ impl AppCore {
     }
 
     fn handle_ui_actions(&mut self) {
+        if self.ui.queue_shuffle_request {
+            self.ui.queue_shuffle_request = false;
+            // Original `reorderQueueForShufflePlaybackOrder`: shuffle the rows
+            // (current track stays at the front) and keep the provider track
+            // list aligned so index -> track resolution still works.
+            let n = self.ui.queue.len();
+            if n > 1 {
+                let mut order: Vec<usize> = (0..n).collect();
+                let mut seed = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_nanos() as u64)
+                    .unwrap_or(1)
+                    | 1;
+                for i in (1..n).rev() {
+                    seed ^= seed << 13;
+                    seed ^= seed >> 7;
+                    seed ^= seed << 17;
+                    let j = 1 + (seed % i as u64) as usize;
+                    order.swap(i, j);
+                }
+                if let Some(pos) = order.iter().position(|&i| i == self.ui.active) {
+                    order.swap(0, pos);
+                }
+                self.ui.queue = order.iter().map(|&i| self.ui.queue[i].clone()).collect();
+                if self.queue_from_provider && self.queue_provider.len() == n {
+                    self.queue_provider =
+                        order.iter().map(|&i| self.queue_provider[i].clone()).collect();
+                }
+                self.ui.active = 0;
+                // The track that was playing is still playing; sync the guard
+                // so `apply_ui_to_audio` does not restart it.
+                self.last_active = 0;
+                if self.ui.play_mode == 1 {
+                    self.ui.rebuild_shuffle_order();
+                }
+            }
+        }
         if self.ui.play_toggle_request {
             self.ui.play_toggle_request = false;
             self.toggle_play_pause();
@@ -1689,6 +1732,22 @@ impl AppCore {
                     self.ui.toast("音源服务未启动");
                 }
             }
+        }
+        if self.ui.logout_request {
+            self.ui.logout_request = false;
+            if let Some(p) = &self.provider {
+                p.logout();
+            }
+            // Mirror the original logout: clear every signed-in surface and
+            // the account-scoped lists immediately.
+            self.ui.login_ok = false;
+            self.ui.account_nickname = None;
+            self.ui.account_avatar = None;
+            self.ui.account_vip = false;
+            self.ui.accounts.clear();
+            self.ui.login_open = false;
+            self.ui.qr_texture = None;
+            self.ui.toast("已退出登录");
         }
         if self.ui.account_refresh_request {
             self.ui.account_refresh_request = false;
@@ -2042,22 +2101,9 @@ impl AppCore {
                 self.ui.progress = 0.0;
                 self.end_handled = false;
             }
-            1 => {
-                let n = self.ui.queue.len();
-                let seed = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map(|d| d.subsec_nanos() as usize)
-                    .unwrap_or(1);
-                let mut next = seed % n;
-                if next == self.ui.active {
-                    next = (next + 1) % n;
-                }
-                self.ui.active = next;
-                self.ui.progress = 0.0;
-                self.ui.playing = true;
-                self.ui.home = false;
-            }
             _ => {
+                // Loop and shuffle both advance exactly one step; shuffle
+                // walks its one-time permutation (see `next_track`).
                 self.ui.next_track();
             }
         }

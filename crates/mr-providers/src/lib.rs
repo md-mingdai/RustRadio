@@ -163,6 +163,7 @@ enum ProviderCmd {
     PlaylistSongs { id: String },
     LoginQr,
     SetCookie(String),
+    Logout,
 }
 
 /// Reads a cover from the disk cache (startup preload, no network).
@@ -282,6 +283,13 @@ impl ProviderHandle {
 
     pub fn set_cookie(&self, cookie: String) {
         let _ = self.tx.send(ProviderCmd::SetCookie(cookie));
+    }
+
+    /// Signs out: clears the in-memory jar, the stored cookie file and the
+    /// remembered-account list, then reports `LoginOk` (ui re-reads the
+    /// signed-out profile).
+    pub fn logout(&self) {
+        let _ = self.tx.send(ProviderCmd::Logout);
     }
 
     pub fn poll(&self) -> Vec<ProviderEvent> {
@@ -564,6 +572,22 @@ impl Netease {
                 self.saved_cookie = header;
                 if let Some(ev) = ev {
                     let _ = ev.send(ProviderEvent::LoginOk);
+                }
+            }
+            ProviderCmd::Logout => {
+                self.cookie_jar.clear();
+                self.client.set_cookie(String::new());
+                self.saved_cookie.clear();
+                if let Some(path) = config_dir().map(|d| d.join("netease-cookie.txt")) {
+                    let _ = std::fs::remove_file(path);
+                }
+                if let Some(path) = config_dir().map(|d| d.join("netease-accounts.json")) {
+                    let _ = std::fs::remove_file(path);
+                }
+                self.last_user_id = None;
+                if let Some(ev) = ev {
+                    let _ = ev.send(ProviderEvent::Accounts(Vec::new()));
+                    let _ = ev.send(ProviderEvent::Account(None));
                 }
             }
         }

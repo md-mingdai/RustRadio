@@ -266,6 +266,13 @@ pub struct UiState {
     pub seek_drag: bool,
     /// Play mode: 0 loop, 1 shuffle, 2 single (original `playMode`).
     pub play_mode: u8,
+    /// Shuffle playback order built when shuffle mode is entered
+    /// (original `reorderQueueForShufflePlaybackOrder`: the current track
+    /// stays first, the rest are shuffled once) and the cursor into it.
+    shuffle_order: Vec<usize>,
+    shuffle_pos: usize,
+    /// The queue-panel 随机 button asks the app to really reorder the queue.
+    pub queue_shuffle_request: bool,
     /// Real cover textures fetched by URL (home cards / queue rows).
     pub covers: std::collections::HashMap<String, egui::TextureHandle>,
     /// URLs the UI wants fetched this frame; drained by the app.
@@ -312,6 +319,11 @@ pub struct UiState {
     pub play_toggle_request: bool,
     /// The account pill asked for a profile refresh (signed-in state).
     pub account_refresh_request: bool,
+    /// Logout double-confirm (original `confirmLogout`: a second click within
+    /// 5 s actually signs out). `None` when not armed.
+    pub logout_armed_at: Option<f64>,
+    /// The confirm click landed; drained by the app.
+    pub logout_request: bool,
     /// Remembered NetEase accounts: (user_id, nickname, current).
     pub accounts: Vec<(String, String, bool)>,
     /// user_id the user asked to switch to; consumed by the app.
@@ -439,6 +451,9 @@ impl UiState {
             seek_active: false,
             seek_drag: false,
             play_mode: 0,
+            shuffle_order: Vec::new(),
+            shuffle_pos: 0,
+            queue_shuffle_request: false,
             covers: std::collections::HashMap::new(),
             cover_requests: Vec::new(),
             mini_queue_open: false,
@@ -472,6 +487,8 @@ impl UiState {
             search_done: false,
             play_toggle_request: false,
             account_refresh_request: false,
+            logout_armed_at: None,
+            logout_request: false,
             accounts: Vec::new(),
             account_switch_request: None,
             search_scroll: 0.0,
@@ -708,21 +725,64 @@ impl UiState {
     }
 
     pub fn next_track(&mut self) {
-        if !self.queue.is_empty() {
-            self.active = (self.active + 1) % self.queue.len();
-            self.progress = 0.0;
-            self.playing = true;
-            self.home = false;
+        if self.queue.is_empty() {
+            return;
         }
+        // Shuffle mode walks its own one-time permutation
+        // (`reorderQueueForShufflePlaybackOrder`) instead of re-rolling per
+        // track, so every song plays exactly once per cycle.
+        if self.play_mode == 1 && self.shuffle_order.len() == self.queue.len() {
+            self.shuffle_pos = (self.shuffle_pos + 1) % self.shuffle_order.len();
+            self.active = self.shuffle_order[self.shuffle_pos];
+        } else {
+            self.active = (self.active + 1) % self.queue.len();
+        }
+        self.progress = 0.0;
+        self.playing = true;
+        self.home = false;
     }
 
     pub fn prev_track(&mut self) {
-        if !self.queue.is_empty() {
-            self.active = (self.active + self.queue.len() - 1) % self.queue.len();
-            self.progress = 0.0;
-            self.playing = true;
-            self.home = false;
+        if self.queue.is_empty() {
+            return;
         }
+        if self.play_mode == 1 && self.shuffle_order.len() == self.queue.len() {
+            self.shuffle_pos =
+                (self.shuffle_pos + self.shuffle_order.len() - 1) % self.shuffle_order.len();
+            self.active = self.shuffle_order[self.shuffle_pos];
+        } else {
+            self.active = (self.active + self.queue.len() - 1) % self.queue.len();
+        }
+        self.progress = 0.0;
+        self.playing = true;
+        self.home = false;
+    }
+
+    /// Rebuilds the shuffle permutation with the current track first, the rest
+    /// shuffled with a cheap xorshift (deterministic per call is fine — this
+    /// runs on user actions, not per frame).
+    pub fn rebuild_shuffle_order(&mut self) {
+        let n = self.queue.len();
+        let mut order: Vec<usize> = (0..n).collect();
+        let mut seed = self
+            .now
+            .to_bits()
+            .wrapping_mul(0x9e3779b97f4a7c15)
+            .max(1);
+        for i in (1..n).rev() {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            let j = (seed % (i as u64 + 1)) as usize;
+            order.swap(i, j);
+        }
+        // Current track first: find it and rotate to the front, then record
+        // its position as the cursor.
+        if let Some(pos) = order.iter().position(|&i| i == self.active) {
+            order.swap(0, pos);
+        }
+        self.shuffle_order = order;
+        self.shuffle_pos = 0;
     }
 }
 
@@ -3067,6 +3127,14 @@ fn draw_player(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, full
                 if resp.clicked() {
                     s.play_mode = (s.play_mode + 1) % 3;
                     s.mode_pop_at = s.now;
+                    // Entering shuffle re-orders once (`reorderQueueForShuffle-
+                    // PlaybackOrder`), so "next" walks the permutation rather
+                    // than re-rolling each track.
+                    if s.play_mode == 1 {
+                        s.rebuild_shuffle_order();
+                    } else {
+                        s.shuffle_order.clear();
+                    }
                     s.toast(match s.play_mode {
                         1 => "播放模式: 随机播放",
                         2 => "播放模式: 单曲循环",
@@ -3613,6 +3681,10 @@ fn draw_playlist_panel(
     text_l(painter, Pos2::new(rect.left() + 18.0, rect.top() + 46.0), "QUEUE · 鼠标移开自动隐藏", 9.0, muted());
     let shuffle = Rect::from_min_size(Pos2::new(rect.right() - 76.0, rect.top() + 16.0), Vec2::new(58.0, 24.0));
     if pill(ui, painter, shuffle, "随机", "playlist-shuffle", false, true).clicked() {
+        // Really reorder the queue (original `reorderQueueForShufflePlayback-
+        // Order`): the app shuffles the rows and the provider track list in
+        // lockstep so playback indices stay aligned.
+        s.queue_shuffle_request = true;
         s.toast("已随机排序队列");
     }
     let tabs = ["当前队列", "我的歌单", "我的播客"];
@@ -4320,12 +4392,16 @@ fn draw_login_modal(
             );
         }
         let add = Rect::from_center_size(
-            Pos2::new(rect.center().x - 66.0, rect.bottom() - 46.0),
-            Vec2::new(116.0, 30.0),
+            Pos2::new(rect.center().x - 110.0, rect.bottom() - 46.0),
+            Vec2::new(96.0, 30.0),
         );
         let refresh = Rect::from_center_size(
-            Pos2::new(rect.center().x + 66.0, rect.bottom() - 46.0),
-            Vec2::new(116.0, 30.0),
+            Pos2::new(rect.center().x + 4.0, rect.bottom() - 46.0),
+            Vec2::new(96.0, 30.0),
+        );
+        let logout = Rect::from_center_size(
+            Pos2::new(rect.center().x + 112.0, rect.bottom() - 46.0),
+            Vec2::new(100.0, 30.0),
         );
         if pill(ui, painter, add, "添加账号", "login-refresh", false, true).clicked() {
             s.login_ok = false;
@@ -4334,6 +4410,24 @@ fn draw_login_modal(
         }
         if pill(ui, painter, refresh, "刷新资料", "login-account-refresh", false, true).clicked() {
             s.account_refresh_request = true;
+        }
+        // Logout needs a second click within 5 s (original `confirmLogout`).
+        let armed = s
+            .logout_armed_at
+            .map(|at| s.now - at < 5.0)
+            .unwrap_or(false);
+        if !armed {
+            s.logout_armed_at = None;
+        }
+        let logout_label = if armed { "确认退出？" } else { "退出登录" };
+        if pill(ui, painter, logout, logout_label, "login-logout", false, true).clicked() {
+            if armed {
+                s.logout_armed_at = None;
+                s.logout_request = true;
+            } else {
+                s.logout_armed_at = Some(s.now);
+                s.toast("再次点击「退出登录」以确认");
+            }
         }
     } else if s.login_tab == 0 {
         let qr = Rect::from_center_size(
