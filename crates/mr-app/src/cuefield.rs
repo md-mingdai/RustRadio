@@ -246,11 +246,18 @@ impl DeckControl for EngineDeckControl<'_> {
     }
 
     fn set_volume(&mut self, deck: &str, gain: f64, duration_ms: f64, curve: &str) {
+        // Original cuefield crossfades use `sin/cos` over a smoothstepped
+        // progress (`cuefieldRunEqualPowerCrossfade`), not the plain
+        // equal-power curve, so the recipe's equal-power names map to it.
+        let curve = match curve {
+            "equal-power-in" | "equal-power-out" | "equal" => GainCurve::EqualPowerEased,
+            other => gain_curve(other),
+        };
         self.engine.set_gain(
             deck_id(deck),
             gain.clamp(0.0, 1.0) as f32,
             duration_ms.max(0.0) as f32,
-            gain_curve(curve),
+            curve,
         );
     }
 
@@ -399,5 +406,7 @@ mod tests {
         assert_eq!(gain_curve("equal-power-in"), GainCurve::EqualPower);
         assert_eq!(gain_curve("equal-power-out"), GainCurve::EqualPower);
         assert_eq!(gain_curve(""), GainCurve::Linear);
+        assert_eq!(gain_curve("cubic-out"), GainCurve::CubicOut);
+        assert_eq!(gain_curve("cubic-in"), GainCurve::CubicIn);
     }
 }

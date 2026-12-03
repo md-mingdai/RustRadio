@@ -291,6 +291,9 @@ pub enum GainCurve {
     CubicOut,
     /// `t^3`: the complementary fade-out curve.
     CubicIn,
+    /// Equal-power with the smoothstep-eased progress the original cuefield
+    /// crossfade applies before `sin`/`cos` (`cuefieldRunEqualPowerCrossfade`).
+    EqualPowerEased,
 }
 
 /// Shape of `cuefieldVolumeCurveValue(curve, progress)` applied to a ramp that
@@ -311,6 +314,15 @@ pub(crate) fn ramp_shape(curve: GainCurve, start: f32, target: f32, t: f32) -> f
         // `CubicIn` provides for ramps heading to zero.
         GainCurve::CubicOut => start + (target - start) * (1.0 - (1.0 - t).powi(3)),
         GainCurve::CubicIn => start + (target - start) * t.powi(3),
+        GainCurve::EqualPowerEased => {
+            // smoothstep then sin/cos, as the original cuefield fade does.
+            let e = t * t * (3.0 - 2.0 * t);
+            if target >= start {
+                start + (target - start) * (e * PI * 0.5).sin()
+            } else {
+                target + (start - target) * (e * PI * 0.5).cos()
+            }
+        }
     }
 }
 
@@ -326,6 +338,8 @@ mod curve_code {
     pub(super) const CUBIC_OUT: f32 = 3.0;
     /// Cubic ease-in (`t^3`).
     pub(super) const CUBIC_IN: f32 = 4.0;
+    /// Smoothstep-eased equal power (cuefield crossfade).
+    pub(super) const EQUAL_POWER_EASED: f32 = 5.0;
 }
 
 /// Incoming-deck entry progress from `albumGaplessEqualPowerEntryProgress`:
@@ -575,6 +589,7 @@ impl Deck {
                 GainCurve::Linear => curve_code::LINEAR,
                 GainCurve::CubicOut => curve_code::CUBIC_OUT,
                 GainCurve::CubicIn => curve_code::CUBIC_IN,
+                GainCurve::EqualPowerEased => curve_code::EQUAL_POWER_EASED,
             },
         );
         self.params.bump();
@@ -806,7 +821,9 @@ impl Deck {
             return self.env_value;
         }
         let total = self.params.get(param::GAIN_RAMP_FRAMES).max(1.0);
-        let curve = if mode >= curve_code::CUBIC_IN - 0.5 {
+        let curve = if mode >= curve_code::EQUAL_POWER_EASED - 0.5 {
+            GainCurve::EqualPowerEased
+        } else if mode >= curve_code::CUBIC_IN - 0.5 {
             GainCurve::CubicIn
         } else if mode >= curve_code::CUBIC_OUT - 0.5 {
             GainCurve::CubicOut
@@ -973,6 +990,15 @@ impl DeckControl {
         if !m.deck_b.has_samples() {
             return false;
         }
+        // Original `cuefieldRun...` cleanup before adoption: the outgoing
+        // graph is zeroed, filters re-open, echo stops and the rate returns to
+        // 1 so the promoted deck plays plain. The incoming deck's own filters
+        // and echo are cleared too (they were only there for the transition).
+        m.deck_a.set_gain(0.0, 0.0, GainCurve::Linear);
+        m.deck_a.set_echo(0.0, 0.0);
+        m.deck_a.set_rate(1.0);
+        m.deck_b.reset_defaults();
+        m.deck_b.set_rate(1.0);
         std::mem::swap(&mut m.deck_a, &mut m.deck_b);
         // The promoted deck becomes the main deck: normal volume control takes
         // over immediately, matching the post-adoption `applyVolumeToAudio`.
