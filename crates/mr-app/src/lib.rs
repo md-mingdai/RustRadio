@@ -270,6 +270,24 @@ impl AppCore {
         }
     }
 
+    /// Points the player-bar cover at the current track: the provider's
+    /// embedded cover when it arrived, else the disk-cached URL art, else the
+    /// demo placeholder.
+    fn refresh_cover_for_current(&mut self, ctx: &egui::Context) {
+        let url = self
+            .queue_provider
+            .get(self.ui.active)
+            .and_then(|t| t.cover_url.clone());
+        let Some(url) = url else {
+            return;
+        };
+        // `apply_cover` paints both the bar thumb and the particle scene; use
+        // it so a restored track shows its real art everywhere.
+        if let Some(bytes) = mr_providers::cached_cover(&url) {
+            self.apply_cover(ctx, &bytes);
+        }
+    }
+
     /// Loads any cover already present in the disk cache for the current
     /// queue (startup path; no network).
     pub fn preload_cached_covers(&mut self, ctx: &egui::Context) {
@@ -1190,8 +1208,11 @@ impl AppCore {
                             if self.restoring {
                                 // Session restore: keep it paused; the resume
                                 // seek runs in `apply_ui_to_audio` once the
-                                // engine has the track.
+                                // engine has the track. The bar cover must be
+                                // this track's art (cached on disk), not the
+                                // demo placeholder.
                                 self.restoring = false;
+                                self.refresh_cover_for_current(ctx);
                                 self.ui.playing = false;
                                 self.ui.home = false;
                                 if let Some(secs) = self.resume_at {
