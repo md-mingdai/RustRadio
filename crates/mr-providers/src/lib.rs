@@ -1318,12 +1318,12 @@ impl Netease {
 
     async fn song_url(&mut self, id: &str, quality: &str) -> Result<String> {
         let mut last_error: Option<anyhow::Error> = None;
-        let mut levels = vec![quality];
-        for fallback in ["standard", "higher", "exhigh", "lossless"] {
-            if !levels.iter().any(|l| *l == fallback) {
-                levels.push(fallback);
-            }
-        }
+        // Original `qualityCandidatesFrom` (server.js:1217-1249): start at the
+        // requested level and step *down* the ladder. `jymaster`/`hires` need
+        // SVIP, so they are requested first and fall through to lossless.
+        const LADDER: [&str; 5] = ["jymaster", "hires", "lossless", "exhigh", "standard"];
+        let start = LADDER.iter().position(|l| *l == quality).unwrap_or(1);
+        let levels = LADDER[start..].to_vec();
         for level in levels {
             let query = Query::new().param("id", id).param("level", level);
             match self.client.song_url_v1(&query).await {
@@ -1377,12 +1377,29 @@ impl Netease {
             .await
             .context("download audio")?;
         let status = resp.status();
+        let content_type = resp
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .to_ascii_lowercase();
         let bytes = resp.bytes().await.context("read audio body")?;
         if !status.is_success() {
             return Err(anyhow!("音频 HTTP 状态 {status}"));
         }
         if bytes.len() < 1024 {
             return Err(anyhow!("音频响应过小（{} 字节）", bytes.len()));
+        }
+        // Original `probePlaybackAudioUrl` (server.js:3558-3617): reject
+        // HTML/JSON error pages and anything without an audio magic number.
+        let looks_text = ["text/html", "application/json", "application/xml", "text/plain"]
+            .iter()
+            .any(|m| content_type.contains(m));
+        if looks_text || audio_magic(&bytes).is_none() {
+            return Err(anyhow!(
+                "音频响应不是可播放的音频（{content_type}, {} 字节）",
+                bytes.len()
+            ));
         }
         Ok(bytes.to_vec())
     }
@@ -1489,6 +1506,34 @@ fn kugou_track_from(track: &Track) -> KugouTrack {
 /// local LRC parser.
 fn lyric_to_lrc(text: &str) -> String {
     text.replace("\r\n", "\n").replace('\r', "\n")
+}
+
+/// Magic-number sniffing, the Rust port of `audioProbeMagic`
+/// (server.js:3558-3570). Returns the detected container or `None` when the
+/// payload does not look like audio at all (e.g. an HTML error page).
+pub(crate) fn audio_magic(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.len() >= 3 && &bytes[0..3] == b"ID3" {
+        return Some("mp3-id3");
+    }
+    if bytes.len() >= 4 && &bytes[0..4] == b"fLaC" {
+        return Some("flac");
+    }
+    if bytes.len() >= 4 && &bytes[0..4] == b"OggS" {
+        return Some("ogg");
+    }
+    if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WAVE" {
+        return Some("wave");
+    }
+    if bytes.len() >= 12 && &bytes[4..8] == b"ftyp" {
+        return Some("mp4");
+    }
+    // A raw MPEG frame sync (0xFFE0) within the first 2 KiB.
+    for i in 0..bytes.len().saturating_sub(1).min(2048) {
+        if bytes[i] == 0xff && (bytes[i + 1] & 0xe0) == 0xe0 {
+            return Some("mpeg-frame");
+        }
+    }
+    None
 }
 
 

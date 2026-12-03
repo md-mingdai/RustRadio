@@ -1711,24 +1711,28 @@ fn draw_search_results(
     )
     .translate(Vec2::new(0.0, 6.0 * (1.0 - anim_mix)));
     // `#search-results.show`: 34px blur, saturate 1.34, brightness 1.08 over a
-    // 145° white-to-black gradient wash. The wash runs darker than the CSS
-    // stops because egui-drawn chrome is not part of the blurred backdrop, so
-    // the panel has to occlude the dashboard underneath on its own.
-    glass(
-        s,
-        rect,
-        18.0,
-        [0.045, 0.05, 0.06, 0.68 * anim_mix],
-        1.34,
-        1.08,
-        0.5 * anim_mix,
-        34.0,
-        anim_mix,
-    );
+    // 145° white-to-black gradient wash. The glass can only refract the 3D
+    // stage, so when the home dashboard (egui-drawn) sits behind the sheet the
+    // sheet falls back to its own near-opaque fill instead of showing an
+    // unrelated refraction.
+    let over_dashboard = s.home_mix.value() > 0.5;
+    if !over_dashboard {
+        glass(
+            s,
+            rect,
+            18.0,
+            [0.045, 0.05, 0.06, 0.68 * anim_mix],
+            1.34,
+            1.08,
+            0.5 * anim_mix,
+            34.0,
+            anim_mix,
+        );
+    }
     painter.rect_filled(
         rect,
         corner(18),
-        Color32::from_rgba_unmultiplied(10, 12, 17, (96.0 * anim_mix) as u8),
+        Color32::from_rgba_unmultiplied(10, 12, 17, if over_dashboard { 238 } else { 96 }),
     );
     if matches.is_empty() {
         let hint = if s.search_done {
@@ -3577,18 +3581,34 @@ fn draw_playlist_panel(
         s.playlist_open = false;
     }
     // `#playlist-panel`: `rgba(12,12,18,.42)` under `blur(40px) saturate(1.4)`.
-    glass(
-        s,
+    // Over the home dashboard the glass would show an unrelated refraction
+    // (egui content is not part of the backdrop), so it falls back to the
+    // original's near-opaque panel fill there.
+    let over_dashboard = s.home_mix.value() > 0.5;
+    if !over_dashboard {
+        glass(
+            s,
+            rect,
+            20.0,
+            [0.047, 0.047, 0.07, 0.42 * mix],
+            1.4,
+            1.0,
+            0.0,
+            40.0,
+            mix,
+        );
+    }
+    panel(
+        painter,
         rect,
-        20.0,
-        [0.047, 0.047, 0.07, 0.42 * mix],
-        1.4,
-        1.0,
-        0.0,
-        40.0,
-        mix,
+        20,
+        Color32::from_rgba_unmultiplied(
+            8,
+            10,
+            14,
+            if over_dashboard { (238.0 * mix) as u8 } else { (70.0 * mix) as u8 },
+        ),
     );
-    panel(painter, rect, 20, Color32::from_rgba_unmultiplied(8, 10, 14, (70.0 * mix) as u8));
     text_l(painter, Pos2::new(rect.left() + 18.0, rect.top() + 26.0), "歌单 / 队列", 14.0, ink());
     text_l(painter, Pos2::new(rect.left() + 18.0, rect.top() + 46.0), "QUEUE · 鼠标移开自动隐藏", 9.0, muted());
     let shuffle = Rect::from_min_size(Pos2::new(rect.right() - 76.0, rect.top() + 16.0), Vec2::new(58.0, 24.0));
@@ -3734,19 +3754,33 @@ fn draw_fx_panel(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, fu
         s.fx_open = false;
         s.fx_pinned = false;
     }
-    // `#fx-panel`: `--glass-bg` gradient over `blur(44px) saturate(1.34)`.
-    glass(
-        s,
+    // `#fx-panel`: `--glass-bg` gradient over `blur(44px) saturate(1.34)`, with
+    // the same dashboard fallback as the playlist panel.
+    let over_dashboard = s.home_mix.value() > 0.5;
+    if !over_dashboard {
+        glass(
+            s,
+            rect,
+            20.0,
+            [0.055, 0.06, 0.065, 0.7 * mix],
+            1.34,
+            1.0,
+            0.0,
+            44.0,
+            mix,
+        );
+    }
+    panel(
+        painter,
         rect,
-        20.0,
-        [0.055, 0.06, 0.065, 0.7 * mix],
-        1.34,
-        1.0,
-        0.0,
-        44.0,
-        mix,
+        20,
+        Color32::from_rgba_unmultiplied(
+            6,
+            8,
+            10,
+            if over_dashboard { (244.0 * mix) as u8 } else { (80.0 * mix) as u8 },
+        ),
     );
-    panel(painter, rect, 20, Color32::from_rgba_unmultiplied(6, 8, 10, (80.0 * mix) as u8));
     text_l(painter, Pos2::new(rect.left() + 18.0, rect.top() + 26.0), "视觉控制台", 14.0, ink());
     text_l(painter, Pos2::new(rect.left() + 18.0, rect.top() + 46.0), "MINERADIO VISUALS · 鼠标移开自动隐藏", 9.0, muted());
     let close = Rect::from_min_size(Pos2::new(rect.right() - 34.0, rect.top() + 14.0), Vec2::new(20.0, 20.0));

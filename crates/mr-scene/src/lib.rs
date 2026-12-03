@@ -1254,13 +1254,12 @@ impl CallbackTrait for SceneCallback {
         }
 
         // --- liquid glass -------------------------------------------------
-        // The original stacks `backdrop-filter: url(#…glass-filter)` on the
-        // player bar, search box/pills and account pill. We reproduce that by
-        // blurring the finished scene into a half-resolution ping-pong pair,
-        // then drawing each panel with the refraction shader, which samples
-        // that blurred backdrop. The panels land in the scene texture, so the
-        // blit (and the egui layer above it) see them already composited.
-        if self.frame.mode == SceneMode::Main && !self.frame.glass.is_empty() {
+        // Blur the finished scene into the half-resolution ping-pong pair; the
+        // per-panel refraction runs as `GlassCallback`s inserted into egui's
+        // paint stream (so each panel sits at its own z-order), sampling the
+        // texture prepared here. Always prepared in Main mode: it is two cheap
+        // half-res passes and avoids a frame of latency.
+        if self.frame.mode == SceneMode::Main {
             let gw = res.glass_size[0] as f32;
             let gh = res.glass_size[1] as f32;
             queue.write_buffer(

@@ -23,13 +23,14 @@ const QQ_REFERER: &str = "https://y.qq.com/";
 const QQ_LEGACY_LYRIC_REFERER: &str = "https://y.qq.com/portal/player.html";
 const QQ_COVER_PREFIX: &str = "https://y.gtimg.cn/music/photo_new/T002R300x300M000";
 const QQ_DEFAULT_SIP: &str = "https://ws.stream.qqmusic.qq.com/";
-/// Quality probe order from the JS port, cheapest/free first.
+/// Quality probe order from the JS port (`server.js:1228-1234`): highest
+/// quality first, degrading to the free 128k stream last.
 const QQ_FILE_CANDIDATES: [(&str, &str); 5] = [
-    ("M500", ".mp3"),
-    ("M800", ".mp3"),
-    ("C400", ".m4a"),
-    ("F000", ".flac"),
     ("RS01", ".flac"),
+    ("F000", ".flac"),
+    ("M800", ".mp3"),
+    ("M500", ".mp3"),
+    ("C400", ".m4a"),
 ];
 
 #[derive(Clone, Debug)]
