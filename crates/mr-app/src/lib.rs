@@ -2421,7 +2421,7 @@ impl EframeApp {
                 )
             }) || i.pointer.any_click()
                 || i.pointer.any_down()
-                || i.raw_scroll_delta != egui::Vec2::ZERO;
+                || i.smooth_scroll_delta != egui::Vec2::ZERO;
             (moved, i.pointer.hover_pos())
         });
         let moved = activity || pos != self.cursor_last;
