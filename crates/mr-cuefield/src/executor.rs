@@ -104,6 +104,21 @@ impl TimelineExecutor {
     /// skipped when marked optional or applied immediately otherwise.
     pub fn new(timeline: &[TimelineAction], origin: f64, origin_t: f64) -> Self {
         let mut actions = timeline.to_vec();
+        // Original `normalizeAction` (17-cuefield-timeline-executor.js:104):
+        // a deck-B `play` scheduled before the anchor has its start position
+        // pushed forward by the elapsed pre-roll, so the incoming deck begins
+        // exactly where it would have if the action had fired on time. Without
+        // this the B deck starts late and every beat lands behind the mix.
+        for action in &mut actions {
+            if action.deck.eq_ignore_ascii_case("B")
+                && action.op == "play"
+                && action.t < origin_t
+            {
+                let pre_roll = origin_t - action.t;
+                let at = action.at.unwrap_or(0.0) + pre_roll;
+                action.at = Some(at.max(0.0));
+            }
+        }
         actions.sort_by(|a, b| {
             a.t.partial_cmp(&b.t)
                 .unwrap_or(std::cmp::Ordering::Equal)
@@ -381,6 +396,20 @@ mod tests {
         assert_eq!(report.dispatched, 2);
         assert!(deck.calls.iter().any(|c| c.starts_with("volume")));
         assert!(!deck.calls.iter().any(|c| c.starts_with("spectrum")));
+    }
+
+    #[test]
+    fn pre_roll_play_advances_the_start_position() {
+        // A deck-B play scheduled before the anchor is shifted forward by the
+        // pre-roll (original `normalizeAction`), so the incoming track starts
+        // where it would have if it had fired on time.
+        let mut play = action(-2.0, "B", "play");
+        play.at = Some(4.0);
+        let handoff = action(0.0, "B", "handoff");
+        let mut exec = TimelineExecutor::new(&[play, handoff], 50.0, 0.0);
+        let mut deck = MockDeck::default();
+        exec.tick(50.0, &mut deck);
+        assert_eq!(deck.calls[0], "play B at=6.000 gain=0.000");
     }
 
     #[test]
