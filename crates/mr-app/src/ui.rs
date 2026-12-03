@@ -265,6 +265,9 @@ pub struct UiState {
     pub account_nickname: Option<String>,
     pub account_avatar: Option<egui::TextureHandle>,
     pub account_vip: bool,
+    /// Title of the current track when the provider only served a preview
+    /// clip (original `#trial-banner`); `None` hides the banner.
+    pub trial_track: Option<String>,
     /// A search request was submitted and its answer arrived (drives the
     /// "no results" state instead of the old demo fallback).
     pub search_done: bool,
@@ -493,6 +496,7 @@ impl UiState {
             account_nickname: None,
             account_avatar: None,
             account_vip: false,
+            trial_track: None,
             search_done: false,
             play_toggle_request: false,
             account_refresh_request: false,
@@ -942,6 +946,7 @@ pub fn draw(ui: &mut egui::Ui, s: &mut UiState) {
 
     tick_pulses(s, &painter);
     draw_thumb(ui, &painter, s, full);
+    draw_trial_banner(ui, &painter, s, full);
     draw_toast(ui, &painter, s, full);
     draw_drop_overlay(&painter, s, full);
     draw_guide(ui, &painter, s, full);
@@ -4583,6 +4588,77 @@ fn draw_login_modal(
             9.0,
             muted(),
         );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// trial banner
+// ---------------------------------------------------------------------------
+
+/// `#trial-banner`: champagne pill under the search bar when the provider only
+/// served a preview clip, with a 扫码登录 shortcut and a dismiss ×.
+fn draw_trial_banner(
+    ui: &mut egui::Ui,
+    painter: &egui::Painter,
+    s: &mut UiState,
+    full: Rect,
+) {
+    if s.trial_track.is_none() || s.immersive {
+        return;
+    }
+    let show = ui.ctx().animate_bool_with_time_and_easing(
+        egui::Id::new(("mineradio", "trial-banner")),
+        true,
+        0.5,
+        anim::ease_out_cubic,
+    );
+    let text = "仅播放试听片段";
+    let w = 96.0 + text.len() as f32 * 6.4;
+    let rect = Rect::from_center_size(
+        Pos2::new(full.center().x, full.top() + 80.0 + 22.0 - 10.0 * (1.0 - show)),
+        Vec2::new(w, 38.0),
+    );
+    let p = painter_alpha(painter, show);
+    // rgba(244,210,138,.11) over blur(20px), 12px radius, champagne border.
+    painter.rect_filled(rect, corner(12), Color32::from_rgba_unmultiplied(244, 210, 138, 28));
+    painter.rect_stroke(
+        rect,
+        corner(12),
+        Stroke::new(1.0, Color32::from_rgba_unmultiplied(244, 210, 138, 102)),
+        StrokeKind::Inside,
+    );
+    // Warning glyph.
+    let ic = Pos2::new(rect.left() + 20.0, rect.center().y);
+    p.circle_stroke(ic, 7.0, Stroke::new(1.2, champagne()));
+    text_c(&p, ic, "!", 9.0, champagne());
+    text_l(&p, Pos2::new(rect.left() + 36.0, rect.center().y), text, 12.0, champagne());
+    // 扫码登录 chip.
+    let login = Rect::from_min_size(
+        Pos2::new(rect.left() + 36.0 + text.len() as f32 * 6.4 + 10.0, rect.center().y - 11.0),
+        Vec2::new(64.0, 22.0),
+    );
+    let resp = interact(ui, login, "trial-login", Sense::click());
+    let h = hover_amount(ui, &resp);
+    painter.rect_filled(login, corner(6), white_a((26.0 + 20.0 * h) as u8));
+    text_c(&p, login.center(), "扫码登录", 10.0, ink());
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    if resp.clicked() {
+        s.login_open = true;
+        s.login_requested = true;
+        s.login_status = "正在获取二维码…".to_string();
+    }
+    // Dismiss ×.
+    let close = Rect::from_center_size(
+        Pos2::new(rect.right() - 14.0, rect.center().y),
+        Vec2::splat(20.0),
+    );
+    let cresp = interact(ui, close, "trial-close", Sense::click());
+    let ch = hover_amount(ui, &cresp);
+    text_c(&p, close.center(), "×", 12.0, lerp_color(champagne(), ink(), ch));
+    if cresp.clicked() {
+        s.trial_track = None;
     }
 }
 

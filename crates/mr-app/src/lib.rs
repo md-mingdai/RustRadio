@@ -493,6 +493,9 @@ impl AppCore {
             cover_url: track.cover_url.clone(),
         };
         self.end_handled = false;
+        // A new track starts: the previous track's trial notice no longer
+        // applies (the Audio event re-arms it when this one is preview-only).
+        self.ui.trial_track = None;
         if self.ui.queue.is_empty() {
             self.ui.queue.push(demo);
             self.ui.active = 0;
@@ -1242,10 +1245,14 @@ impl AppCore {
                     bytes,
                     cover,
                     quality,
+                    trial,
                 } => {
                     // The quality badge shows what the provider actually
                     // granted (`playbackQualityShortLabel`).
                     self.ui.quality_label = Some(quality);
+                    // Preview-only stream: the bar shows the trial banner and
+                    // the queue keeps advancing (original `#trial-banner`).
+                    self.ui.trial_track = trial.then(|| track.title.clone());
                     // With Cuefield on and a track already playing, the switch
                     // goes through the planned transition instead of a hard
                     // cut (planning happens on a worker thread).
