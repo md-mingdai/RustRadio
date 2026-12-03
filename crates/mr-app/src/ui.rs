@@ -1711,12 +1711,14 @@ fn draw_search_results(
     )
     .translate(Vec2::new(0.0, 6.0 * (1.0 - anim_mix)));
     // `#search-results.show`: 34px blur, saturate 1.34, brightness 1.08 over a
-    // 145° white-to-black gradient wash.
+    // 145° white-to-black gradient wash. The wash runs darker than the CSS
+    // stops because egui-drawn chrome is not part of the blurred backdrop, so
+    // the panel has to occlude the dashboard underneath on its own.
     glass(
         s,
         rect,
         18.0,
-        [0.055, 0.06, 0.07, 0.42 * anim_mix],
+        [0.045, 0.05, 0.06, 0.68 * anim_mix],
         1.34,
         1.08,
         0.5 * anim_mix,
@@ -1726,7 +1728,7 @@ fn draw_search_results(
     painter.rect_filled(
         rect,
         corner(18),
-        Color32::from_rgba_unmultiplied(10, 12, 17, (120.0 * anim_mix) as u8),
+        Color32::from_rgba_unmultiplied(10, 12, 17, (96.0 * anim_mix) as u8),
     );
     if matches.is_empty() {
         let hint = if s.search_done {

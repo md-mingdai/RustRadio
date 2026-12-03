@@ -132,15 +132,17 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     // SVG-filter panels (player bar, search box, pills) stay sharp.
     let soft = u.tone.w;
     if (soft > 0.5) {
+        // CSS `blur(Npx)` is a Gaussian with sigma = N, so the tap spiral has
+        // to reach about 2.6 sigma to cover the kernel's tail.
         var acc = textureSampleLevel(t_blur, s_blur, uv, 0.0).rgb;
-        let r = soft * px_scale_soft(surface);
-        for (var i = 0; i < 12; i = i + 1) {
+        let r = soft * 2.6 * px_scale_soft(surface);
+        for (var i = 0; i < 16; i = i + 1) {
             let a = f32(i) * 2.39996323;              // golden angle
-            let d = sqrt((f32(i) + 0.5) / 12.0);
+            let d = sqrt((f32(i) + 0.5) / 16.0);
             let off = vec2<f32>(cos(a), sin(a)) * d * r;
             acc = acc + textureSampleLevel(t_blur, s_blur, uv + off, 0.0).rgb;
         }
-        var col = acc / 13.0;
+        var col = acc / 17.0;
         col = tone_map(col);
         col = mix(col, u.wash.rgb, u.wash.a);
         let rim = 1.0 - smoothstep(0.0, 2.0, -d_rim);
