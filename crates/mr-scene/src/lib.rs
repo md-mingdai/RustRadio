@@ -904,8 +904,9 @@ impl SceneResources {
         // slots are padded, so a `[GlassUniform; N]` array (80 bytes apart)
         // cannot be uploaded as-is.
         let mut slots = vec![0u8; GLASS_SLOTS * GLASS_SLOT];
+        let zero = GlassUniform::zeroed();
+        let bytes = bytemuck::bytes_of(&zero);
         for i in 0..GLASS_SLOTS {
-            let bytes = bytemuck::bytes_of(&GlassUniform::zeroed());
             slots[i * GLASS_SLOT..i * GLASS_SLOT + bytes.len()].copy_from_slice(bytes);
         }
         let glass_uniform = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
