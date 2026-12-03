@@ -5133,6 +5133,8 @@ fn draw_guide(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, full:
     for i in 0..4 {
         painter.rect_filled(card.expand(i as f32 * 3.0 + 2.0), corner(14), black_a(9));
     }
+    // The card sits on an opaque scrim, so the glass backdrop would show
+    // unrelated scene content: keep the original's near-opaque fill.
     painter.rect_filled(card, corner(14), Color32::from_rgba_unmultiplied(18, 18, 22, 246));
     painter.rect_stroke(card, corner(14), Stroke::new(1.0, Color32::from_rgba_unmultiplied(244, 210, 138, 46)), StrokeKind::Inside);
     // Top accent line: pink -> champagne fade.
