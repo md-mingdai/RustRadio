@@ -985,25 +985,9 @@ pub fn draw(ui: &mut egui::Ui, s: &mut UiState) {
         draw_home(ui, &p, s, home_full, home_enabled);
     }
 
-    // Idle hint on the empty stage (original `#hint`): centred, faint,
-    // letterspaced; fades out once playback starts.
-    if !s.home && !s.playing {
-        let a = (1.0 - s.player_mix.value() * 0.0).clamp(0.0, 1.0);
-        text_c(
-            &painter,
-            Pos2::new(full.center().x, full.center().y + 180.0),
-            "M I N E R A D I O",
-            13.0,
-            Color32::from_rgba_unmultiplied(255, 255, 255, (46.0 * a) as u8),
-        );
-        text_c(
-            &painter,
-            Pos2::new(full.center().x, full.center().y + 204.0),
-            "搜索一首歌，开始你的视觉电台",
-            10.0,
-            Color32::from_rgba_unmultiplied(255, 255, 255, (26.0 * a) as u8),
-        );
-    }
+    // `#hint` starts empty in the original (`index.html:97`); it only ever
+    // carries transient guidance text and fades over 1 s. Nothing to draw on
+    // the idle stage.
 
     let lyrics_stage = s.lyric_stage_mix.value();
     if !s.lyrics_3d_active && !s.lyrics.is_empty() && lyrics_stage > 0.01 {
@@ -2017,7 +2001,7 @@ fn draw_search(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, full
     // `#upload-panel` sits above the results sheet (z-index 8) and closes on
     // any outside click (`toggleUploadPanel`).
     if s.upload_open {
-        draw_upload_panel(ui, painter, s, rect, mix);
+        draw_upload_panel(ui, painter, s, rect, full, mix);
     }
 }
 
@@ -2029,6 +2013,7 @@ fn draw_upload_panel(
     painter: &egui::Painter,
     s: &mut UiState,
     search: Rect,
+    full: Rect,
     mix: f32,
 ) {
     let anim = ui.ctx().animate_bool_with_time_and_easing(
@@ -2045,7 +2030,7 @@ fn draw_upload_panel(
     );
     s.hot_rects.push(rect);
     let p = &painter_alpha(painter, anim * mix);
-    if outside_click(ui, search.union(rect), rect, "upload-panel") {
+    if outside_click(ui, full, rect, "upload-panel") {
         s.upload_open = false;
     }
     // Notch.
@@ -2053,13 +2038,12 @@ fn draw_upload_panel(
         Pos2::new(rect.right() - 27.0, rect.top()),
         Vec2::splat(10.0),
     );
-    let mut notch_pts = vec![
+    let notch_pts = vec![
         notch.center_top(),
         Pos2::new(notch.right(), notch.center().y),
         notch.center_bottom(),
         Pos2::new(notch.left(), notch.center().y),
     ];
-    notch_pts.rotate_left(0);
     painter.add(egui::Shape::convex_polygon(
         notch_pts,
         Color32::from_rgba_unmultiplied(20, 22, 27, 240),
@@ -2368,7 +2352,7 @@ fn draw_search_results(
         // `.search-result { background: rgba(255,255,255,.026); border-bottom:
         // 1px solid rgba(255,255,255,.055) }`, hover `rgba(accent,.075)`
         // (`index.css:16183-16191`).
-        painter.rect_filled(row, 0.0, white_a((7.0 + 12.0 * rh) as u8));
+        painter.rect_filled(row, corner(0), white_a((7.0 + 12.0 * rh) as u8));
         if idx + 1 < total {
             painter.line_segment(
                 [row.left_bottom(), row.right_bottom()],
@@ -5362,26 +5346,29 @@ fn draw_fx_tab_content(
         cy += 8.0;
         text_l(painter, Pos2::new(content.left(), cy + 8.0), *group_name, 10.0, white_a(120));
         cy += 20.0;
-        for (label, kind) in items.iter() {
+        for &(label, kind) in items.iter() {
             if cy + 28.0 > content.bottom() {
                 break;
             }
+            // Labels repeat across tabs ("上下位置"…), so the persistence key
+            // is scoped to the tab.
+            let key = format!("{}-{label}", s.fx_tab);
             match kind {
                 Kind::Slider => {
-                    let id = format!("fx-extra-{label}");
-                    let mut value = *s.fx.extra.get(*label).unwrap_or(&0.5);
+                    let id = format!("fx-extra-{key}");
+                    let mut value = *s.fx.extra.get(&key).unwrap_or(&0.5);
                     fx_slider(ui, painter, content, &mut cy, label, &mut value, (0.0, 1.0), &id);
-                    s.fx.extra.insert(label.to_string(), value);
+                    s.fx.extra.insert(key, value);
                 }
                 Kind::Toggle => {
-                    let on = s.fx.extra.get(*label).copied().unwrap_or(1.0) > 0.5;
+                    let on = s.fx.extra.get(&key).copied().unwrap_or(1.0) > 0.5;
                     let r = Rect::from_min_size(
                         Pos2::new(content.left(), cy + 2.0),
                         Vec2::new(content.width(), 26.0),
                     );
                     let label_txt = format!("{label}：{}", if on { "开" } else { "关" });
-                    if pill(ui, painter, r, &label_txt, &format!("fx-extra-{label}"), on, true).clicked() {
-                        s.fx.extra.insert(label.to_string(), if on { 0.0 } else { 1.0 });
+                    if pill(ui, painter, r, &label_txt, &format!("fx-extra-{key}"), on, true).clicked() {
+                        s.fx.extra.insert(key, if on { 0.0 } else { 1.0 });
                     }
                     cy += 30.0;
                 }
@@ -5389,8 +5376,8 @@ fn draw_fx_tab_content(
                     // Colour wheels and segmented controls are not editable
                     // in the native console yet; show the row so the layout
                     // matches and persist a placeholder.
-                    text_l(painter, Pos2::new(content.left(), cy + 12.0), *label, 10.5, white_a(180));
-                    let value = s.fx.extra.get(*label).copied().unwrap_or(0.5);
+                    text_l(painter, Pos2::new(content.left(), cy + 12.0), label, 10.5, white_a(180));
+                    let value = s.fx.extra.get(&key).copied().unwrap_or(0.5);
                     let track = Rect::from_min_max(
                         Pos2::new(content.left() + 88.0, cy + 9.0),
                         Pos2::new(content.right() - 52.0, cy + 15.0),
@@ -6801,8 +6788,11 @@ fn draw_guide(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, full:
         _ => 16,
     };
 
-    // Scrim: darken everything outside the ring (four bands).
-    let scrim = Color32::from_rgba_unmultiplied(3, 4, 6, 176);
+    // `.visual-guide-scrim`: a 120° champagne → pink → dark gradient over a
+    // radial spotlight (`index.css:11286`). egui has no gradient paint for a
+    // masked region, so the same mix is approximated with flat bands + a
+    // coral tint over the top-left quadrant.
+    let scrim = Color32::from_rgba_unmultiplied(6, 6, 10, 168);
     painter.rect_filled(
         Rect::from_min_max(full.min, Pos2::new(full.right(), ring.top())),
         corner(0),
@@ -6823,10 +6813,58 @@ fn draw_guide(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, full:
         corner(0),
         scrim,
     );
+    // Champagne / pink wash from the top-left, fading out by mid-screen.
+    let wash = Rect::from_min_max(full.min, Pos2::new(full.right(), full.top() + full.height() * 0.40));
+    for i in 0..10 {
+        let t = i as f32 / 9.0;
+        painter.rect_filled(
+            wash,
+            corner(0),
+            Color32::from_rgba_unmultiplied(244, 210, 138, (2.0 * (1.0 - t)) as u8),
+        );
+        painter.rect_filled(
+            wash.shrink(t * 40.0),
+            corner(0),
+            Color32::from_rgba_unmultiplied(255, 83, 103, (1.4 * (1.0 - t)) as u8),
+        );
+    }
 
-    // Spotlight ring: soft champagne glow + crisp inner stroke.
-    painter.rect_stroke(ring.expand(2.0), corner(radius + 2), Stroke::new(5.0, Color32::from_rgba_unmultiplied(244, 210, 138, 26)), StrokeKind::Outside);
-    painter.rect_stroke(ring, corner(radius), Stroke::new(1.6, Color32::from_rgba_unmultiplied(244, 210, 138, 190)), StrokeKind::Inside);
+    // `.visual-guide-ring`: 1.5px `rgba(255,255,255,.74)` border, an outer
+    // pink halo (`0 0 0 7px rgba(255,83,103,.13)` + `0 0 42px
+    // rgba(255,83,103,.24)`), an inset champagne hairline at 6px and a
+    // scanning white line along the top edge (`index.css:11302-11345`).
+    for i in 0..6 {
+        let t = i as f32 / 5.0;
+        painter.rect_stroke(
+            ring.expand(1.0 + 6.0 * (1.0 - t)),
+            corner(radius + 2),
+            Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 83, 103, (10.0 * t) as u8)),
+            StrokeKind::Outside,
+        );
+    }
+    painter.rect_stroke(
+        ring,
+        corner(radius),
+        Stroke::new(1.5, Color32::from_rgba_unmultiplied(255, 255, 255, 189)),
+        StrokeKind::Inside,
+    );
+    painter.rect_stroke(
+        ring.shrink(6.0),
+        corner((radius as i32 - 6).max(1) as u8),
+        Stroke::new(1.0, Color32::from_rgba_unmultiplied(244, 210, 138, 87)),
+        StrokeKind::Inside,
+    );
+    // `visual-guide-scan`: a 1px white line sweeping the ring top-to-bottom on
+    // a 1.8 s cycle.
+    let scan_t = ((s.now % 1.8) / 1.8) as f32;
+    let scan_y = ring.top() + ring.height() * scan_t;
+    painter.line_segment(
+        [
+            Pos2::new(ring.left() + 10.0, scan_y),
+            Pos2::new(ring.right() - 10.0, scan_y),
+        ],
+        Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 255, 255, (110.0 * (1.0 - (scan_t - 0.5).abs() * 2.0).max(0.0)) as u8)),
+    );
 
     // Card geometry.
     let card_w = 326.0f32.min(full.width() - 32.0);
@@ -6972,19 +7010,25 @@ fn draw_drop_overlay(painter: &egui::Painter, s: &UiState, full: Rect) {
     if !s.drag_hover {
         return;
     }
-    painter.rect_filled(full, corner(0), black_a(216));
-    let frame = full.shrink2(Vec2::new(48.0, 48.0));
-    let dash = 14.0;
+    // `#drop-overlay`: `rgba(0,0,0,.85)` + `blur(10px)`; the `.drop-text` box
+    // is a 50×70 padded, 20px-radius dashed frame (`index.css:10904-10928`).
+    painter.rect_filled(full, corner(0), black_a(217));
+    let text_w = 18.0 * 5.0 + 3.0 * 6.0 * 4.0;
+    let frame = Rect::from_center_size(
+        full.center(),
+        Vec2::new((text_w + 140.0).max(320.0), 18.0 + 100.0),
+    );
+    let dash = 12.0;
     let mut x = frame.left();
     while x < frame.right() {
         let x2 = (x + dash).min(frame.right());
         painter.line_segment(
             [Pos2::new(x, frame.top()), Pos2::new(x2, frame.top())],
-            Stroke::new(1.4, white_a(120)),
+            Stroke::new(2.0, white_a(51)),
         );
         painter.line_segment(
             [Pos2::new(x, frame.bottom()), Pos2::new(x2, frame.bottom())],
-            Stroke::new(1.4, white_a(120)),
+            Stroke::new(2.0, white_a(51)),
         );
         x += dash * 2.0;
     }
@@ -6993,19 +7037,20 @@ fn draw_drop_overlay(painter: &egui::Painter, s: &UiState, full: Rect) {
         let y2 = (y + dash).min(frame.bottom());
         painter.line_segment(
             [Pos2::new(frame.left(), y), Pos2::new(frame.left(), y2)],
-            Stroke::new(1.4, white_a(120)),
+            Stroke::new(2.0, white_a(51)),
         );
         painter.line_segment(
             [Pos2::new(frame.right(), y), Pos2::new(frame.right(), y2)],
-            Stroke::new(1.4, white_a(120)),
+            Stroke::new(2.0, white_a(51)),
         );
         y += dash * 2.0;
     }
+    // `.drop-text`: 18px / 300 / ls 3, `rgba(255,255,255,.65)`.
     painter.text(
         full.center(),
         Align2::CENTER_CENTER,
         "拖 放 音 乐 或 封 面",
         FontId::proportional(18.0),
-        white_a(200),
+        white_a(166),
     );
 }
