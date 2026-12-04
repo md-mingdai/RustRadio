@@ -1472,20 +1472,30 @@ fn window_button(
 ) -> egui::Response {
     let resp = interact(ui, rect, id, Sense::click());
     let h = hover_amount(ui, &resp);
+    // `.desktop-window-btn`: a resting `rgba(4,8,10,.42)` pill, lifting 1 px
+    // and warming to champagne on hover; close turns red.
+    let lift = rect.translate(Vec2::new(0.0, -1.0 * h));
+    painter.rect_filled(lift, corner(10), Color32::from_rgba_unmultiplied(4, 8, 10, 107));
     if h > 0.005 {
         let fill = if danger {
-            Color32::from_rgba_unmultiplied(220, 70, 84, (235.0 * h) as u8)
+            Color32::from_rgba_unmultiplied(255, 86, 100, (219.0 * h) as u8)
         } else {
-            white_a((20.0 * h) as u8)
+            Color32::from_rgba_unmultiplied(244, 210, 138, (36.0 * h) as u8)
         };
-        painter.rect_filled(rect, corner(9), fill);
+        painter.rect_filled(lift, corner(10), fill);
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
-    let c = rect.center();
+    let c = lift.center();
     let col = if danger {
-        lerp_color(white_a(150), Color32::WHITE, h)
+        lerp_color(Color32::from_rgba_unmultiplied(224, 250, 255, 184), Color32::WHITE, h)
+    } else if h > 0.005 {
+        lerp_color(
+            Color32::from_rgba_unmultiplied(224, 250, 255, 184),
+            Color32::from_rgb(255, 241, 189),
+            h,
+        )
     } else {
-        white_a((150.0 + 40.0 * h) as u8)
+        Color32::from_rgba_unmultiplied(224, 250, 255, 184)
     };
     match kind {
         0 => {
