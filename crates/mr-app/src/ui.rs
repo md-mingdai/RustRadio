@@ -5574,7 +5574,7 @@ const FX_GROUPS: [&[(&str, &[(&str, Kind)])]; 6] = [
             ("本地缓存", Kind::Slider),
         ]),
     ],
-
+];
 
 /// 系统 tab: build information and the manual update check. The other tabs
 /// still share the preset grid; only this one has dedicated content.
