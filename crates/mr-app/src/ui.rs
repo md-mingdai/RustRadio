@@ -2433,11 +2433,12 @@ fn draw_home_card(
         Pos2::new(rect.right() - art_sz - 10.0, rect.top() + 14.0),
         Vec2::splat(art_sz),
     );
+    let has_art = art_track.is_some();
     match art_track {
         Some(track) => track_art(ui, painter, s, art, &track, 24),
         None => cover_art(painter, art, hue, 24),
     }
-    if variant == 2 && art_track.is_none() {
+    if variant == 2 && !has_art {
         painter.circle_filled(art.center(), art.width() * 0.18, white_a(120));
     }
     text_l(painter, Pos2::new(rect.left() + 14.0, rect.top() + 18.0), label, 9.5, white_a(150));
@@ -4544,7 +4545,7 @@ fn draw_login_modal(
             Pos2::new(prov_x, graph_top + i as f32 * (row_h + row_gap)),
             Vec2::new(prov_w, row_h),
         );
-        let resp = interact(ui, &row, &format!("login-provider-{i}"), Sense::click());
+        let resp = interact(ui, row, &format!("login-provider-{i}"), Sense::click());
         let h = hover_amount(ui, &resp);
         let selected = s.login_provider == i;
         let connected = s.login_connected_providers[i];
@@ -4930,7 +4931,9 @@ fn draw_login_modal(
                     Color32::WHITE,
                 );
             }
-            (0, None) => text_c(painter, qr.center(), "二维码加载中…", 12.0, muted()),
+            (0, None) => {
+                text_c(painter, qr.center(), "二维码加载中…", 12.0, muted());
+            }
             (_, _) => {
                 // Non-NetEase providers open the official window; show a mark.
                 text_c(painter, qr.center() + Vec2::new(0.0, -10.0), logos[s.login_provider], 20.0, ink());
