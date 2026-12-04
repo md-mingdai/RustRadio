@@ -4476,18 +4476,33 @@ fn draw_login_modal(
     }
     let painter = &painter_alpha(painter, panel_mix);
     // `.dual-login-modal`: radial highlights over `blur(28px) saturate(1.18)`.
-    glass(
-        s,
+    // The dashboard behind is egui-drawn (not part of the glass backdrop), so
+    // the modal keeps a near-opaque fill instead of a see-through refraction.
+    let over_dashboard = s.home_mix.value() > 0.5;
+    if !over_dashboard {
+        glass(
+            s,
+            rect,
+            24.0,
+            [0.022, 0.024, 0.032, 0.62 * panel_mix],
+            1.18,
+            1.02,
+            0.45 * panel_mix,
+            28.0,
+            panel_mix,
+        );
+    }
+    panel(
+        painter,
         rect,
-        24.0,
-        [0.022, 0.024, 0.032, 0.62 * panel_mix],
-        1.18,
-        1.02,
-        0.45 * panel_mix,
-        28.0,
-        panel_mix,
+        24,
+        Color32::from_rgba_unmultiplied(
+            10,
+            12,
+            16,
+            if over_dashboard { (246.0 * panel_mix) as u8 } else { (40.0 * panel_mix) as u8 },
+        ),
     );
-    panel(painter, rect, 24, Color32::from_rgba_unmultiplied(10, 12, 16, (40.0 * panel_mix) as u8));
 
     // Header: title block left, 退出登录 + × right (`.login-panel-head`).
     text_l(painter, Pos2::new(rect.left() + 30.0, rect.top() + 28.0), "登录接入", 13.5, ink());
