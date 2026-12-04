@@ -157,6 +157,22 @@ async fn run() -> Result<()> {
             app.ui.playing = true;
             app.ui.playlist_open = true;
         }
+        "login" => {
+            // Node-graph login modal over the home dashboard.
+            app.seed_demo_queue();
+            app.force_main();
+            app.ui.login_open = true;
+            app.ui.login_connected = true;
+            app.ui.login_status = "拖动接口到 MR 接入口后开始登录。".to_string();
+        }
+        "login-cookie" => {
+            app.seed_demo_queue();
+            app.force_main();
+            app.ui.login_open = true;
+            app.ui.login_connected = true;
+            app.ui.login_mode = 1;
+            app.ui.login_status = "从 music.163.com 的登录会话导入。".to_string();
+        }
         "shelf" => {
             app.seed_demo_queue();
             app.force_main();
