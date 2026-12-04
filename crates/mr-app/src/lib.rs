@@ -166,7 +166,7 @@ impl AppCore {
         ui.desktop_lyrics = saved.desktop_lyrics;
         ui.cuefield = saved.cuefield;
         ui.guide_seen = saved.guide_seen;
-        ui.fx = saved.fx;
+        ui.fx = saved.fx.clone();
         ui.play_mode = saved.play_mode.min(2);
         if saved.listen_today == persist::today() {
             ui.listen_today_secs = saved.listen_secs;
@@ -195,6 +195,7 @@ impl AppCore {
                     } else {
                         t.artist.clone()
                     },
+                    album: t.album.clone(),
                     duration: t.duration_secs.max(1),
                     hue: (t.id.bytes().fold(0u32, |a, b| {
                         a.wrapping_mul(31).wrapping_add(b as u32)
@@ -356,7 +357,7 @@ impl AppCore {
             desktop_lyrics: self.ui.desktop_lyrics,
             cuefield: self.ui.cuefield,
             guide_seen: self.ui.guide_seen,
-            fx: self.ui.fx,
+            fx: self.ui.fx.clone(),
             listen_today: persist::today(),
             listen_secs: self.ui.listen_today_secs,
             listen_count: self.ui.listen_today_count,
@@ -488,6 +489,7 @@ impl AppCore {
             } else {
                 track.artist.clone()
             },
+            album: track.album.clone(),
             duration: duration.max(1.0) as u32,
             hue: (track.id.bytes().fold(0u32, |a, b| {
                 a.wrapping_mul(31).wrapping_add(b as u32)
@@ -1133,6 +1135,7 @@ impl AppCore {
                         .map(|t| ui::DemoTrack {
                             title: t.title.clone(),
                             artist: t.artist.clone(),
+                            album: t.album.clone(),
                             duration: t.duration_secs.max(1),
                             hue: (t.id.bytes().fold(0u32, |a, b| {
                                 a.wrapping_mul(31).wrapping_add(b as u32)
@@ -1232,6 +1235,7 @@ impl AppCore {
                             } else {
                                 t.artist.clone()
                             },
+                            album: t.album.clone(),
                             duration: t.duration_secs.max(1),
                             hue: (t.id.bytes().fold(0u32, |a, b| {
                                 a.wrapping_mul(31).wrapping_add(b as u32)
@@ -1530,6 +1534,7 @@ impl AppCore {
                             } else {
                                 t.artist.clone()
                             },
+                            album: t.album.clone(),
                             duration: t.duration_secs.max(1),
                             hue: (t.id.bytes().fold(0u32, |a, b| {
                                 a.wrapping_mul(31).wrapping_add(b as u32)
@@ -2053,6 +2058,7 @@ impl AppCore {
             queue.push(ui::DemoTrack {
                 title,
                 artist: "本地音乐".to_string(),
+                album: String::new(),
                 duration: 0,
                 hue,
                 source: "LOCAL",
@@ -2103,6 +2109,7 @@ impl AppCore {
                 let demo = ui::DemoTrack {
                     title: title.clone(),
                     artist,
+                    album: String::new(),
                     duration: duration.max(1.0) as u32,
                     hue,
                     source: "LOCAL",

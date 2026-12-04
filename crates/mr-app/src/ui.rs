@@ -79,7 +79,7 @@ const PRESS_S: f32 = 0.12;
 
 /// Visual-console parameters: the scene knobs exposed by the FX console and
 /// persisted with the other settings. Defaults mirror [`mr_scene::SceneFx`].
-#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct FxSettings {
     pub intensity: f32,
@@ -162,6 +162,8 @@ impl FxSettings {
 pub struct DemoTrack {
     pub title: String,
     pub artist: String,
+    /// Album name (shown in the track-detail modal).
+    pub album: String,
     pub duration: u32,
     pub hue: f32,
     pub source: &'static str,
@@ -174,6 +176,7 @@ impl DemoTrack {
         Self {
             title: title.to_string(),
             artist: artist.to_string(),
+            album: String::new(),
             duration,
             hue,
             source: "NE",
@@ -2983,7 +2986,7 @@ fn draw_home_card(
     );
     let has_art = art_track.is_some();
     match art_track {
-        Some(track) => track_art(ui, painter, s, art, art_rad as u8),
+        Some(track) => track_art(ui, painter, s, art, &track, art_rad as u8),
         None => cover_art(painter, art, hue, art_rad as u8),
     }
     if variant == 2 && !has_art {
@@ -4328,6 +4331,7 @@ fn draw_player(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, full
         match name {
             "lyrics-timing" => {
                 s.lyric_btn_center = Some(c);
+                let offset = s.lyric_timing_offset;
                 // `.lyrics-word-icon`: 20px 词.
                 text_c(painter, c, "词", 20.0, col);
                 if offset.abs() >= 0.05 {
