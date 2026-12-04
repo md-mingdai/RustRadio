@@ -114,6 +114,9 @@ pub struct SceneFrame {
     pub lyrics: Option<Arc<LyricPayload>>,
     pub star_opacity: f32,
     pub preset: u32,
+    /// Window corner radius in logical points (`0` = square). The original
+    /// clips its shell with `inset(0 round 34px)`; maximised/fullscreen is 0.
+    pub window_radius: f32,
     /// Particle-group rotation (original `particles.rotation.x/y`, radians),
     /// driven by the drag spin inertia in the app.
     pub particle_rot: [f32; 2],
@@ -159,6 +162,7 @@ impl Default for SceneFrame {
             lyrics: None,
             star_opacity: 0.34,
             preset: 0,
+            window_radius: 0.0,
             particle_rot: [0.0, 0.0],
             pointer_ndc: None,
             glass: Vec::new(),
@@ -186,6 +190,12 @@ struct BgUniform {
     _pad0: f32,
     _pad1: f32,
     _pad2: f32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, bytemuck::Pod, bytemuck::Zeroable)]
+struct BlitUniform {
+    params: [f32; 4],
 }
 
 /// Mirror of the `Globals` uniform block in `particles.wgsl`.
@@ -327,6 +337,9 @@ pub struct SceneResources {
     blit_bgl: wgpu::BindGroupLayout,
     blit_pipeline: wgpu::RenderPipeline,
     blit_bg: wgpu::BindGroup,
+    /// Window corner radius (physical px); 0 disables the rounded mask.
+    window_radius: f32,
+    blit_uniform: wgpu::Buffer,
 
     splash_pipeline: wgpu::RenderPipeline,
     splash_bg: wgpu::BindGroup,
@@ -444,6 +457,16 @@ impl SceneResources {
                     ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                     count: None,
                 },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
             ],
         });
         let blit_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -470,7 +493,14 @@ impl SceneResources {
 
         let (scene_tex, scene_view) = create_scene_target(device, 16, 16);
         let (depth_tex, depth_view) = create_depth_target(device, 16, 16);
-        let blit_bg = make_blit_bg(device, &blit_bgl, &scene_view, &sampler);
+        let blit_uniform = create_uniform_buffer(
+            device,
+            "mr.blit.uniform",
+            &BlitUniform {
+                params: [0.0, 0.0, 0.0, 0.0],
+            },
+        );
+        let blit_bg = make_blit_bg(device, &blit_bgl, &scene_view, &sampler, &blit_uniform);
 
         // --- splash pipeline ---
         let splash_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -926,6 +956,8 @@ impl SceneResources {
             blit_bgl,
             blit_pipeline,
             blit_bg,
+            window_radius: 0.0,
+            blit_uniform,
             splash_pipeline,
             splash_bg,
             splash_uniform,
@@ -984,7 +1016,13 @@ impl SceneResources {
         self.depth_tex = dtex;
         self.depth_view = dview;
         self.size = size;
-        self.blit_bg = make_blit_bg(device, &self.blit_bgl, &self.scene_view, &self.sampler);
+        self.blit_bg = make_blit_bg(
+            device,
+            &self.blit_bgl,
+            &self.scene_view,
+            &self.sampler,
+            &self.blit_uniform,
+        );
         // Half resolution: the glass only ever samples a blurred backdrop, and
         // two full-size Rgba16Float targets would cost ~90 MB at 2× DPI.
         let gw = (size[0] / 2).max(1);
@@ -1046,6 +1084,21 @@ impl CallbackTrait for SceneCallback {
             .get_mut::<SceneResources>()
             .expect("mr_scene::install not called");
         res.ensure_size(device, screen.size_in_pixels[0], screen.size_in_pixels[1]);
+        // Window corner mask: the radius arrives in logical points.
+        let scale = screen.pixels_per_point;
+        res.window_radius = (self.frame.window_radius * scale).max(0.0);
+        queue.write_buffer(
+            &res.blit_uniform,
+            0,
+            bytemuck::bytes_of(&BlitUniform {
+                params: [
+                    screen.size_in_pixels[0] as f32,
+                    screen.size_in_pixels[1] as f32,
+                    res.window_radius,
+                    0.0,
+                ],
+            }),
+        );
         if let Some(cover) = &self.frame.cover {
             res.upload_cover(queue, cover);
         }
@@ -1307,7 +1360,6 @@ impl CallbackTrait for SceneCallback {
 
             // `GlassPanel` rects are in logical points; the scene target is in
             // physical pixels.
-            let scale = screen.pixels_per_point;
             let count = self.frame.glass.len().min(GLASS_SLOTS);
             for (i, panel) in self.frame.glass.iter().take(count).enumerate() {
                 let offset = (i * GLASS_SLOT) as u64;
@@ -1563,6 +1615,7 @@ fn make_blit_bg(
     layout: &wgpu::BindGroupLayout,
     view: &wgpu::TextureView,
     sampler: &wgpu::Sampler,
+    uniform: &wgpu::Buffer,
 ) -> wgpu::BindGroup {
     device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("mr.blit.bg"),
@@ -1575,6 +1628,10 @@ fn make_blit_bg(
             wgpu::BindGroupEntry {
                 binding: 1,
                 resource: wgpu::BindingResource::Sampler(sampler),
+            },
+            wgpu::BindGroupEntry {
+                binding: 2,
+                resource: uniform.as_entire_binding(),
             },
         ],
     })

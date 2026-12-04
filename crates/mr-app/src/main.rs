@@ -49,6 +49,9 @@ fn main() -> eframe::Result {
             .with_title("Mineradio")
             .with_app_id("mineradio")
             .with_decorations(false)
+            // The original is a transparent Electron window clipped to a
+            // 34 px rounded shell; the scene blit applies that mask.
+            .with_transparent(true)
             .with_inner_size(egui::vec2(1600.0, 900.0))
         .with_min_inner_size(egui::vec2(960.0, 540.0))
         .with_drag_and_drop(true);

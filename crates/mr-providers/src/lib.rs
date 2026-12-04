@@ -505,8 +505,9 @@ impl Netease {
                     Some(b) if !b.is_empty() => Some(b),
                     _ => {
                         let fetched = self
-                            .download_with(&url, "https://music.163.com/")
+                            .fetch_bytes(&url, "https://music.163.com/")
                             .await
+                            .map(|(bytes, _)| bytes)
                             .ok();
                         if let (Some(b), Some(path)) = (&fetched, cover_cache_path(&url)) {
                             if let Some(dir) = path.parent() {
@@ -645,7 +646,10 @@ impl Netease {
         tracing::info!(url = %url, source = ?out_track.source, quality = %granted, trial, "resolved stream");
         let bytes = self.download_with(&url, referer).await?;
         let cover = if let Some(cover_url) = &out_track.cover_url {
-            self.download_with(cover_url, referer).await.ok()
+            self.fetch_bytes(cover_url, referer)
+                .await
+                .map(|(bytes, _)| bytes)
+                .ok()
         } else {
             None
         };
@@ -696,8 +700,9 @@ impl Netease {
         );
         let cover = match &track.cover_url {
             Some(url) => self
-                .download_with(url, "https://www.qishui.com/")
+                .fetch_bytes(url, "https://www.qishui.com/")
                 .await
+                .map(|(bytes, _)| bytes)
                 .ok(),
             None => None,
         };
@@ -1464,30 +1469,15 @@ impl Netease {
         Err(anyhow!("该歌曲暂无可播放音源（可能需要登录或会员）"))
     }
 
+    /// Downloads an audio stream, rejecting HTML/JSON error pages and anything
+    /// without an audio magic number (original `probePlaybackAudioUrl`,
+    /// server.js:3558-3617). Covers and other binary assets use
+    /// [`Self::fetch_bytes`] instead.
     async fn download_with(&self, url: &str, referer: &str) -> Result<Vec<u8>> {
-        let resp = self
-            .http
-            .get(url)
-            .header("Referer", referer)
-            .send()
-            .await
-            .context("download audio")?;
-        let status = resp.status();
-        let content_type = resp
-            .headers()
-            .get(reqwest::header::CONTENT_TYPE)
-            .and_then(|v| v.to_str().ok())
-            .unwrap_or("")
-            .to_ascii_lowercase();
-        let bytes = resp.bytes().await.context("read audio body")?;
-        if !status.is_success() {
-            return Err(anyhow!("音频 HTTP 状态 {status}"));
-        }
+        let (bytes, content_type) = self.fetch_bytes(url, referer).await?;
         if bytes.len() < 1024 {
             return Err(anyhow!("音频响应过小（{} 字节）", bytes.len()));
         }
-        // Original `probePlaybackAudioUrl` (server.js:3558-3617): reject
-        // HTML/JSON error pages and anything without an audio magic number.
         let looks_text = ["text/html", "application/json", "application/xml", "text/plain"]
             .iter()
             .any(|m| content_type.contains(m));
@@ -1497,7 +1487,31 @@ impl Netease {
                 bytes.len()
             ));
         }
-        Ok(bytes.to_vec())
+        Ok(bytes)
+    }
+
+    /// Fetches any binary body (covers, images) with the referer; only the
+    /// HTTP status is enforced.
+    async fn fetch_bytes(&self, url: &str, referer: &str) -> Result<(Vec<u8>, String)> {
+        let resp = self
+            .http
+            .get(url)
+            .header("Referer", referer)
+            .send()
+            .await
+            .context("download")?;
+        let status = resp.status();
+        let content_type = resp
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        let bytes = resp.bytes().await.context("read body")?;
+        if !status.is_success() {
+            return Err(anyhow!("下载失败（HTTP {status}）"));
+        }
+        Ok((bytes.to_vec(), content_type))
     }
 
     async fn lyric(&mut self, id: &str) -> Result<String> {

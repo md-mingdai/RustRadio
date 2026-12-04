@@ -176,6 +176,10 @@ impl AppCore {
         // A stored NetEase cookie means the user is still signed in across
         // restarts (the provider loads it lazily when it needs it).
         ui.login_ok = mr_providers::has_stored_cookie();
+        if ui.login_ok {
+            ui.login_connected = true;
+            ui.login_connected_providers[0] = true;
+        }
         // Restore the previous session's queue so the next/prev and the
         // panels work immediately; playback resumes (paused, at the saved
         // position) once the shell enters the main stage.
@@ -1077,6 +1081,9 @@ impl AppCore {
                 cover: self.cover.clone(),
                 lyrics: lyric_payload,
                 star_opacity: 0.34,
+                // Rounded window (original `clip-path: inset(0 round 34px)`);
+                // maximised/fullscreen drops the radius.
+                window_radius: if self.ui.fullscreen { 0.0 } else { 34.0 },
                 preset: self.ui.selected_preset.min(12),
                 particle_rot: [self.particle_rot.0, self.particle_rot.1],
                 // Cursor dent on the cover cloud (original
@@ -1184,6 +1191,7 @@ impl AppCore {
             let frame = SceneFrame {
                 mode: SceneMode::Splash,
                 time: elapsed,
+                window_radius: if self.ui.fullscreen { 0.0 } else { 34.0 },
                 ..Default::default()
             };
             ui.painter()
@@ -1394,7 +1402,18 @@ impl AppCore {
                                 egui::TextureOptions::LINEAR,
                             );
                             self.ui.covers.insert(url.clone(), tex.clone());
-                            self.ui.shelf.covers.insert(url, tex);
+                            self.ui.shelf.covers.insert(url.clone(), tex);
+                            // A restored session's active cover arrives after
+                            // the shell is up: adopt it as the bar / scene art.
+                            let active_url = self
+                                .queue_provider
+                                .get(self.ui.active)
+                                .and_then(|t| t.cover_url.clone());
+                            if active_url.as_deref() == Some(url.as_str())
+                                && self.cover_rev <= 1
+                            {
+                                self.apply_cover(ctx, &bytes);
+                            }
                         }
                     }
                 }
@@ -1438,6 +1457,10 @@ impl AppCore {
                     self.ui.qr_texture = None;
                     self.ui.login_status.clear();
                     self.ui.login_ok = true;
+                    // The node graph shows NetEase as wired once signed in.
+                    self.ui.login_connected_providers[0] = true;
+                    self.ui.login_connected = true;
+                    self.ui.login_provider = 0;
                     // Auto refresh (original `refreshLoginStatus`): profile,
                     // the user's playlists and the daily mix all refresh the
                     // moment the login lands.
@@ -1517,14 +1540,20 @@ impl AppCore {
                         })
                         .collect();
                     if !tracks.is_empty() {
-                        // The daily mix becomes the real queue: playlist
-                        // panel, NEXT UP and FOR YOU all show live songs, and
-                        // clicking one plays it through the provider.
+                        // The daily mix feeds the home dashboard only (FOR YOU,
+                        // DAILY MIX card). It deliberately does NOT replace the
+                        // play queue: a background refresh must never clobber
+                        // the session that was restored on launch.
+                        self.ui.daily_tracks = demos.clone();
                         self.provider_tracks = tracks.clone();
-                        self.ui.queue = demos.clone();
-                        self.queue_from_provider = true;
-                        self.ui.active = self.ui.active.min(self.ui.queue.len() - 1);
-                        self.last_active = self.ui.active;
+                        if self.ui.queue.is_empty() {
+                            // No session to protect: the daily mix can seed
+                            // the queue so playback works out of the box.
+                            self.ui.queue = demos.clone();
+                            self.queue_from_provider = true;
+                            self.ui.active = 0;
+                            self.last_active = 0;
+                        }
                         if was_loading {
                             self.search_provider_tracks = tracks.clone();
                             self.ui.search_tracks = demos;
@@ -1847,6 +1876,25 @@ impl AppCore {
                 }
             }
         }
+        // A home-dashboard row starts playback from the daily mix: swap the
+        // mix into the queue (original `playSearchResult` unshifts/moves the
+        // song to the top) and start at that row.
+        if let Some(idx) = self.ui.daily_play_request.take() {
+            if let Some(track) = self.provider_tracks.get(idx).cloned() {
+                if self.ui.daily_tracks.len() == self.provider_tracks.len() {
+                    self.ui.queue = self.ui.daily_tracks.clone();
+                    self.queue_from_provider = true;
+                }
+                self.ui.active = idx.min(self.ui.queue.len().saturating_sub(1));
+                self.last_active = self.ui.active;
+                self.ui.playing = true;
+                self.ui.home = false;
+                if let Some(p) = &self.provider {
+                    self.ui.track_loading = true;
+                    p.play(track, "exhigh");
+                }
+            }
+        }
         if self.ui.login_requested {
             self.ui.login_requested = false;
             if let Some(p) = &self.provider {
@@ -1864,6 +1912,30 @@ impl AppCore {
                     p.set_cookie(cookie);
                     self.ui.login_status = "Cookie 已保存".to_string();
                 }
+            }
+        }
+        if self.ui.provider_cookie_submit {
+            self.ui.provider_cookie_submit = false;
+            // QQ / Kugou / Qishui cookie import is not implemented yet (their
+            // play paths are guest-only in this build); tell the user instead
+            // of silently accepting a cookie that does nothing.
+            let name = match self.ui.login_provider {
+                1 => "QQ 音乐",
+                2 => "酷狗音乐",
+                3 => "汽水音乐",
+                _ => "网易云",
+            };
+            if self.ui.login_provider == 0 {
+                let cookie = self.ui.provider_cookie_input.trim().to_string();
+                if !cookie.is_empty() {
+                    if let Some(p) = &self.provider {
+                        p.set_cookie(cookie);
+                        self.ui.login_status = "Cookie 已保存".to_string();
+                    }
+                }
+            } else {
+                self.ui.login_status = format!("{name} 登录暂未接入，请使用网易云登录");
+                self.ui.toast(format!("{name} 登录暂未接入"));
             }
         }
         if std::mem::take(&mut self.ui.update_check_request) {
@@ -2525,6 +2597,22 @@ impl EframeApp {
         // Preload cached covers for the restored queue so the cards have art
         // immediately, even offline.
         core.preload_cached_covers(&cc.egui_ctx);
+        // The restored track's own cover must be on the player bar / 3D scene
+        // before the first audio event (which may be seconds away, or never
+        // offline). Pull it from the disk cache now.
+        core.refresh_cover_for_current(&cc.egui_ctx);
+        // If it is not cached yet, fetch it from the network too.
+        if core.cover.is_none() {
+            if let Some(url) = core
+                .queue_provider
+                .get(core.ui.active)
+                .and_then(|t| t.cover_url.clone())
+            {
+                if let Some(p) = &core.provider {
+                    p.cover(&url);
+                }
+            }
+        }
         // Real playlists for the 3D shelf.
         if let Some(p) = &core.provider {
             p.playlists();
@@ -2641,7 +2729,10 @@ impl eframe::App for EframeApp {
     }
 
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
-        [1.0 / 255.0, 3.0 / 255.0, 4.0 / 255.0, 1.0]
+        // Fully transparent: the scene blit owns the whole surface, and its
+        // rounded-corner mask needs the corners to stay transparent (the
+        // original runs a transparent Electron window with a 34 px clip).
+        [0.0, 0.0, 0.0, 0.0]
     }
 }
 
