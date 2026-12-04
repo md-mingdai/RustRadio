@@ -14,11 +14,27 @@ use crate::anim::{self, Animated, Easing};
 use crate::shelf::{self, ShelfState};
 
 const TITLEBAR_H: f32 = 44.0;
-const SEARCH_W: f32 = 620.0;
+/// `#search-stack` in DIY mode is `min(520px, 58vw)`; simple mode widens the
+/// whole `#search-area` to `min(620px, 100vw - 56px)` (`index.css:1809`,
+/// `2237`), and the immersive stage narrows it to `min(360px, 52vw)`
+/// (`1801`).
+const SEARCH_W_DIY: f32 = 520.0;
+const SEARCH_W_SIMPLE: f32 = 620.0;
 const SEARCH_H: f32 = 58.0;
-const PLAYER_H: f32 = 86.0;
-const HOME_TOP: f32 = 150.0;
-const HOME_BOTTOM: f32 = 118.0;
+/// `#search-results { max-height: 360px }` (`index.css:1899`); simple mode
+/// raises it to `min(420px, 100vh - 210px)` (`2269`).
+const SEARCH_RESULTS_MAX_H: f32 = 360.0;
+const SEARCH_RESULTS_MAX_H_SIMPLE: f32 = 420.0;
+/// One result row: `.search-result { padding: 10px 16px; gap: 12px }` around
+/// a 40px cover → 60px pitch (`index.css:1992`).
+const SEARCH_ROW_H: f32 = 60.0;
+/// `#bottom-bar` is content-driven: padding `9px 22px 14px`, a 4px progress
+/// row (margins 4/1), 10px gap and a 62px control cluster → 104px
+/// (`index.css:5092-5112`).
+const PLAYER_H: f32 = 104.0;
+/// `#progress-bar { width: calc(100% - clamp(86px,10vw,156px)) }`.
+const PLAYER_PROGRESS_INSET: f32 = 156.0;
+const PLAYER_PAD_X: f32 = 22.0;
 
 // ---------------------------------------------------------------------------
 // motion timings (mirrors the original CSS / GSAP values)
@@ -85,6 +101,12 @@ pub struct FxSettings {
     /// `fx.controlGlassChromaticOffset` (30..140, default 50): how far apart
     /// the red/blue refraction channels sit on the glass panels.
     pub glass_chroma: f32,
+    /// Every remaining console knob (`fxDefaults` in
+    /// `00-state/04-fx-defaults.js`), keyed by its console label. Sliders and
+    /// toggles read/write here so the full 189-item console persists even
+    /// where the renderer has no consumer yet.
+    #[serde(default)]
+    pub extra: std::collections::BTreeMap<String, f32>,
 }
 
 impl Default for FxSettings {
@@ -105,6 +127,7 @@ impl Default for FxSettings {
             bg_fade: 0.2,
             cinema_shake: 0.5,
             glass_chroma: 50.0,
+            extra: std::collections::BTreeMap::new(),
         }
     }
 }
@@ -192,6 +215,20 @@ pub struct UiState {
     /// Recent search queries (original `searchHistory`, newest first, 8 max);
     /// shown as chips when the box is focused and empty.
     pub search_history: Vec<String>,
+    /// `#upload-panel` is open (the DIY import menu under the upload button).
+    pub upload_open: bool,
+    /// 0 = cover image, 1 = single file, 2 = folder; drained by the app.
+    pub upload_choice_request: Option<usize>,
+    /// Audio fade-in / fade-out in seconds (`mineradio-audio-fade-v1`,
+    /// `ST00:64`, defaults 0.45 / 0.40; volume popover rows).
+    pub fade_in_secs: f32,
+    pub fade_out_secs: f32,
+    /// Centre of the 词 button this frame (anchors the timing popover).
+    pub lyric_btn_center: Option<Pos2>,
+    /// Mini-queue row asked to be removed / promoted to next; drained by the
+    /// app (`mini-queue-remove` / `mini-queue-next`).
+    pub mini_queue_remove_request: Option<usize>,
+    pub mini_queue_next_request: Option<usize>,
     pub playlist_open: bool,
     pub fx_open: bool,
     /// The console was pinned open by a fab click (survives pointer leave).
@@ -355,6 +392,20 @@ pub struct UiState {
     /// The in-flight daily fetch is a silent background refresh (startup):
     /// results load into the queue without opening the search overlay.
     pub daily_quiet: bool,
+    /// `#playlist-panel.pinned` (`mineradio-playlist-panel-pinned-v1`): the
+    /// panel stays open instead of closing when the pointer leaves.
+    pub playlist_pinned: bool,
+    /// Left-edge dwell timers for the playlist peek
+    /// (`02-peek-panels-upload.js:200-300`): open after 220 ms in the edge
+    /// band, close 72 ms after leaving the panel + 46px bridge.
+    pub playlist_peek_enter_at: f64,
+    pub playlist_peek_leave_at: f64,
+    /// `清空` in the queue toolbar (`clearQueue`); drained by the app.
+    pub queue_clear_request: bool,
+    /// `#track-detail-modal` (`openTrackDetailModal('song'|'artist'|'album')`).
+    pub track_detail_open: bool,
+    /// Which tab the detail modal shows: 0 歌曲, 1 歌手, 2 专辑.
+    pub track_detail_view: usize,
     /// First profile fetch of the session was announced.
     pub account_announced: bool,
     pub search_tracks: Vec<DemoTrack>,
@@ -449,6 +500,13 @@ impl UiState {
             search_mode: 0,
             search_results: false,
             search_history: Vec::new(),
+            upload_open: false,
+            upload_choice_request: None,
+            fade_in_secs: 0.45,
+            fade_out_secs: 0.40,
+            lyric_btn_center: None,
+            mini_queue_remove_request: None,
+            mini_queue_next_request: None,
             playlist_open: false,
             fx_open: false,
             fx_pinned: false,
@@ -536,6 +594,12 @@ impl UiState {
             search_scroll: 0.0,
             search_scroll_target: 0.0,
             daily_quiet: false,
+            playlist_pinned: false,
+            playlist_peek_enter_at: 0.0,
+            playlist_peek_leave_at: 0.0,
+            queue_clear_request: false,
+            track_detail_open: false,
+            track_detail_view: 0,
             account_announced: false,
             search_tracks: Vec::new(),
             play_request: None,
@@ -977,6 +1041,9 @@ pub fn draw(ui: &mut egui::Ui, s: &mut UiState) {
     if s.login_open || login_mix > 0.01 || login_mask > 0.01 {
         draw_login_modal(ui, &painter, s, full, login_mix, login_mask);
     }
+    if s.track_detail_open {
+        draw_track_detail_modal(ui, &painter, s, full);
+    }
 
     tick_pulses(s, &painter);
     draw_thumb(ui, &painter, s, full);
@@ -988,19 +1055,20 @@ pub fn draw(ui: &mut egui::Ui, s: &mut UiState) {
     // Which regions swallow the scene wheel zoom (original isPointerOverUi).
     let pointer = ui.input(|i| i.pointer.hover_pos());
     // Top hot band: y < 66px or hovering the search cluster / its drop-down.
+    let sw = search_width(full, s);
     let search_hover = pointer
         .map(|p| {
             p.y < 66.0
                 || Rect::from_min_size(
-                    Pos2::new(full.center().x - SEARCH_W.min(full.width() - 56.0) * 0.5 - 12.0, full.top() + 24.0),
-                    Vec2::new(SEARCH_W.min(full.width() - 56.0) + 100.0, SEARCH_H + 24.0),
+                    Pos2::new(full.center().x - sw * 0.5 - 12.0, full.top() + 24.0),
+                    Vec2::new(sw + 100.0, SEARCH_H + 24.0),
                 )
                 .expand(24.0)
                 .contains(p)
                 || (s.search_results
                     && Rect::from_min_max(
-                        Pos2::new(full.center().x - SEARCH_W.min(full.width() - 56.0) * 0.5, full.top() + 90.0),
-                        Pos2::new(full.center().x + SEARCH_W.min(full.width() - 56.0) * 0.5, full.top() + 460.0),
+                        Pos2::new(full.center().x - sw * 0.5, full.top() + 90.0),
+                        Pos2::new(full.center().x + sw * 0.5, full.top() + 460.0),
                     )
                     .expand(42.0)
                     .contains(p))
@@ -1019,6 +1087,65 @@ pub fn draw(ui: &mut egui::Ui, s: &mut UiState) {
         Some(p) => s.hot_rects.iter().any(|r| r.contains(p)),
         None => false,
     };
+
+    // Left-edge playlist peek (`02-peek-panels-upload.js:200-300`): the
+    // trigger band is `x < 104` (fullscreen 128, home dashboard 16), between
+    // `clamp(82, .14H, 132)` and `H - clamp(104, .16H, 150)`, excluding the
+    // bottom-left controls block. Entering dwells 220 ms, leaving closes
+    // after 72 ms once the pointer clears the panel + 46px bridge.
+    let panel_open = s.playlist_open;
+    if let Some(p) = pointer {
+        let h = full.height();
+        let top_gut = (h * 0.14).clamp(82.0, 132.0);
+        let bot_gut = (h * 0.16).clamp(104.0, 150.0);
+        let trigger_x = if s.home { 16.0 } else if s.fullscreen { 128.0 } else { 104.0 };
+        let band_y = p.y > top_gut && p.y < h - bot_gut;
+        let bottom_block = p.y >= h - 112.0 && p.x < 176.0;
+        let in_trigger = band_y && !bottom_block && p.x >= 0.0 && p.x < trigger_x;
+        let panel_rect = Rect::from_min_size(
+            Pos2::new(full.left() + 32.0, full.top() + 78.0),
+            Vec2::new(340.0, full.height() - 120.0),
+        );
+        let in_panel = panel_open
+            && p.x >= panel_rect.left() - 26.0
+            && p.x <= panel_rect.right() + 28.0
+            && p.y >= panel_rect.top() - 30.0
+            && p.y <= panel_rect.bottom() + 30.0;
+        // Bridge: anywhere left of the panel edge + focus padding (42) while
+        // vertically inside the panel ± 34.
+        let in_bridge = panel_open
+            && p.x >= 0.0
+            && p.x <= panel_rect.right() + 42.0
+            && p.y >= panel_rect.top() - 34.0
+            && p.y <= panel_rect.bottom() + 34.0;
+        if in_trigger {
+            if s.playlist_peek_enter_at <= 0.0 {
+                s.playlist_peek_enter_at = s.now;
+            }
+            s.playlist_peek_leave_at = s.now + 0.072;
+        } else if in_panel || in_bridge {
+            s.playlist_peek_leave_at = s.now + 0.072;
+        }
+        if s.playlist_peek_enter_at > 0.0 && s.now - s.playlist_peek_enter_at >= 0.220 && !panel_open {
+            s.playlist_open = true;
+            s.playlist_rows_at = s.now;
+        }
+        if panel_open
+            && !s.playlist_pinned
+            && s.playlist_peek_leave_at > 0.0
+            && s.now > s.playlist_peek_leave_at
+            && !in_panel
+            && !in_bridge
+            && !in_trigger
+        {
+            s.playlist_open = false;
+            s.playlist_peek_enter_at = 0.0;
+            s.playlist_peek_leave_at = 0.0;
+        }
+    } else {
+        s.playlist_peek_enter_at = 0.0;
+        s.playlist_peek_leave_at = 0.0;
+    }
 
     // Local keyboard shortcuts (original
     // `10-shell/01-viewport-resize-shortcuts.js`): Space play/pause,
@@ -1526,16 +1653,19 @@ fn draw_titlebar(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, fu
         return;
     }
     let top = full.top();
-    let right = full.right() - 10.0;
+    // `#desktop-titlebar { height:44px; padding:0 12px 0 18px }`, window
+    // controls `gap:6px`, buttons 38×30 r10, guide/update 30×30 r10
+    // (`index.css:537-702`).
+    let right = full.right() - 12.0;
     let h = 30.0;
     let y = top + (TITLEBAR_H - h) * 0.5;
 
     let close = Rect::from_min_size(Pos2::new(right - 38.0, y), Vec2::new(38.0, h));
-    let max = Rect::from_min_size(Pos2::new(close.left() - 38.0, y), Vec2::new(38.0, h));
-    let min = Rect::from_min_size(Pos2::new(max.left() - 38.0, y), Vec2::new(38.0, h));
-    let diy = Rect::from_min_size(Pos2::new(min.left() - 88.0, y), Vec2::new(78.0, h));
-    let update = Rect::from_min_size(Pos2::new(diy.left() - 38.0, y), Vec2::new(30.0, 30.0));
-    let help = Rect::from_min_size(Pos2::new(update.left() - 38.0, y), Vec2::new(30.0, 30.0));
+    let max = Rect::from_min_size(Pos2::new(close.left() - 44.0, y), Vec2::new(38.0, h));
+    let min = Rect::from_min_size(Pos2::new(max.left() - 44.0, y), Vec2::new(38.0, h));
+    let diy = Rect::from_min_size(Pos2::new(min.left() - 84.0, y), Vec2::new(78.0, h));
+    let update = Rect::from_min_size(Pos2::new(diy.left() - 36.0, y), Vec2::new(30.0, 30.0));
+    let help = Rect::from_min_size(Pos2::new(update.left() - 36.0, y), Vec2::new(30.0, 30.0));
     s.hot_rects.push(Rect::from_min_max(
         Pos2::new(help.left() - 4.0, top),
         Pos2::new(full.right(), top + TITLEBAR_H),
@@ -1581,21 +1711,31 @@ fn draw_titlebar(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, fu
     let has_update = s.update_available.is_some();
     // Breathing clock for the "update available" halo / in-flight check.
     let pulse = (0.5 + 0.5 * (s.now as f32 * 2.4).sin()).clamp(0.0, 1.0);
-    if has_update {
-        // Champagne halo, echoing the original update-entry glow.
-        painter.circle_filled(
-            update.center(),
-            14.0,
-            Color32::from_rgba_unmultiplied(244, 210, 138, (30.0 + 26.0 * pulse) as u8),
-        );
-        painter.circle_filled(
-            update.center(),
-            11.5,
-            Color32::from_rgba_unmultiplied(244, 210, 138, (24.0 + 22.0 * pulse) as u8),
-        );
-    }
+    // `#update-entry` / `#visual-guide-btn`: 30×30 r10, `rgba(4,8,10,.42)`,
+    // border `.08`; hover pink `rgba(255,83,103,.10)` + `-1px`
+    // (`index.css:678-702`).
+    let upd_bg = if upd_h > 0.005 {
+        Color32::from_rgba_unmultiplied(255, 83, 103, (26.0 * upd_h) as u8)
+    } else if has_update {
+        Color32::from_rgba_unmultiplied(244, 210, 138, (22.0 + 18.0 * pulse) as u8)
+    } else {
+        Color32::from_rgba_unmultiplied(4, 8, 10, 107)
+    };
+    painter.rect_filled(update.translate(Vec2::new(0.0, -1.0 * upd_h)), corner(10), upd_bg);
+    painter.rect_stroke(
+        update.translate(Vec2::new(0.0, -1.0 * upd_h)),
+        corner(10),
+        Stroke::new(
+            1.0,
+            if upd_h > 0.005 {
+                Color32::from_rgba_unmultiplied(255, 83, 103, (82.0 * upd_h) as u8)
+            } else {
+                white_a(20)
+            },
+        ),
+        StrokeKind::Inside,
+    );
     if upd_h > 0.005 {
-        painter.circle_filled(update.center(), 15.0, white_a((14.0 * upd_h) as u8));
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
     let upd_col = if has_update {
@@ -1628,13 +1768,26 @@ fn draw_titlebar(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, fu
 
     let help_resp = interact(ui, help, "help", Sense::click());
     let help_h = hover_amount(ui, &help_resp);
+    painter.rect_filled(
+        help.translate(Vec2::new(0.0, -1.0 * help_h)),
+        corner(10),
+        if help_h > 0.005 {
+            Color32::from_rgba_unmultiplied(255, 83, 103, (26.0 * help_h) as u8)
+        } else {
+            Color32::from_rgba_unmultiplied(4, 8, 10, 107)
+        },
+    );
+    painter.rect_stroke(
+        help.translate(Vec2::new(0.0, -1.0 * help_h)),
+        corner(10),
+        Stroke::new(1.0, white_a(20)),
+        StrokeKind::Inside,
+    );
     if help_h > 0.005 {
-        painter.circle_filled(help.center(), 15.0, white_a((14.0 * help_h) as u8));
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
     let help_col = white_a((110.0 + 70.0 * help_h) as u8);
-    painter.circle_stroke(help.center(), 9.0, Stroke::new(1.1, help_col));
-    text_c(painter, help.center(), "?", 11.0, help_col);
+    text_c(painter, help.center(), "?", 14.0, help_col);
     if help_resp.clicked() {
         s.guide_step = Some(0);
     }
@@ -1648,6 +1801,17 @@ fn search_modes() -> [&'static str; 6] {
     ["All", "NE", "QQ", "KG", "QS", "Podcast"]
 }
 
+/// `#search-stack` width for the current mode: DIY `min(520px, 58vw)`, simple
+/// mode `min(620px, 100vw - 56px)` (`index.css:1809/2237`). The 360px variant
+/// belongs to the shelf "stage" mode (`1801`), where the bar is hidden anyway.
+fn search_width(full: Rect, s: &UiState) -> f32 {
+    if s.diy {
+        SEARCH_W_DIY.min(full.width() * 0.58)
+    } else {
+        SEARCH_W_SIMPLE.min(full.width() - 56.0)
+    }
+}
+
 fn draw_search(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, full: Rect) {
     let mix = s.search_mix.value();
     if mix <= 0.01 {
@@ -1658,7 +1822,7 @@ fn draw_search(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, full
     let painter = &painter_alpha(painter, mix);
     // Original: top -76px -> 24px (100px drop).
     let offset = Vec2::new(0.0, -100.0 * (1.0 - mix));
-    let w = SEARCH_W.min(full.width() - 56.0);
+    let w = search_width(full, s);
     let rect = Rect::from_min_size(
         Pos2::new(full.center().x - w * 0.5, full.top() + 24.0),
         Vec2::new(w, SEARCH_H),
@@ -1732,63 +1896,103 @@ fn draw_search(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, full
         s.search_focus = false;
     }
 
-    // upload button
-    let up = Rect::from_min_size(
-        Pos2::new(rect.right() + 12.0, rect.top()),
-        Vec2::new(SEARCH_H, SEARCH_H),
-    );
-    s.hot_rects.push(up);
-    let up_resp = interact(ui, up, "upload", Sense::click());
-    let up_h = hover_amount(ui, &up_resp);
-    glass(s, up, 22.0, [0.0, 0.0, 0.0, 0.10 * mix], 1.8, 1.16, mix, 0.0, mix);
-    painter.rect_filled(
-        up,
-        corner(22),
-        Color32::from_rgba_unmultiplied(4, 6, 9, (40.0 * mix) as u8),
-    );
-    if up_h > 0.005 {
-        painter.rect_filled(up, corner(22), white_a((10.0 * up_h) as u8));
-    }
-    if up_resp.hovered() {
-        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-    }
-    let uc = up.center();
-    painter.line_segment([uc + Vec2::new(0.0, 7.0), uc + Vec2::new(0.0, -6.0)], Stroke::new(1.4, white_a(160)));
-    painter.line_segment([uc + Vec2::new(-4.5, -1.5), uc + Vec2::new(0.0, -6.0)], Stroke::new(1.4, white_a(160)));
-    painter.line_segment([uc + Vec2::new(4.5, -1.5), uc + Vec2::new(0.0, -6.0)], Stroke::new(1.4, white_a(160)));
-    painter.line_segment([uc + Vec2::new(-8.0, 5.0), uc + Vec2::new(8.0, 5.0)], Stroke::new(1.2, white_a(90)));
-    if up_resp.clicked() {
-        s.toast("请拖入音频或封面文件");
+    // `#upload-actions` is DIY-only (`body.simple-mode #upload-actions {
+    // display:none }`, `index.css:2225`).
+    if s.diy {
+        // upload button
+        let up = Rect::from_min_size(
+            Pos2::new(rect.right() + 12.0, rect.top()),
+            Vec2::new(SEARCH_H, SEARCH_H),
+        );
+        s.hot_rects.push(up);
+        let up_resp = interact(ui, up, "upload", Sense::click());
+        let up_h = hover_amount(ui, &up_resp);
+        glass(s, up, 22.0, [0.0, 0.0, 0.0, 0.10 * mix], 1.8, 1.16, mix, 0.0, mix);
+        painter.rect_filled(
+            up,
+            corner(22),
+            Color32::from_rgba_unmultiplied(4, 6, 9, (40.0 * mix) as u8),
+        );
+        if up_h > 0.005 {
+            painter.rect_filled(up, corner(22), white_a((10.0 * up_h) as u8));
+        }
+        if up_resp.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        let uc = up.center();
+        painter.line_segment([uc + Vec2::new(0.0, 7.0), uc + Vec2::new(0.0, -6.0)], Stroke::new(1.4, white_a(160)));
+        painter.line_segment([uc + Vec2::new(-4.5, -1.5), uc + Vec2::new(0.0, -6.0)], Stroke::new(1.4, white_a(160)));
+        painter.line_segment([uc + Vec2::new(4.5, -1.5), uc + Vec2::new(0.0, -6.0)], Stroke::new(1.4, white_a(160)));
+        painter.line_segment([uc + Vec2::new(-8.0, 5.0), uc + Vec2::new(8.0, 5.0)], Stroke::new(1.2, white_a(90)));
+        if up_resp.clicked() {
+            s.upload_open = !s.upload_open;
+        }
     }
 
     // Original simple mode hides the source tabs entirely
-    // (`body.simple-mode #search-mode-tabs { display:none }`).
-    if s.diy && (s.search_focus || s.search_results) {
+    // (`body.simple-mode #search-mode-tabs { display:none }`); on the empty
+    // home the tabs stay hidden until a search has results
+    // (`body.empty-home-active.diy-mode #search-area:not(.has-results)
+    // #search-mode-tabs`, `index.css:1895`).
+    let tabs_visible = s.diy && !s.immersive && (!s.home || s.search_results);
+    if tabs_visible {
         let modes = search_modes();
-        let tab_w = 54.0;
-        let gap = 6.0;
-        let total = tab_w * modes.len() as f32 + gap * (modes.len() - 1) as f32;
-        let mut x = rect.center().x - total * 0.5;
-        let y = rect.bottom() + 9.0;
+        // `.search-mode-tabs button`: height 24, padding 0 12, 10.5px/650,
+        // letter-spacing .7 (`index.css:1870`); the container is a 3px padded
+        // pill (`1856`).
+        let pad = 12.0;
+        let font = FontId::proportional(10.5);
+        let widths: Vec<f32> = modes
+            .iter()
+            .map(|m| {
+                (painter.layout_no_wrap(m.to_string(), font.clone(), ink()).size().x + pad * 2.0)
+                    .max(30.0)
+            })
+            .collect();
+        let gap = 4.0;
+        let inner: f32 = widths.iter().sum::<f32>() + gap * (modes.len() - 1) as f32;
+        let track = Rect::from_min_size(
+            Pos2::new(rect.center().x - inner * 0.5 - 3.0, rect.bottom() + 8.0),
+            Vec2::new(inner + 6.0, 30.0),
+        );
+        s.hot_rects.push(track);
+        painter.rect_filled(track, corner(15), Color32::from_rgba_unmultiplied(255, 255, 255, (0.045 * 255.0 * mix) as u8));
+        painter.rect_stroke(
+            track,
+            corner(15),
+            Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 255, 255, (0.12 * 255.0 * mix) as u8)),
+            StrokeKind::Inside,
+        );
+        let mut x = track.left() + 3.0;
         for (i, mode) in modes.iter().enumerate() {
-            let r = Rect::from_min_size(Pos2::new(x, y), Vec2::new(tab_w, 24.0));
-            // `.search-mode-tabs button`: `--saved-button-glass-bg` under the
-            // 118/108/100-scale pill filter, i.e. a gentler lens than the bar.
-            glass(
-                s,
-                r,
-                9.0,
-                [0.0, 0.0, 0.0, 0.10 * mix],
-                1.8,
-                1.16,
-                0.55 * mix,
-                0.0,
-                mix,
-            );
-            if pill(ui, painter, r, mode, &format!("search-mode-{i}"), s.search_mode == i, true).clicked() {
+            let r = Rect::from_min_size(Pos2::new(x, track.top() + 3.0), Vec2::new(widths[i], 24.0));
+            x += widths[i] + gap;
+            let active = s.search_mode == i;
+            let resp = interact(ui, r, &format!("search-mode-{i}"), Sense::click());
+            let h = hover_amount(ui, &resp);
+            if resp.hovered() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            }
+            if active {
+                painter.rect_filled(r, corner(12), Color32::from_rgba_unmultiplied(0, 245, 212, (0.11 * 255.0) as u8));
+                painter.rect_stroke(
+                    r,
+                    corner(12),
+                    Stroke::new(1.0, Color32::from_rgba_unmultiplied(0, 245, 212, (0.22 * 255.0) as u8)),
+                    StrokeKind::Inside,
+                );
+            } else if h > 0.005 {
+                painter.rect_filled(r, corner(12), white_a((10.0 * h) as u8));
+            }
+            let col = if active {
+                Color32::from_rgb(234, 255, 251)
+            } else {
+                lerp_color(Color32::from_rgba_unmultiplied(255, 255, 255, 107), white_a(199), h)
+            };
+            text_c(painter, r.center(), mode, 10.5, col);
+            if resp.clicked() {
                 s.search_mode = i;
             }
-            x += tab_w + gap;
         }
     }
 
@@ -1805,6 +2009,152 @@ fn draw_search(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, full
     } else if s.search_focus && s.search.trim().is_empty() && !s.search_history.is_empty() {
         // Empty focused box: the recent queries (`renderSearchHistory`).
         draw_search_history(ui, painter, s, rect);
+    }
+
+    // `#upload-panel` sits above the results sheet (z-index 8) and closes on
+    // any outside click (`toggleUploadPanel`).
+    if s.upload_open {
+        draw_upload_panel(ui, painter, s, rect, mix);
+    }
+}
+
+/// `#upload-panel`: 232px, padding 9, radius 14, a 10px diamond notch pointing
+/// at the upload button, three `.upload-choice` rows (min-height 42, radius
+/// 10, icon 18 + strong 12px + small 10px) (`index.css:3585-3680`).
+fn draw_upload_panel(
+    ui: &mut egui::Ui,
+    painter: &egui::Painter,
+    s: &mut UiState,
+    search: Rect,
+    mix: f32,
+) {
+    let anim = ui.ctx().animate_bool_with_time_and_easing(
+        egui::Id::new(("mineradio", "upload-panel-anim")),
+        true,
+        0.18,
+        anim::ease_out_cubic,
+    );
+    let w = 232.0f32.min(search.width() + SEARCH_H + 12.0);
+    let h = 9.0 * 2.0 + 42.0 * 3.0 + 7.0 * 2.0;
+    let rect = Rect::from_min_size(
+        Pos2::new(search.right() + SEARCH_H + 12.0 - w, search.bottom() + 56.0 - 8.0 * (1.0 - anim)),
+        Vec2::new(w, h),
+    );
+    s.hot_rects.push(rect);
+    let p = &painter_alpha(painter, anim * mix);
+    if outside_click(ui, search.union(rect), rect, "upload-panel") {
+        s.upload_open = false;
+    }
+    // Notch.
+    let notch = Rect::from_center_size(
+        Pos2::new(rect.right() - 27.0, rect.top()),
+        Vec2::splat(10.0),
+    );
+    let mut notch_pts = vec![
+        notch.center_top(),
+        Pos2::new(notch.right(), notch.center().y),
+        notch.center_bottom(),
+        Pos2::new(notch.left(), notch.center().y),
+    ];
+    notch_pts.rotate_left(0);
+    painter.add(egui::Shape::convex_polygon(
+        notch_pts,
+        Color32::from_rgba_unmultiplied(20, 22, 27, 240),
+        Stroke::new(1.0, white_a(26)),
+    ));
+    // Panel surface: 150° gradient over blur(26px) saturate(1.12).
+    glass(
+        s,
+        rect,
+        14.0,
+        [0.055, 0.06, 0.07, 0.90],
+        1.12,
+        1.0,
+        0.5,
+        26.0,
+        anim * mix,
+    );
+    p.rect_filled(rect, corner(14), Color32::from_rgba_unmultiplied(14, 16, 20, 226));
+    p.rect_stroke(rect, corner(14), Stroke::new(1.0, white_a(26)), StrokeKind::Inside);
+
+    let rows = [
+        ("封面图片", "给当前歌曲换封面"),
+        ("单曲文件", "导入并立即播放"),
+        ("多曲文件夹", "批量导入到队列"),
+    ];
+    let mut y = rect.top() + 9.0;
+    for (i, (title, sub)) in rows.iter().enumerate() {
+        let r = Rect::from_min_size(Pos2::new(rect.left() + 9.0, y), Vec2::new(w - 18.0, 42.0));
+        y += 42.0 + 7.0;
+        let resp = interact(ui, r, &format!("upload-choice-{i}"), Sense::click());
+        let h = hover_amount(ui, &resp);
+        if resp.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        let r = r.translate(Vec2::new(0.0, -1.0 * h));
+        p.rect_filled(
+            r,
+            corner(10),
+            lerp_color(
+                Color32::from_rgba_unmultiplied(255, 255, 255, 10),
+                Color32::from_rgba_unmultiplied(0, 245, 212, 26),
+                h,
+            ),
+        );
+        p.rect_stroke(
+            r,
+            corner(10),
+            Stroke::new(1.0, lerp_color(white_a(19), Color32::from_rgba_unmultiplied(0, 245, 212, 87), h)),
+            StrokeKind::Inside,
+        );
+        // Row icon (18px), drawn with simple strokes per row.
+        let ic = Pos2::new(r.left() + 19.0, r.center().y);
+        let col = lerp_color(Color32::from_rgba_unmultiplied(255, 255, 255, 209), Color32::WHITE, h);
+        match i {
+            0 => {
+                p.rect_stroke(
+                    Rect::from_center_size(ic, Vec2::new(13.0, 11.0)),
+                    corner(2),
+                    Stroke::new(1.3, col),
+                    StrokeKind::Inside,
+                );
+                p.circle_filled(ic + Vec2::new(-3.0, -2.5), 1.1, col);
+                p.line_segment([ic + Vec2::new(-5.0, 4.5), ic + Vec2::new(4.5, -2.5)], Stroke::new(1.3, col));
+            }
+            1 => {
+                p.line_segment([ic + Vec2::new(-2.0, 5.0), ic + Vec2::new(-2.0, -4.0)], Stroke::new(1.3, col));
+                p.line_segment([ic + Vec2::new(-2.0, -4.0), ic + Vec2::new(5.0, -5.5)], Stroke::new(1.3, col));
+                p.circle_stroke(ic + Vec2::new(-4.5, 5.0), 2.4, Stroke::new(1.3, col));
+                p.circle_stroke(ic + Vec2::new(2.5, 3.5), 2.4, Stroke::new(1.3, col));
+            }
+            _ => {
+                p.rect_stroke(
+                    Rect::from_center_size(ic + Vec2::new(0.0, 1.0), Vec2::new(14.0, 10.0)),
+                    corner(2),
+                    Stroke::new(1.3, col),
+                    StrokeKind::Inside,
+                );
+                p.line_segment([ic + Vec2::new(-3.0, 1.0), ic + Vec2::new(3.0, 1.0)], Stroke::new(1.3, col));
+            }
+        }
+        text_l(
+            p,
+            Pos2::new(r.left() + 36.0, r.top() + 8.0),
+            *title,
+            12.0,
+            col,
+        );
+        text_l(
+            p,
+            Pos2::new(r.left() + 36.0, r.top() + 24.0),
+            *sub,
+            10.0,
+            Color32::from_rgba_unmultiplied(255, 255, 255, 112),
+        );
+        if resp.clicked() {
+            s.upload_open = false;
+            s.upload_choice_request = Some(i);
+        }
     }
 }
 
@@ -1895,11 +2245,11 @@ fn draw_search_results(
 ) {
     if s.search_loading {
         let rect = Rect::from_min_size(
-            Pos2::new(search.left(), search.bottom() + 42.0),
+            Pos2::new(search.left(), search.bottom() + 8.0),
             Vec2::new(search.width(), 58.0),
         )
         .translate(Vec2::new(0.0, 6.0 * (1.0 - anim_mix)));
-        panel(painter, rect, 18, Color32::from_rgba_unmultiplied(10, 12, 17, 238));
+        panel(painter, rect, 14, Color32::from_rgba_unmultiplied(12, 12, 18, 140));
         text_c(painter, rect.center(), "正在搜索…", 12.0, muted());
         return;
     }
@@ -1907,36 +2257,49 @@ fn draw_search_results(
     // Real provider results only: the demo queue is never presented as search
     // results (that made every query look like a fake preset list).
     let matches: Vec<usize> = (0..s.search_tracks.len()).collect();
-    // Up to 10 rows in a scrolling list sized to the viewport.
-    let rows = matches.len().max(1).min(10);
+    // `#search-results { margin-top: 8px; max-height: 360px; overflow-y:auto }`
+    // (`index.css:1899`); simple mode raises the cap to
+    // `min(420px, 100vh - 210px)` (`2269`).
+    let max_h = if s.diy {
+        SEARCH_RESULTS_MAX_H
+    } else {
+        SEARCH_RESULTS_MAX_H_SIMPLE
+    };
+    let content_h = matches.len().max(1) as f32 * SEARCH_ROW_H;
     let rect = Rect::from_min_size(
-        Pos2::new(search.left(), search.bottom() + 42.0),
-        Vec2::new(search.width(), 18.0 + rows as f32 * 54.0),
+        Pos2::new(search.left(), search.bottom() + 8.0),
+        Vec2::new(search.width(), content_h.min(max_h)),
     )
     .translate(Vec2::new(0.0, 6.0 * (1.0 - anim_mix)));
-    // `#search-results.show`: 34px blur, saturate 1.34, brightness 1.08 over a
-    // 145° white-to-black gradient wash. The glass can only refract the 3D
-    // stage, so when the home dashboard (egui-drawn) sits behind the sheet the
-    // sheet falls back to its own near-opaque fill instead of showing an
-    // unrelated refraction.
+    // `#search-results`: `rgba(12,12,18,.55)` over `blur(40px) saturate(1.4)`,
+    // radius 14, hairline white border (`index.css:1899-1916`). The glass can
+    // only refract the 3D stage, so when the home dashboard (egui-drawn) sits
+    // behind the sheet the sheet falls back to its own near-opaque fill
+    // instead of showing an unrelated refraction.
     let over_dashboard = s.home_mix.value() > 0.5;
     if !over_dashboard {
         glass(
             s,
             rect,
-            18.0,
-            [0.045, 0.05, 0.06, 0.68 * anim_mix],
-            1.34,
-            1.08,
+            14.0,
+            [0.047, 0.047, 0.07, 0.55 * anim_mix],
+            1.4,
+            1.0,
             0.5 * anim_mix,
-            34.0,
+            40.0,
             anim_mix,
         );
     }
     painter.rect_filled(
         rect,
-        corner(18),
-        Color32::from_rgba_unmultiplied(10, 12, 17, if over_dashboard { 238 } else { 96 }),
+        corner(14),
+        Color32::from_rgba_unmultiplied(12, 12, 18, if over_dashboard { 150 } else { 60 }),
+    );
+    painter.rect_stroke(
+        rect,
+        corner(14),
+        Stroke::new(1.0, white_a((15.0 * anim_mix) as u8)),
+        StrokeKind::Inside,
     );
     if matches.is_empty() {
         let hint = if s.search_done {
@@ -1946,7 +2309,8 @@ fn draw_search_results(
         } else {
             "按回车搜索"
         };
-        text_c(painter, rect.center(), hint, 12.0, muted());
+        // `.search-empty { padding:16px; 12px; rgba(255,255,255,.42) }`.
+        text_c(painter, rect.center(), hint, 12.0, Color32::from_rgba_unmultiplied(255, 255, 255, 107));
         return;
     }
     // Results (re)appear / change → restart the stagger (original
@@ -1957,7 +2321,8 @@ fn draw_search_results(
     }
     // Scroll wheel moves the window over the full result list.
     let total = matches.len();
-    let max_scroll = total.saturating_sub(rows) as f32;
+    let visible = (rect.height() / SEARCH_ROW_H).floor().max(1.0);
+    let max_scroll = (total as f32 - visible).max(0.0);
     if rect.contains(ui.input(|i| i.pointer.hover_pos()).unwrap_or(Pos2::new(-1.0, -1.0))) {
         let dy = ui.input(|i| i.smooth_scroll_delta.y);
         if dy.abs() > 0.01 {
@@ -1977,11 +2342,15 @@ fn draw_search_results(
     s.search_scroll = s.search_scroll.clamp(0.0, max_scroll);
     let start = s.search_scroll.floor() as usize;
     let frac = s.search_scroll - start as f32;
-    let mut y = rect.top() + 12.0 - frac * 54.0;
-    for idx in matches.into_iter().skip(start).take(rows + 1) {
-        let row = Rect::from_min_size(Pos2::new(rect.left() + 8.0, y), Vec2::new(rect.width() - 16.0, 50.0));
-        if row.top() < rect.top() + 4.0 || row.bottom() > rect.bottom() - 4.0 {
-            y += 54.0;
+    let rows = visible.ceil() as usize + 1;
+    let mut y = rect.top() - frac * SEARCH_ROW_H;
+    for idx in matches.into_iter().skip(start).take(rows) {
+        let row = Rect::from_min_size(
+            Pos2::new(rect.left(), y),
+            Vec2::new(rect.width(), SEARCH_ROW_H),
+        );
+        if row.bottom() <= rect.top() + 0.5 || row.top() >= rect.bottom() - 0.5 {
+            y += SEARCH_ROW_H;
             continue;
         }
         // Stagger: row i starts 12 ms after its predecessor, slides 6px up
@@ -1992,33 +2361,45 @@ fn draw_search_results(
         let stagger = anim::ease_out_cubic(t);
         let row = row.translate(Vec2::new(0.0, 6.0 * (1.0 - stagger)));
         let resp = interact(ui, row, &format!("search-row-{idx}"), Sense::click());
-        let rh = hover_anim(ui, &resp, HOVER_ROW_S);
-        if rh > 0.005 {
-            painter.rect_filled(row, corner(12), white_a((12.0 * rh) as u8));
+        let rh = hover_amount(ui, &resp);
+        // `.search-result { background: rgba(255,255,255,.026); border-bottom:
+        // 1px solid rgba(255,255,255,.055) }`, hover `rgba(accent,.075)`
+        // (`index.css:16183-16191`).
+        painter.rect_filled(row, 0.0, white_a((7.0 + 12.0 * rh) as u8));
+        if idx + 1 < total {
+            painter.line_segment(
+                [row.left_bottom(), row.right_bottom()],
+                Stroke::new(1.0, white_a(14)),
+            );
         }
         if resp.hovered() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         }
         let track = s.search_tracks[idx].clone();
-        let art = Rect::from_min_size(Pos2::new(row.left() + 6.0, row.center().y - 20.0), Vec2::splat(40.0));
+        // `.search-result { padding:10px 16px; gap:12px }` around a 40px
+        // radius-6 cover (`index.css:1992-2016`).
+        let art = Rect::from_min_size(
+            Pos2::new(row.left() + 16.0, row.center().y - 20.0),
+            Vec2::splat(40.0),
+        );
         track_art(ui, painter, s, art, &track, 6);
         text_l(
             painter,
-            Pos2::new(art.right() + 10.0, row.center().y - 8.0),
-            truncate(&track.title, row.width() - 150.0, 13.0),
+            Pos2::new(art.right() + 12.0, row.center().y - 13.0),
+            truncate(&track.title, row.width() - 190.0, 13.0),
             13.0,
-            ink(),
+            Color32::from_rgba_unmultiplied(255, 255, 255, 235),
         );
         text_l(
             painter,
-            Pos2::new(art.right() + 10.0, row.center().y + 10.0),
-            &track.artist,
+            Pos2::new(art.right() + 12.0, row.center().y + 3.0),
+            truncate(&track.artist, row.width() - 190.0, 11.0),
             11.0,
-            muted(),
+            Color32::from_rgba_unmultiplied(255, 255, 255, 89),
         );
         text_r(
             painter,
-            Pos2::new(row.right() - 12.0, row.center().y),
+            Pos2::new(row.right() - 16.0, row.center().y),
             track.source,
             10.0,
             source_color(track.source),
@@ -2027,7 +2408,7 @@ fn draw_search_results(
             s.search_results = false;
             s.play_request = Some(idx);
         }
-        y += 54.0;
+        y += SEARCH_ROW_H;
     }
 }
 
@@ -2039,29 +2420,54 @@ fn draw_top_right(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, f
     if s.immersive {
         return;
     }
-    let top = full.top() + TITLEBAR_H + 14.0;
+    // `body.desktop-shell #top-right { top:58px; right:24px }` (`index.css:729`);
+    // `#user-btn` min-width 58, height 44, radius 24, padding `0 16px`, gap 8,
+    // 12px (`3775`); `#home-btn` is a 44px circle with a mint border that
+    // turns pink while the home dashboard is active (`3853-3868`).
+    let top = full.top() + 58.0;
     let right = full.right() - 24.0;
-    let user = Rect::from_min_size(Pos2::new(right - 128.0, top), Vec2::new(128.0, 38.0));
-    let home = Rect::from_min_size(Pos2::new(user.left() - 48.0, top), Vec2::new(38.0, 38.0));
+    let user_h_px = 44.0;
+    let user = Rect::from_min_size(
+        Pos2::new(right - 128.0, top),
+        Vec2::new(128.0, user_h_px),
+    );
+    let home = Rect::from_min_size(
+        Pos2::new(user.left() - 54.0, top),
+        Vec2::new(44.0, user_h_px),
+    );
     s.hot_rects.push(user);
     s.hot_rects.push(home);
 
     let home_resp = interact(ui, home, "go-home", Sense::click());
     let home_h = hover_amount(ui, &home_resp);
-    painter.circle_filled(home.center(), 19.0, Color32::from_rgba_unmultiplied(8, 10, 13, 180));
-    painter.circle_stroke(home.center(), 19.0, Stroke::new(1.0, white_a(28)));
-    if home_h > 0.005 {
-        painter.circle_filled(home.center(), 19.0, white_a((16.0 * home_h) as u8));
+    let home_active = s.home;
+    painter.circle_filled(home.center(), 22.0, Color32::from_rgba_unmultiplied(8, 10, 13, 180));
+    painter.circle_stroke(
+        home.center(),
+        22.0,
+        Stroke::new(
+            1.0,
+            if home_active {
+                Color32::from_rgba_unmultiplied(255, 83, 103, 92)
+            } else {
+                Color32::from_rgba_unmultiplied(0, 245, 212, 77)
+            },
+        ),
+    );
+    if home_active {
+        painter.circle_filled(home.center(), 22.0, Color32::from_rgba_unmultiplied(255, 83, 103, 28));
+    } else if home_h > 0.005 {
+        painter.circle_filled(home.center(), 22.0, Color32::from_rgba_unmultiplied(0, 245, 212, (19.0 * home_h) as u8));
     }
     if home_resp.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
     let c = home.center();
-    painter.line_segment([c + Vec2::new(-7.0, -1.0), c + Vec2::new(0.0, -8.0)], Stroke::new(1.3, white_a(170)));
-    painter.line_segment([c + Vec2::new(0.0, -8.0), c + Vec2::new(7.0, -1.0)], Stroke::new(1.3, white_a(170)));
-    painter.line_segment([c + Vec2::new(-5.0, 0.0), c + Vec2::new(-5.0, 7.0)], Stroke::new(1.3, white_a(170)));
-    painter.line_segment([c + Vec2::new(5.0, 0.0), c + Vec2::new(5.0, 7.0)], Stroke::new(1.3, white_a(170)));
-    painter.line_segment([c + Vec2::new(-5.0, 7.0), c + Vec2::new(5.0, 7.0)], Stroke::new(1.3, white_a(170)));
+    painter.line_segment([c + Vec2::new(-8.0, -1.0), c + Vec2::new(0.0, -9.0)], Stroke::new(1.3, white_a(170)));
+    painter.line_segment([c + Vec2::new(0.0, -9.0), c + Vec2::new(8.0, -1.0)], Stroke::new(1.3, white_a(170)));
+    painter.line_segment([c + Vec2::new(-5.5, 0.0), c + Vec2::new(-5.5, 8.0)], Stroke::new(1.3, white_a(170)));
+    painter.line_segment([c + Vec2::new(5.5, 0.0), c + Vec2::new(5.5, 8.0)], Stroke::new(1.3, white_a(170)));
+    painter.line_segment([c + Vec2::new(-5.5, 8.0), c + Vec2::new(5.5, 8.0)], Stroke::new(1.3, white_a(170)));
     if home_resp.clicked() {
         // Toggle: home icon shows the dashboard, a second click returns to
         // the player stage (playback keeps running).
@@ -2076,7 +2482,7 @@ fn draw_top_right(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, f
     glass(
         s,
         user,
-        19.0,
+        24.0,
         [0.0, 0.0, 0.0, 0.10],
         1.0,
         1.06,
@@ -2084,10 +2490,10 @@ fn draw_top_right(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, f
         0.0,
         1.0,
     );
-    painter.rect_filled(user, corner(19), Color32::from_rgba_unmultiplied(8, 10, 13, 40));
-    painter.rect_stroke(user, corner(19), Stroke::new(1.0, white_a(26)), StrokeKind::Inside);
+    painter.rect_filled(user, corner(24), Color32::from_rgba_unmultiplied(8, 10, 13, 40));
+    painter.rect_stroke(user, corner(24), Stroke::new(1.0, white_a(26)), StrokeKind::Inside);
     if user_h > 0.005 {
-        painter.rect_filled(user, corner(19), white_a((12.0 * user_h) as u8));
+        painter.rect_filled(user, corner(24), white_a((12.0 * user_h) as u8));
     }
     if user_resp.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -2160,50 +2566,65 @@ fn draw_home(
     full: Rect,
     enabled: bool,
 ) {
+    // `#empty-home { top:158px; bottom:58px; width:min(1240px,100vw-72px) }`
+    // (`index.css:2314`); `body.desktop-shell` uses `132/46` (`3866`) and an
+    // active empty home with the controls visible grows its bottom to 126px
+    // (`18189`).
+    let (top_off, bot_off) = (132.0, 126.0);
     let cw = (full.width() - 72.0).min(1240.0);
-    let top = full.top() + HOME_TOP;
-    let bottom = full.bottom() - HOME_BOTTOM;
+    let top = full.top() + top_off;
+    let bottom = full.bottom() - bot_off;
     let container = Rect::from_min_size(
         Pos2::new(full.center().x - cw * 0.5, top),
         Vec2::new(cw, (bottom - top).max(240.0)),
     );
+
+    // `#empty-home .empty-home-shell`: `minmax(320px,.82fr) minmax(0,1.78fr)`,
+    // rows `auto minmax(0,1fr)`, gap 14 (`index.css:17398` overrides the
+    // earlier .94/1.06 split).
     let gap = 14.0;
-    // Original grid: minmax(320px,.82fr) | minmax(0,1.78fr).
-    let hero_w = (cw * 0.315).max(320.0);
+    let free = (cw - gap).max(0.0);
+    let hero_w = ((free * 0.82 / 2.6).max(320.0)).min(free * 0.5);
+    let right_w = free - hero_w;
     let hero = Rect::from_min_size(container.min, Vec2::new(hero_w, container.height()));
     let right_x = hero.right() + gap;
-    let right_w = container.right() - right_x;
-
     draw_home_hero(ui, painter, s, hero, enabled);
-    let row_h = (container.height() - gap * 3.0) / 4.0;
-    let card_w = (right_w - gap * 3.0) / 4.0;
+
+    // `.home-quick-grid`: `minmax(320px,1.75fr) repeat(3,minmax(145px,1fr))`,
+    // gap 13; featured min-height 176, quick cards 158
+    // (`index.css:17539-17572`).
+    let qgap = 13.0;
+    let q_free = right_w - qgap * 3.0;
+    let featured_w = (q_free * 1.75 / 4.75).max(320.0).min(q_free);
+    let quick_w = (q_free - featured_w) / 3.0;
+    let quick_h = 176.0f32.min(container.height() * 0.28).max(120.0);
+
     let labels = ["CONTINUE", "LIBRARY", "DAILY MIX", "RECENT"];
-    let titles = ["开始听歌", "音乐库", "每日推荐", "最近播放"];
+    let titles = ["继续播放", "音乐库", "每日推荐", "最近播放"];
     let subs = [
-        "从音乐库或每日推荐开始",
-        "歌单 · 本地音乐",
-        "使用当前 Mineradio",
+        "从当前队列或最近播放继续",
+        "歌单、本地音乐和已登录平台",
+        "使用当前 Mineradio 推荐数据",
         "播放过的歌曲会出现在这里",
     ];
     let hues = [0.46, 0.62, 0.74, 0.90];
+    let mut x = right_x;
     for i in 0..4 {
-        let r = Rect::from_min_size(
-            Pos2::new(right_x + i as f32 * (card_w + gap), container.top()),
-            Vec2::new(card_w, row_h),
-        );
+        let w = if i == 0 { featured_w } else { quick_w };
+        let r = Rect::from_min_size(Pos2::new(x, container.top()), Vec2::new(w, quick_h));
+        x += w + qgap;
         let resp = interact_enabled(ui, r, &format!("home-card-{i}"), Sense::click(), enabled);
         let hover = hover_anim(ui, &resp, HOVER_CARD_S);
         if resp.hovered() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         }
-        // Cards float on a 7.4 s cycle (original `home-card-float`, delays
-        // -1.4/-2.6/-3.8 s) and lift 3px on hover, which freezes the float.
+        // `home-card-float`: 7.4 s cycle, -2px, delays -1.4/-2.6/-3.8 s; the
+        // float freezes while hovered (`index.css:2832`).
         let float = if hover > 0.05 {
             0.0
         } else {
-            let phase = s.now as f32 * (std::f32::consts::TAU / 7.4)
-                - i as f32 * (std::f32::consts::TAU / 7.4) * 1.4;
-            phase.sin() * 2.4
+            let phase = s.now as f32 * (std::f32::consts::TAU / 7.4) - i as f32 * 1.2;
+            phase.sin() * 2.0
         };
         let draw_rect = lift_scale(
             r.translate(Vec2::new(0.0, float)),
@@ -2255,26 +2676,57 @@ fn draw_home(
         }
     }
 
-    let y2 = container.top() + row_h + gap;
-    let listen_w = right_w * 0.62 - gap * 0.5;
-    let listen = Rect::from_min_size(Pos2::new(right_x, y2), Vec2::new(listen_w, row_h));
+    // `.home-insight-rail`: grid row 2, padding-top 14 (`index.css:17622`).
+    let rail = Rect::from_min_size(
+        Pos2::new(right_x, container.top() + quick_h + gap + 14.0),
+        Vec2::new(right_w, (container.bottom() - (container.top() + quick_h + gap + 14.0)).max(0.0)),
+    );
+    // `.home-insight-dock`: `minmax(0,1.12fr) minmax(280px,.88fr)`, gap 13,
+    // min-height 132 (`index.css:17622`).
+    let dgap = 13.0;
+    let d_free = rail.width() - dgap;
+    let listen_w = if d_free >= 280.0 + 200.0 {
+        (d_free * 1.12 / 2.0).max(0.0)
+    } else {
+        d_free * 0.56
+    };
+    let next_w = d_free - listen_w;
+    // Cards keep their min-heights (132/104/94); the rail scrolls when the
+    // window is short instead of stretching the rows.
+    let card_h = 132.0f32.min(rail.height()).max(0.0);
+    let listen = Rect::from_min_size(rail.min, Vec2::new(listen_w, card_h));
     draw_listening_card(ui, painter, s, listen, enabled);
     let next = Rect::from_min_size(
-        Pos2::new(right_x + listen_w + gap, y2),
-        Vec2::new(right_w - listen_w - gap, row_h),
+        Pos2::new(rail.left() + listen_w + dgap, rail.top()),
+        Vec2::new(next_w, card_h),
     );
     draw_next_card(ui, painter, s, next, enabled);
 
-    let y3 = y2 + row_h + gap;
-    let foryou = Rect::from_min_size(Pos2::new(right_x, y3), Vec2::new(right_w, row_h));
-    draw_for_you(ui, painter, s, foryou, enabled);
+    // `.home-discovery-strip`: spans both dock columns, min-height 104
+    // (`index.css:17927`).
+    let strip_h = 104.0f32.min((rail.bottom() - (rail.top() + card_h + dgap)).max(0.0));
+    if strip_h > 40.0 {
+        let strip = Rect::from_min_size(
+            Pos2::new(rail.left(), rail.top() + card_h + dgap),
+            Vec2::new(rail.width(), strip_h),
+        );
+        draw_for_you(ui, painter, s, strip, enabled);
+    }
 
-    let y4 = y3 + row_h + gap;
-    let half = (right_w - gap) * 0.5;
-    let discover = Rect::from_min_size(Pos2::new(right_x, y4), Vec2::new(half, row_h));
-    let picks = Rect::from_min_size(Pos2::new(right_x + half + gap, y4), Vec2::new(half, row_h));
-    draw_entry_card(ui, painter, s, discover, "DISCOVER · 音乐发现", "平台热歌与个人偏好", "打开平台推荐中心", 81, enabled);
-    draw_entry_card(ui, painter, s, picks, "PLATFORM PICKS · 平台推荐", "推荐电台 / 歌单", "读取每日歌曲、推荐歌单", 98, enabled);
+    // Two `.home-ranking-entry` bars (min-height 94, `16px 18px`, 3-column
+    // grid `1fr auto 30px`) (`index.css:17795`).
+    let entries_y = rail.top() + card_h + dgap + strip_h + dgap;
+    let entry_h = 94.0f32.min((rail.bottom() - entries_y).max(0.0));
+    if entry_h > 60.0 {
+        let half = (rail.width() - dgap) * 0.5;
+        let discover = Rect::from_min_size(Pos2::new(rail.left(), entries_y), Vec2::new(half, entry_h));
+        let picks = Rect::from_min_size(
+            Pos2::new(rail.left() + half + dgap, entries_y),
+            Vec2::new(half, entry_h),
+        );
+        draw_entry_card(ui, painter, s, discover, "DISCOVER · 音乐发现", "平台热歌与个人偏好", "打开平台推荐中心；没有可信推荐接口时会明确留空", 81, enabled);
+        draw_entry_card(ui, painter, s, picks, "PLATFORM PICKS · 平台推荐", "推荐电台 / 歌单", "读取每日歌曲、推荐歌单与推荐 Feed，不用关键词搜索", 98, enabled);
+    }
 }
 
 fn draw_home_hero(
@@ -2284,39 +2736,69 @@ fn draw_home_hero(
     rect: Rect,
     enabled: bool,
 ) {
-    // `.home-hero`: gradient over `blur(30px) saturate(1.16)`.
+    // `.home-hero`: gradient `rgba(33,29,34,.64) → rgba(9,10,14,.76) →
+    // rgba(17,20,25,.70)` over `blur(30px) saturate(1.16)`, radius 28,
+    // padding 28 (`index.css:2357`).
     let mix = s.home_mix.value();
     glass(
         s,
         rect,
         28.0,
-        [0.06, 0.055, 0.06, 0.68],
+        [0.10, 0.09, 0.10, 0.70],
         1.16,
         1.0,
         0.5,
         30.0,
         mix,
     );
-    panel(painter, rect, 28, Color32::from_rgba_unmultiplied(12, 14, 19, 60));
-    // subtle vertical light + grid lines
+    panel(painter, rect, 28, Color32::from_rgba_unmultiplied(9, 10, 14, 120));
+    // `.daily-review-card`: two radial accents over a 160° dark gradient
+    // (`index.css:17416`).
     for i in 0..10 {
-        let x = rect.left() + rect.width() * (i as f32 / 9.0);
-        painter.line_segment(
-            [Pos2::new(x, rect.top()), Pos2::new(x, rect.bottom())],
-            Stroke::new(1.0, white_a(4)),
+        let t = i as f32 / 9.0;
+        painter.circle_filled(
+            Pos2::new(rect.left() + rect.width() * 0.20, rect.top() + rect.height() * 0.12),
+            rect.width() * 0.52 * (1.0 - t),
+            Color32::from_rgba_unmultiplied(0, 245, 212, (3.0 * (1.0 - t)) as u8),
         );
     }
     for i in 0..8 {
-        let y = rect.top() + rect.height() * (i as f32 / 7.0);
-        painter.line_segment(
-            [Pos2::new(rect.left(), y), Pos2::new(rect.right(), y)],
-            Stroke::new(1.0, white_a(4)),
+        let t = i as f32 / 7.0;
+        painter.circle_filled(
+            Pos2::new(rect.right() - rect.width() * 0.04, rect.top() + rect.height() * 0.04),
+            rect.width() * 0.36 * (1.0 - t),
+            Color32::from_rgba_unmultiplied(76, 100, 255, (17.0 * (1.0 - t)) as u8),
         );
     }
-    painter.rect_filled(
-        Rect::from_min_size(rect.min, Vec2::new(rect.width(), 3.0)),
-        corner(2),
-        Color32::from_rgba_unmultiplied(0, 245, 212, 150),
+    // `::before`: repeating 42px vertical grid + bottom darkening
+    // (`index.css:17441`).
+    let mut x = rect.left();
+    while x < rect.right() {
+        painter.line_segment(
+            [Pos2::new(x, rect.top()), Pos2::new(x, rect.bottom())],
+            Stroke::new(1.0, white_a(6)),
+        );
+        x += 42.0;
+    }
+    for i in 0..14 {
+        let t = i as f32 / 13.0;
+        let y = rect.bottom() - (rect.height() * 0.55) * t;
+        painter.line_segment(
+            [Pos2::new(rect.left(), y), Pos2::new(rect.right(), y)],
+            Stroke::new(2.0, black_a((2.0 + 3.0 * t) as u8)),
+        );
+    }
+    // `::after`: bottom accent hairline 28px in from each side
+    // (`index.css:2380`).
+    painter.line_segment(
+        [
+            Pos2::new(rect.left() + 28.0, rect.bottom() - 22.0),
+            Pos2::new(rect.right() - 28.0, rect.bottom() - 22.0),
+        ],
+        Stroke::new(
+            1.0,
+            Color32::from_rgba_unmultiplied(0, 245, 212, 132),
+        ),
     );
 
     let (date, time, _day, quote_idx) = home_now();
@@ -2324,78 +2806,111 @@ fn draw_home_hero(
         let (content, tag) = QUOTES[(quote_idx + s.quote_index) % QUOTES.len()];
         (content.to_string(), tag.to_string())
     });
-    text_l(
-        painter,
-        Pos2::new(rect.left() + 28.0, rect.top() + 46.0),
-        date,
-        12.0,
-        white_a(170),
-    );
-    // Clock stays left of the cover (hero is narrow), 52px.
-    painter.text(
-        Pos2::new(rect.left() + 26.0, rect.top() + 84.0),
-        Align2::LEFT_TOP,
-        time,
-        FontId::proportional(52.0),
-        ink(),
-    );
-    // Current cover art, top-right of the hero. The quote starts below it so
-    // the two never overlap (the hero is narrow, ~1/3 of the window).
-    let cover_side = 150.0f32.min(rect.width() * 0.46);
-    // `home-visual-drift`: gentle 8.8 s vertical drift.
-    let drift = -4.0 * (0.5 + 0.5 * (s.now as f32 * std::f32::consts::TAU / 8.8).sin());
-    let cover = Rect::from_center_size(
-        Pos2::new(
-            rect.right() - cover_side * 0.5 - 26.0,
-            rect.top() + 104.0 + cover_side * 0.5 + drift,
-        ),
-        Vec2::splat(cover_side),
-    );
-    for i in 0..4 {
-        painter.rect_filled(
-            cover.expand(i as f32 * 4.0),
-            corner(18 + i as u8 * 2),
-            black_a(10),
-        );
-    }
-    if let Some(tex) = &s.cover_texture {
-        rounded_texture(ui, tex, cover, 18);
-        painter.rect_stroke(cover, corner(18), Stroke::new(1.0, white_a(30)), StrokeKind::Inside);
-    } else {
-        cover_art(painter, cover, s.active_track().hue, 18);
-    }
-
-    // Quote sits under the clock + cover, full hero width.
-    let quote_y = cover.bottom() + 22.0;
-    let wrap_w = (rect.width() - 56.0).max(180.0);
-    let galley = painter.layout(
+    // `.daily-review-card` is bottom-aligned: `justify-content: flex-end`,
+    // padding `clamp(24px, 3vw, 40px)`.
+    let pad = (rect.width() * 0.03).clamp(24.0, 40.0);
+    let wrap_w = (rect.width() - pad * 2.0).max(180.0);
+    // Measure the quote first so the whole stack can be bottom-anchored.
+    let quote_galley = painter.layout(
         format!("“{}”", q.0),
-        FontId::proportional(20.0),
+        FontId::proportional((rect.width() * 0.022).clamp(21.0, 34.0)),
         ink(),
         wrap_w,
     );
-    painter.galley(Pos2::new(rect.left() + 28.0, quote_y), galley, ink());
+    let quote_h = quote_galley.size().y;
+    let clock_size = (rect.width() * 0.05).clamp(42.0, 68.0);
+    let clock_h = clock_size * 1.0;
+    let date_h = 11.0 + 7.0;
+    let source_h = 12.0 + 12.0;
+    let actions_h = 32.0;
+    let stack = date_h + clock_h + 24.0 + quote_h + source_h + 24.0 + actions_h;
+    let mut y = (rect.bottom() - pad - stack).max(rect.top() + pad);
+
+    // `.daily-review-date`: 11px / 800 / ls .15em / `.62` uppercase.
     text_l(
         painter,
-        Pos2::new(rect.left() + 28.0, rect.bottom() - 94.0),
-        q.1,
+        Pos2::new(rect.left() + pad, y),
+        date.to_uppercase(),
         11.0,
-        muted(),
+        white_a(158),
     );
+    y += date_h;
+    // `.daily-review-time`: `clamp(42px, 5vw, 68px)` / 760.
+    painter.text(
+        Pos2::new(rect.left() + pad, y),
+        Align2::LEFT_TOP,
+        time,
+        FontId::proportional(clock_size),
+        ink(),
+    );
+    y += clock_h + 24.0;
+    // `.daily-review-quote`: `clamp(21px, 2.2vw, 34px)` / 760, line-height
+    // 1.36.
+    painter.galley(Pos2::new(rect.left() + pad, y), quote_galley, ink());
+    y += quote_h + 12.0;
+    // `.daily-review-source`: 12px / `.58`; the original prints "— Mineradio".
+    text_l(
+        painter,
+        Pos2::new(rect.left() + pad, y),
+        "— Mineradio",
+        12.0,
+        white_a(148),
+    );
+    y += source_h + 24.0;
 
-    let by = rect.bottom() - 58.0;
-    let b1 = Rect::from_min_size(Pos2::new(rect.left() + 28.0, by), Vec2::new(64.0, 30.0));
-    let b2 = Rect::from_min_size(Pos2::new(b1.right() + 8.0, by), Vec2::new(82.0, 30.0));
-    let b3 = Rect::from_min_size(Pos2::new(b2.right() + 8.0, by), Vec2::new(126.0, 30.0));
-    if pill(ui, painter, b1, "换一条", "quote-next", false, enabled).clicked() {
-        s.quote_index = (s.quote_index + 1) % QUOTES.len();
-    }
-    if pill(ui, painter, b2, "选择 MP4", "hero-mp4", false, enabled).clicked() {
-        s.toast("背景视频将在后续版本接入");
-    }
-    if pill(ui, painter, b3, "展开播放器控制台", "hero-console", false, enabled).clicked() {
-        s.home = false;
-        s.toast("播放器控制台已展开");
+    // `.daily-review-actions button`: h32, padding `0 12`, r999, border
+    // `.15`, bg `rgba(0,0,0,.26)`, 11px/700 (`index.css:17522`).
+    let mut bx = rect.left() + pad;
+    let actions = [
+        ("换一条", "quote-next", 0usize),
+        ("选择 MP4", "hero-mp4", 1),
+        ("展开播放器控制台", "hero-console", 2),
+    ];
+    for (label, id, idx) in actions {
+        let w = painter
+            .layout_no_wrap(label.to_string(), FontId::proportional(11.0), ink())
+            .size()
+            .x
+            + 24.0;
+        let r = Rect::from_min_size(Pos2::new(bx, y), Vec2::new(w, 32.0));
+        bx += w + 8.0;
+        let resp = interact_enabled(ui, r, id, Sense::click(), enabled);
+        let h = hover_amount(ui, &resp);
+        if resp.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        painter.rect_filled(
+            r,
+            corner(16),
+            lerp_color(
+                Color32::from_rgba_unmultiplied(0, 0, 0, 66),
+                Color32::from_rgba_unmultiplied(255, 255, 255, 31),
+                h,
+            ),
+        );
+        painter.rect_stroke(
+            r,
+            corner(16),
+            Stroke::new(1.0, white_a(38)),
+            StrokeKind::Inside,
+        );
+        text_c(
+            painter,
+            r.center(),
+            label,
+            11.0,
+            lerp_color(white_a(199), Color32::WHITE, h),
+        );
+        if resp.clicked() {
+            match idx {
+                0 => s.quote_index = (s.quote_index + 1) % QUOTES.len(),
+                1 => s.toast("背景视频将在后续版本接入"),
+                _ => {
+                    s.home = false;
+                    s.toast("播放器控制台已展开");
+                }
+            }
+        }
     }
 }
 
@@ -2413,13 +2928,17 @@ fn draw_home_card(
     art_track: Option<DemoTrack>,
 ) {
     let hover = hover.clamp(0.0, 1.0);
-    // `.home-card`: 142° gradient over `blur(24px) saturate(1.12)`.
+    let featured = variant == 0;
+    // `.home-card`: 142° gradient `rgba(18,21,26,.66) → rgba(8,9,13,.76)`
+    // over `blur(24px) saturate(1.12)`, radius 22, 1px accent-tinted border
+    // (`index.css:2739`); the quick grid overrides padding to 20 and the art
+    // to 126px (featured) / 70px (quick) (`17549-17599`).
     let mix = s.home_mix.value();
     glass(
         s,
         rect,
-        20.0,
-        [0.05, 0.055, 0.06, 0.70],
+        22.0,
+        [0.071, 0.082, 0.102, 0.70],
         1.12,
         1.0,
         0.4,
@@ -2427,47 +2946,74 @@ fn draw_home_card(
         mix,
     );
     let fill = lerp_color(
-        Color32::from_rgba_unmultiplied(12, 14, 19, 50),
-        Color32::from_rgba_unmultiplied(18, 21, 27, 70),
+        Color32::from_rgba_unmultiplied(13, 15, 20, 60),
+        Color32::from_rgba_unmultiplied(22, 26, 33, 80),
         hover,
     );
-    painter.rect_filled(rect, corner(20), fill);
+    painter.rect_filled(rect, corner(22), fill);
     painter.rect_stroke(
         rect,
-        corner(20),
-        Stroke::new(1.0, white_a((18.0 + 22.0 * hover) as u8)),
+        corner(22),
+        Stroke::new(1.0, white_a((20.0 + 22.0 * hover) as u8)),
         StrokeKind::Inside,
     );
-    let art_sz = (rect.height() * 0.50).clamp(54.0, 74.0);
+    // `::after`: a 38×70 skewed tone stripe at the right edge
+    // (`index.css:2792`).
+    let stripe = Rect::from_min_size(
+        Pos2::new(rect.right() - 30.0, rect.top() + 8.0),
+        Vec2::new(14.0, rect.height() - 16.0),
+    );
+    painter.add(egui::Shape::convex_polygon(
+        vec![
+            stripe.left_top() + Vec2::new(10.0, 0.0),
+            stripe.right_top(),
+            stripe.right_bottom(),
+            stripe.left_bottom() + Vec2::new(10.0, 0.0),
+        ],
+        Color32::from_rgba_unmultiplied(0, 245, 212, (7.0 + 8.0 * hover) as u8),
+        Stroke::NONE,
+    ));
+
+    let art_sz = if featured { 126.0 } else { 70.0 };
+    let art_rad = if featured { 26.0 } else { 18.0 };
+    let art_off = if featured { 20.0 } else { 14.0 };
     let art = Rect::from_min_size(
-        Pos2::new(rect.right() - art_sz - 10.0, rect.top() + 14.0),
+        Pos2::new(rect.right() - art_sz - art_off, rect.bottom() - art_sz - art_off),
         Vec2::splat(art_sz),
     );
     let has_art = art_track.is_some();
     match art_track {
-        Some(track) => track_art(ui, painter, s, art, &track, 24),
-        None => cover_art(painter, art, hue, 24),
+        Some(track) => track_art(ui, painter, s, art, art_rad as u8),
+        None => cover_art(painter, art, hue, art_rad as u8),
     }
     if variant == 2 && !has_art {
         painter.circle_filled(art.center(), art.width() * 0.18, white_a(120));
     }
-    text_l(painter, Pos2::new(rect.left() + 14.0, rect.top() + 18.0), label, 9.5, white_a(150));
-    let title = truncate(title, rect.width() - art.width() - 22.0, 17.5);
+    let pad = 20.0;
+    let text_w = (rect.width() - art_sz - art_off - pad - 8.0).max(60.0);
+    // `.home-card-label`: 9.5px, `.42` (`index.css:2775`).
+    text_l(painter, Pos2::new(rect.left() + pad, rect.top() + 18.0), label, 9.5, white_a(107));
+    let title_size = if featured { 24.0 } else { 18.0 };
+    let title_y = if featured { 40.0 } else { 40.0 };
     painter.text(
-        Pos2::new(rect.left() + 14.0, rect.top() + 38.0),
+        Pos2::new(rect.left() + pad, rect.top() + title_y),
         Align2::LEFT_TOP,
-        title,
-        FontId::proportional(17.5),
+        truncate(title, text_w, title_size),
+        FontId::proportional(title_size),
         ink(),
     );
-    painter.text(
-        Pos2::new(rect.left() + 14.0, rect.bottom() - 36.0),
-        Align2::LEFT_TOP,
-        truncate(sub, rect.width() - art.width() - 30.0, 10.5),
-        FontId::proportional(10.5),
+    // `.home-card-sub`: featured 12.5px / quick 10.5px, 2-line clamp
+    // (`index.css:17559-17586`).
+    let sub_size = if featured { 12.5 } else { 10.5 };
+    let sub_y = rect.top() + title_y + title_size + 12.0;
+    let galley = painter.layout(
+        sub.to_string(),
+        FontId::proportional(sub_size),
         muted(),
+        text_w,
     );
-    painter.rect_stroke(rect, corner(20), Stroke::new(1.0, white_a(8)), StrokeKind::Inside);
+    painter.galley(Pos2::new(rect.left() + pad, sub_y), galley, muted());
+    painter.rect_stroke(rect, corner(22), Stroke::new(1.0, white_a(8)), StrokeKind::Inside);
 }
 
 fn draw_listening_card(
@@ -2483,42 +3029,52 @@ fn draw_listening_card(
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
     let rect = lift_scale(rect, 2.0 * hover, 1.0 + 0.006 * hover);
+    // `.home-insight-card`: gradient `rgba(20,24,31,.62) → rgba(7,9,13,.72)`
+    // over `blur(25px) saturate(1.18)`, radius 22, border `.105`
+    // (`index.css:17630`).
     let mix = s.home_mix.value();
     glass(
         s,
         rect,
-        20.0,
-        [0.05, 0.055, 0.06, 0.70],
-        1.12,
+        22.0,
+        [0.078, 0.094, 0.122, 0.70],
+        1.18,
         1.0,
         0.4,
-        24.0,
+        25.0,
         mix,
     );
-    panel(painter, rect, 20, Color32::from_rgba_unmultiplied(12, 14, 19, 50));
-    if hover > 0.005 {
-        painter.rect_stroke(
-            rect,
-            corner(20),
-            Stroke::new(1.0, white_a((14.0 * hover) as u8)),
-            StrokeKind::Inside,
+    panel(painter, rect, 22, Color32::from_rgba_unmultiplied(7, 9, 13, 60));
+    painter.rect_stroke(rect, corner(22), Stroke::new(1.0, white_a(27)), StrokeKind::Inside);
+    // `::before`: radial mint accent at the top-left plus a soft 112° sweep
+    // (`index.css:17643`).
+    for i in 0..8 {
+        let t = i as f32 / 7.0;
+        painter.circle_filled(
+            Pos2::new(rect.left() + rect.width() * 0.04, rect.top()),
+            rect.width() * 0.42 * (1.0 - t),
+            Color32::from_rgba_unmultiplied(0, 245, 212, (2.0 * (1.0 - t)) as u8),
         );
     }
+    // `.home-listen-card { padding: 18px 20px }`, kicker 9.5/800/ls .18em.
+    let px = rect.left() + 20.0;
+    let py = rect.top() + 18.0;
     text_l(
         painter,
-        Pos2::new(rect.left() + 16.0, rect.top() + 20.0),
+        Pos2::new(px, py + 6.0),
         "LISTENING TODAY · 今日聆听",
-        10.0,
-        white_a(160),
+        9.5,
+        Color32::from_rgba_unmultiplied(0, 245, 212, 209),
     );
     text_r(
         painter,
-        Pos2::new(rect.right() - 16.0, rect.top() + 20.0),
+        Pos2::new(rect.right() - 20.0, py + 6.0),
         "查看偏好",
         10.0,
-        lerp_color(muted(), ink(), hover),
+        lerp_color(Color32::from_rgba_unmultiplied(255, 255, 255, 107), Color32::WHITE, hover),
     );
-    let col_w = (rect.width() - 32.0) / 3.0;
+    let inner_w = rect.width() - 40.0;
+    let col_w = (inner_w - 28.0) / 3.0;
     let minutes = s.listen_today_secs / 60;
     let artist = s
         .listen_last_artist
@@ -2554,21 +3110,33 @@ fn draw_listening_card(
             },
         ),
     ];
-    let col_w = (rect.width() - 32.0) / 3.0;
+    // `.home-listen-metrics`: 3 equal columns, gap 14, `margin-top:17px`; each
+    // column after the first gets a 14px left pad + hairline divider
+    // (`index.css:17688-17710`).
+    let metrics_x = rect.left() + 20.0;
+    let metrics_y = rect.top() + 47.0;
     for (i, (v, l)) in metrics.iter().enumerate() {
-        let x = rect.left() + 16.0 + i as f32 * col_w;
+        let x = metrics_x + i as f32 * (col_w + 14.0);
+        if i > 0 {
+            painter.line_segment(
+                [Pos2::new(x - 7.0, metrics_y), Pos2::new(x - 7.0, rect.bottom() - 18.0)],
+                Stroke::new(1.0, white_a(22)),
+            );
+        }
+        // `.home-listen-value`: 21px / 780, tabular numerals.
         painter.text(
-            Pos2::new(x, rect.top() + 48.0),
+            Pos2::new(x, metrics_y),
             Align2::LEFT_TOP,
             v,
-            FontId::proportional(20.0),
+            FontId::proportional(21.0),
             if i == 2 && s.listen_today_count == 0 {
-                muted()
+                white_a(148)
             } else {
-                ink()
+                Color32::from_rgba_unmultiplied(255, 255, 255, 245)
             },
         );
-        text_l(painter, Pos2::new(x, rect.top() + 78.0), *l, 9.5, muted());
+        // `.home-listen-label`: 10px / `.43`, margin-top 7.
+        text_l(painter, Pos2::new(x, metrics_y + 28.0), *l, 10.0, white_a(110));
     }
     if enabled && resp.clicked() {
         s.toast("听歌画像将在后续版本接入");
@@ -2587,47 +3155,65 @@ fn draw_next_card(
     if resp.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
-    let rect = lift_scale(rect, 2.5 * hover, 1.0 + 0.006 * hover);
+    let rect = lift_scale(rect, 2.0 * hover, 1.0 + 0.006 * hover);
     let mix = s.home_mix.value();
     glass(
         s,
         rect,
-        20.0,
-        [0.05, 0.055, 0.06, 0.70],
-        1.12,
+        22.0,
+        [0.078, 0.094, 0.122, 0.70],
+        1.18,
         1.0,
         0.4,
-        24.0,
+        25.0,
         mix,
     );
-    panel(painter, rect, 20, Color32::from_rgba_unmultiplied(12, 14, 19, 50));
+    panel(painter, rect, 22, Color32::from_rgba_unmultiplied(7, 9, 13, 60));
+    // `.home-next-card`: padding 16, grid `82px minmax(0,1fr) 28px`, gap 14
+    // (`index.css:17727`).
     let art = Rect::from_min_size(
-        Pos2::new(rect.left() + 16.0, rect.center().y - 30.0),
-        Vec2::splat(60.0),
+        Pos2::new(rect.left() + 16.0, rect.center().y - 41.0),
+        Vec2::splat(82.0),
     );
     let next = if s.queue.is_empty() {
         None
     } else {
         Some(s.queue[(s.active + 1) % s.queue.len()].clone())
     };
+    let copy_x = art.right() + 14.0;
+    let copy_w = (rect.right() - 28.0 - 14.0 - copy_x).max(60.0);
     match &next {
         Some(t) => {
             let t = t.clone();
-            track_art(ui, painter, s, art, &t, 14);
-            text_l(painter, Pos2::new(art.right() + 12.0, rect.top() + 22.0), "NEXT UP · 接下来播放", 9.5, white_a(150));
-            text_l(painter, Pos2::new(art.right() + 12.0, rect.top() + 44.0), truncate(&t.title, 190.0, 14.0), 14.0, ink());
-            text_l(painter, Pos2::new(art.right() + 12.0, rect.top() + 64.0), truncate(&t.artist, 190.0, 10.0), 10.0, muted());
+            track_art(ui, painter, s, art, &t, 19);
+            text_l(painter, Pos2::new(copy_x, rect.center().y - 34.0), "NEXT UP · 接下来播放", 9.5, Color32::from_rgba_unmultiplied(0, 245, 212, 209));
+            // `.home-next-title`: 17px / 760, margin-top 8.
+            painter.text(
+                Pos2::new(copy_x, rect.center().y - 18.0),
+                Align2::LEFT_TOP,
+                truncate(&t.title, copy_w, 17.0),
+                FontId::proportional(17.0),
+                Color32::from_rgba_unmultiplied(255, 255, 255, 245),
+            );
+            text_l(painter, Pos2::new(copy_x, rect.center().y + 10.0), truncate(&t.artist, copy_w, 10.5), 10.5, white_a(122));
         }
         None => {
-            cover_art(painter, art, 0.55, 14);
-            text_l(painter, Pos2::new(art.right() + 12.0, rect.top() + 22.0), "NEXT UP · 接下来播放", 9.5, white_a(150));
-            text_l(painter, Pos2::new(art.right() + 12.0, rect.top() + 44.0), "队列里还没有歌曲", 14.0, ink());
-            text_l(painter, Pos2::new(art.right() + 12.0, rect.top() + 64.0), "点击打开音乐库", 10.0, muted());
+            cover_art(painter, art, 0.55, 19);
+            text_l(painter, Pos2::new(copy_x, rect.center().y - 34.0), "NEXT UP · 接下来播放", 9.5, Color32::from_rgba_unmultiplied(0, 245, 212, 209));
+            painter.text(
+                Pos2::new(copy_x, rect.center().y - 18.0),
+                Align2::LEFT_TOP,
+                "队列里还没有歌曲",
+                FontId::proportional(17.0),
+                Color32::from_rgba_unmultiplied(255, 255, 255, 245),
+            );
+            text_l(painter, Pos2::new(copy_x, rect.center().y + 10.0), "点击打开音乐库", 10.5, white_a(122));
         }
     }
-    let c = Pos2::new(rect.right() - 22.0, rect.center().y);
-    painter.circle_stroke(c, 14.0, Stroke::new(1.0, white_a((40.0 + 60.0 * hover) as u8)));
-    text_c(painter, c, "›", 16.0, lerp_color(white_a(130), ink(), hover));
+    // `.home-next-arrow`: 28px circle, `rgba(255,255,255,.07)`, 17px glyph.
+    let c = Pos2::new(rect.right() - 30.0, rect.center().y);
+    painter.circle_filled(c, 14.0, white_a(18));
+    text_c(painter, c, "›", 17.0, lerp_color(white_a(173), Color32::WHITE, hover));
     if enabled && resp.clicked() {
         s.playlist_open = true;
         s.playlist_tab = 0;
@@ -2641,77 +3227,82 @@ fn draw_for_you(
     rect: Rect,
     enabled: bool,
 ) {
+    // `.home-discovery-strip`: `120deg rgba(16,20,27,.55) → rgba(7,9,13,.66)`
+    // over `blur(25px) saturate(1.18)`, radius 21, padding `12px 14px`,
+    // columns `minmax(160px,.48fr) minmax(0,1.52fr)` gap 14
+    // (`index.css:17927`).
     let mix = s.home_mix.value();
     glass(
         s,
         rect,
-        20.0,
-        [0.05, 0.055, 0.06, 0.70],
-        1.12,
+        21.0,
+        [0.063, 0.078, 0.106, 0.60],
+        1.18,
         1.0,
         0.4,
-        24.0,
+        25.0,
         mix,
     );
-    panel(painter, rect, 20, Color32::from_rgba_unmultiplied(12, 14, 19, 50));
-    text_l(painter, Pos2::new(rect.left() + 16.0, rect.top() + 20.0), "FOR YOU · 为你挑选", 9.5, white_a(150));
-    // 换一首: rotate the strip and re-request the daily mix.
-    let swap = Rect::from_min_size(
-        Pos2::new(rect.left() + rect.width() * 0.40 - 62.0, rect.top() + 36.0),
-        Vec2::new(54.0, 22.0),
-    );
-    if pill(ui, painter, swap, "换一首", "foryou-swap", false, enabled).clicked() {
-        s.foryou_offset = s.foryou_offset.wrapping_add(1);
-        s.daily_request = true;
-        s.daily_loading = true;
-    }
+    panel(painter, rect, 21, Color32::from_rgba_unmultiplied(7, 9, 13, 60));
+    painter.rect_stroke(rect, corner(21), Stroke::new(1.0, white_a(23)), StrokeKind::Inside);
+
+    let pad = 14.0;
+    let gap = 14.0;
+    let copy_w = ((rect.width() - pad * 2.0 - gap) * 0.48 / 2.0).max(160.0)
+        .min(rect.width() - pad * 2.0 - gap - 120.0);
+    let copy_x = rect.left() + pad + 4.0;
+    let list_x = rect.left() + pad + copy_w + gap;
+    let list_w = rect.right() - pad - list_x;
+
+    text_l(painter, Pos2::new(copy_x, rect.top() + 18.0), "FOR YOU · 为你挑选", 9.5, Color32::from_rgba_unmultiplied(0, 245, 212, 209));
+    // `.home-discovery-title`: 17px / 790, margin-top 7.
     painter.text(
-        Pos2::new(rect.left() + 16.0, rect.top() + 36.0),
+        Pos2::new(copy_x, rect.top() + 33.0),
         Align2::LEFT_TOP,
         "换一首，也许正合心意",
-        FontId::proportional(16.0),
-        ink(),
+        FontId::proportional(17.0),
+        Color32::from_rgba_unmultiplied(255, 255, 255, 245),
     );
-    text_l(painter, Pos2::new(rect.left() + 16.0, rect.bottom() - 24.0), "从每日推荐、歌单与本地音乐中挑选", 9.5, muted());
-    let note = Rect::from_min_size(
-        Pos2::new(rect.left() + rect.width() * 0.42, rect.top() + 18.0),
-        Vec2::new(rect.width() * 0.56 - 16.0, rect.height() - 36.0),
+    // `.home-discovery-sub`: 10px / `.43`, line-height 1.45.
+    let sub_galley = painter.layout(
+        "从每日推荐、歌单与本地音乐中挑选".to_string(),
+        FontId::proportional(10.0),
+        white_a(110),
+        copy_w,
     );
-    painter.rect_filled(note, corner(14), Color32::from_rgba_unmultiplied(20, 24, 30, 190));
-    painter.rect_stroke(note, corner(14), Stroke::new(1.0, white_a(14)), StrokeKind::Inside);
-    if !s.daily_tracks.is_empty() {
-        text_l(painter, Pos2::new(note.left() + 14.0, note.top() + 22.0), "今日推荐已就绪", 12.0, ink());
-        let sub = if s.account_nickname.is_some() {
-            "来自你的网易云每日推荐，点击左侧封面即可播放。"
-        } else {
-            "来自网易云每日推荐；登录后可获得个性化推荐。"
-        };
-        text_l(painter, Pos2::new(note.left() + 14.0, note.top() + 42.0), sub, 9.5, muted());
-    } else {
-        text_l(painter, Pos2::new(note.left() + 14.0, note.top() + 22.0), "等待你的音乐", 12.0, ink());
-        text_l(painter, Pos2::new(note.left() + 14.0, note.top() + 42.0), "登录平台或导入本地音乐后生成推荐。", 9.5, muted());
+    painter.galley(Pos2::new(copy_x, rect.top() + 58.0), sub_galley, white_a(110));
+
+    // `.home-discovery-list`: 3 columns gap 9; each song is a 78px card with
+    // a 58px cover (`index.css:17972-18000`).
+    let n = 3usize;
+    let cgap = 9.0;
+    let card_w = (list_w - cgap * (n - 1) as f32) / n as f32;
+    let card_h = 78.0f32.min(rect.height() - 24.0).max(56.0);
+    let card_y = rect.center().y - card_h * 0.5;
+    if s.daily_tracks.is_empty() {
+        let r = Rect::from_min_size(Pos2::new(list_x, card_y), Vec2::new(list_w, card_h));
+        painter.rect_filled(r, corner(16), white_a(6));
+        painter.rect_stroke(r, corner(16), Stroke::new(1.0, white_a(31)), StrokeKind::Inside);
+        text_l(painter, Pos2::new(r.left() + 16.0, r.center().y - 14.0), "等待你的音乐", 11.0, white_a(209));
+        text_l(painter, Pos2::new(r.left() + 16.0, r.center().y + 4.0), "登录平台或导入本地音乐后生成推荐", 10.0, white_a(110));
+        return;
     }
-    // FOR YOU rotates through the daily mix so "换一首" surfaces new songs
-    // (original: a rotating recommendation slice, not always the first 3).
-    let start = if s.daily_tracks.is_empty() {
-        0
-    } else {
-        s.foryou_offset % s.daily_tracks.len()
-    };
-    let items: Vec<(usize, String, String, f32, Option<String>)> = s
+    let start = s.foryou_offset % s.daily_tracks.len();
+    let items: Vec<(usize, DemoTrack)> = s
         .daily_tracks
         .iter()
         .enumerate()
         .cycle()
         .skip(start)
-        .take(3.min(s.daily_tracks.len()))
-        .map(|(idx, t)| (idx, t.title.clone(), t.artist.clone(), t.hue, t.cover_url.clone()))
+        .take(n.min(s.daily_tracks.len()))
+        .map(|(idx, t)| (idx, t.clone()))
         .collect();
-    let item_w = (rect.width() * 0.40 - 46.0) / 3.0;
-    for (i, (track_idx, title, artist, hue, cover_url)) in items.iter().enumerate() {
-        let x = rect.left() + 16.0 + i as f32 * (item_w + 8.0);
-        let r = Rect::from_min_size(Pos2::new(x, rect.top() + 66.0), Vec2::new(item_w, rect.height() - 96.0));
-        if r.width() < 70.0 {
+    for (i, (track_idx, track)) in items.iter().enumerate() {
+        let r = Rect::from_min_size(
+            Pos2::new(list_x + i as f32 * (card_w + cgap), card_y),
+            Vec2::new(card_w, card_h),
+        );
+        if r.width() < 60.0 {
             break;
         }
         let resp = interact_enabled(ui, r, &format!("foryou-{i}"), Sense::click(), enabled);
@@ -2719,38 +3310,26 @@ fn draw_for_you(
         if resp.hovered() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         }
-        // Covers lift 2px and scale 1.010 on hover.
-        let r = lift_scale(r, 2.0 * hover, 1.0 + 0.010 * hover);
-        if let Some(url) = cover_url {
-            if let Some(tex) = s.covers.get(url) {
-                rounded_texture(ui, tex, r, 12);
-            } else {
-                if !s.cover_requests.iter().any(|u| u == url) {
-                    s.cover_requests.push(url.clone());
-                }
-                cover_art(painter, r, *hue, 12);
-            }
-        } else {
-            cover_art(painter, r, *hue, 12);
-        }
+        let r = r.translate(Vec2::new(0.0, -2.0 * hover));
         painter.rect_filled(
-            Rect::from_min_size(Pos2::new(r.left(), r.bottom() - 30.0), Vec2::new(r.width(), 30.0)),
-            corner(0),
-            black_a(110),
+            r,
+            corner(16),
+            lerp_color(white_a(9), Color32::from_rgba_unmultiplied(0, 245, 212, 18), hover),
         );
-        text_l(painter, Pos2::new(r.left() + 6.0, r.bottom() - 20.0), truncate(title, r.width() - 12.0, 9.5), 9.5, ink());
-        text_l(painter, Pos2::new(r.left() + 6.0, r.bottom() - 9.0), truncate(artist, r.width() - 12.0, 8.0), 8.0, muted());
-        if hover > 0.005 {
-            painter.rect_stroke(
-                r,
-                corner(12),
-                Stroke::new(1.0, white_a((34.0 * hover) as u8)),
-                StrokeKind::Inside,
-            );
-        }
+        painter.rect_stroke(
+            r,
+            corner(16),
+            Stroke::new(1.0, lerp_color(white_a(19), Color32::from_rgba_unmultiplied(0, 245, 212, 82), hover)),
+            StrokeKind::Inside,
+        );
+        let cover = Rect::from_min_size(Pos2::new(r.left() + 8.0, r.center().y - 29.0), Vec2::splat(58.0));
+        track_art(ui, painter, s, cover, track, 13);
+        let copy_x = cover.right() + 10.0;
+        let copy_w = (r.right() - 8.0 - copy_x).max(20.0);
+        // `.home-discovery-song-name`: 12px / 760; artist 9.5 / `.44` mt 6.
+        text_l(painter, Pos2::new(copy_x, r.center().y - 12.0), truncate(&track.title, copy_w, 12.0), 12.0, white_a(245));
+        text_l(painter, Pos2::new(copy_x, r.center().y + 6.0), truncate(&track.artist, copy_w, 9.5), 9.5, white_a(112));
         if enabled && resp.clicked() {
-            // Play the actual daily row: the app swaps the daily mix into the
-            // queue and starts at this index (original `playSearchResult`).
             s.daily_play_request = Some(*track_idx);
         }
     }
@@ -2772,47 +3351,99 @@ fn draw_entry_card(
     if resp.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
-    let rect = lift_scale(rect, 2.5 * hover, 1.0 + 0.006 * hover);
-    // `.home-tile`: same `--panel-glass-bg` family as the cards.
+    let rect = lift_scale(rect, 2.0 * hover, 1.0 + 0.006 * hover);
+    // `.home-ranking-entry`: 142° gradient over the same insight-card glass,
+    // radius 22, padding `16px 18px`, grid `1fr auto 30px` gap 16
+    // (`index.css:17795`).
     let mix = s.home_mix.value();
-    glass(
-        s,
+    let wash = if icon == 98 {
+        // `.home-radio-entry`: `rgba(21,29,36,.66) → rgba(9,10,16,.76)`.
+        [0.082, 0.114, 0.141, 0.70]
+    } else {
+        [0.078, 0.094, 0.122, 0.70]
+    };
+    glass(s, rect, 22.0, wash, 1.18, 1.0, 0.4, 25.0, mix);
+    panel(painter, rect, 22, Color32::from_rgba_unmultiplied(7, 9, 13, 60));
+    painter.rect_stroke(
         rect,
-        20.0,
-        [0.05, 0.055, 0.06, 0.70],
-        1.12,
-        1.0,
-        0.4,
-        24.0,
-        mix,
+        corner(22),
+        Stroke::new(
+            1.0,
+            lerp_color(white_a(27), Color32::from_rgba_unmultiplied(0, 245, 212, 97), hover),
+        ),
+        StrokeKind::Inside,
     );
-    panel(painter, rect, 20, Color32::from_rgba_unmultiplied(12, 14, 19, 50));
-    text_l(painter, Pos2::new(rect.left() + 16.0, rect.top() + 20.0), label, 9.5, white_a((150.0 + 60.0 * hover) as u8));
+    let px = rect.left() + 18.0;
+    text_l(painter, Pos2::new(px, rect.top() + 17.0), label, 9.5, Color32::from_rgba_unmultiplied(0, 245, 212, 209));
+    // `.home-ranking-entry-title`: 18px / 790, margin-top 7.
     painter.text(
-        Pos2::new(rect.left() + 16.0, rect.top() + 38.0),
+        Pos2::new(px, rect.top() + 31.0),
         Align2::LEFT_TOP,
         title,
         FontId::proportional(18.0),
-        ink(),
+        Color32::from_rgba_unmultiplied(255, 255, 255, 247),
     );
-    text_l(painter, Pos2::new(rect.left() + 16.0, rect.bottom() - 22.0), sub, 9.5, muted());
-    let ic = Rect::from_min_size(Pos2::new(rect.right() - 96.0, rect.center().y - 22.0), Vec2::new(64.0, 44.0));
-    for i in 0..4 {
-        // `home-eq-rise`: each bar swells 0.68 -> 1 on a 1.8 s cycle, offset
-        // per bar so the group ripples.
-        let phase = s.now as f32 * (std::f32::consts::TAU / 1.8) + i as f32 * 0.9;
-        let rise = 0.68 + 0.32 * (0.5 + 0.5 * phase.sin());
-        let h = (10.0 + ((icon as f32 * 7.0 + i as f32 * 11.0) % 26.0)) * rise;
-        let x = ic.left() + i as f32 * 15.0;
-        painter.rect_filled(
-            Rect::from_min_max(Pos2::new(x, ic.bottom() - h), Pos2::new(x + 8.0, ic.bottom())),
-            corner(2),
-            white_a(((40.0 + i as f32 * 18.0) * (0.66 + 0.34 * rise)) as u8),
+    // `.home-ranking-entry-sub`: 10.5px / `.48`, margin-top 5.
+    text_l(
+        painter,
+        Pos2::new(px, rect.top() + 55.0),
+        truncate(sub, rect.width() - 36.0 - 100.0, 10.5),
+        10.5,
+        white_a(122),
+    );
+    // Right art: 5 bars (`.home-ranking-entry-art`) or the radio glyph
+    // (`.home-radio-entry-art`) (`index.css:17827-17920`).
+    let arrow_c = Pos2::new(rect.right() - 18.0 - 15.0, rect.center().y);
+    if icon == 98 {
+        let box_r = Rect::from_center_size(
+            Pos2::new(arrow_c.x - 30.0 - 16.0, rect.center().y),
+            Vec2::new(64.0, 52.0),
         );
+        painter.rect_filled(box_r, corner(16), white_a(9));
+        painter.rect_stroke(box_r, corner(16), Stroke::new(1.0, white_a(28)), StrokeKind::Inside);
+        // `::before`: 19px ring with mint halos.
+        painter.circle_filled(box_r.center(), 20.0, Color32::from_rgba_unmultiplied(0, 245, 212, 20));
+        painter.circle_stroke(box_r.center(), 9.5, Stroke::new(2.0, white_a(224)));
+        // Two mirrored 3px waveform stacks.
+        for side in [-1.0f32, 1.0] {
+            let base = Pos2::new(box_r.center().x + side * (box_r.width() * 0.5 - 14.0), box_r.center().y + 2.0);
+            let heights = [13.0f32, 25.0, 19.0];
+            for (k, hgt) in heights.iter().enumerate() {
+                let x = base.x + side * k as f32 * 6.0;
+                painter.rect_filled(
+                    Rect::from_min_max(Pos2::new(x - 1.5, base.y - hgt * 0.5), Pos2::new(x + 1.5, base.y + hgt * 0.5)),
+                    corner(2),
+                    white_a(184),
+                );
+            }
+        }
+    } else {
+        let art = Rect::from_center_size(
+            Pos2::new(arrow_c.x - 30.0 - 34.0, rect.center().y),
+            Vec2::new(72.0, 52.0),
+        );
+        painter.rect_filled(art, corner(15), Color32::from_rgba_unmultiplied(0, 245, 212, 18));
+        painter.rect_stroke(art, corner(15), Stroke::new(1.0, white_a(28)), StrokeKind::Inside);
+        // Five bars with the original heights 22/38/29/44/18 and opacities
+        // .58/1/.76/.92/.48 (`index.css:17842-17872`), animated by
+        // `home-eq-rise`.
+        let heights = [22.0f32, 38.0, 29.0, 44.0, 18.0];
+        let alphas = [148u8, 255, 194, 235, 122];
+        for (i, (hgt, alpha)) in heights.iter().zip(alphas.iter()).enumerate() {
+            let phase = s.now as f32 * (std::f32::consts::TAU / 1.8) + i as f32 * 0.7;
+            let rise = 0.68 + 0.32 * (0.5 + 0.5 * phase.sin());
+            let h = hgt * rise;
+            let x = art.left() + 12.0 + i as f32 * 11.0;
+            painter.rect_filled(
+                Rect::from_min_max(Pos2::new(x, art.bottom() - 6.0 - h), Pos2::new(x + 9.0, art.bottom() - 6.0)),
+                corner(2),
+                white_a((*alpha as f32 * (0.7 + 0.3 * rise)) as u8),
+            );
+        }
     }
-    let c = Pos2::new(rect.right() - 22.0, rect.center().y);
-    painter.circle_stroke(c, 14.0, Stroke::new(1.0, white_a((40.0 + 60.0 * hover) as u8)));
-    text_c(painter, c, "›", 16.0, lerp_color(white_a(130), ink(), hover));
+    // `.home-next-arrow` reused: 28px circle `.07`, 17px glyph.
+    painter.circle_filled(arrow_c, 14.0, white_a(18));
+    text_c(painter, arrow_c, "›", 17.0, lerp_color(white_a(173), Color32::WHITE, hover));
     if enabled && resp.clicked() {
         s.daily_request = true;
         s.daily_loading = true;
@@ -2890,7 +3521,11 @@ fn draw_fx_fab(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, full
         s.fx_peek_leave_at = 0.0;
     }
     let peeking = s.fx_peek_enter_at > 0.0 && s.fx_peek_leave_at > now;
-    s.fx_open = s.fx_open || peeking;
+    // The fab and console are hover-peek surfaces (original
+    // `02-peek-panels-upload.js:423-431`): the console is open while peeking
+    // or pinned, and closes again 170 ms after the pointer leaves. Clicking
+    // the fab pins it open (`toggleFxPanel`), a second click unpins.
+    s.fx_open = s.fx_pinned || peeking;
 
     // Circle: glass fill, mint border, hover lift.
     let scale = 1.0 + 0.04 * h;
@@ -3021,18 +3656,24 @@ fn draw_player(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, full
     }
     let full = full.translate(Vec2::new(0.0, 88.0 * hidden_anim));
     let mix = mix * (1.0 - hidden_anim);
+    // `#bottom-bar`: `min(1080px, 100vw-56px)` (`index.css:5106`); simple mode
+    // `min(1060px, ...)` (`2283`); immersive `min(620px, ...)` with radius 22
+    // (`7367`).
     let w = if s.immersive {
-        620.0
-    } else {
+        620.0f32.min(full.width() - 56.0)
+    } else if s.diy {
         1080.0f32.min(full.width() - 56.0)
+    } else {
+        1060.0f32.min(full.width() - 56.0)
     };
+    let bar_r = if s.immersive { 22.0 } else { 50.0 };
     let rect = Rect::from_min_size(
         Pos2::new(full.center().x - w * 0.5, full.bottom() - PLAYER_H - 16.0),
         Vec2::new(w, PLAYER_H),
     );
     s.hot_rects.push(rect);
     for i in 0..6 {
-        painter.rect_filled(rect.expand(i as f32 * 3.0), corner(50), black_a(9));
+        painter.rect_filled(rect.expand(i as f32 * 3.0), corner(bar_r as u8), black_a(9));
     }
     // Liquid glass, the original's
     // `backdrop-filter: url(#mineradio-control-glass-filter) saturate(1)` over
@@ -3043,7 +3684,7 @@ fn draw_player(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, full
         glass(
             s,
             rect,
-            50.0,
+            bar_r,
             [0.0, 0.0, 0.0, 0.10 * mix],
             1.8,
             1.16,
@@ -3053,20 +3694,23 @@ fn draw_player(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, full
         );
         painter.rect_filled(
             rect,
-            corner(50),
+            corner(bar_r as u8),
             Color32::from_rgba_unmultiplied(3, 4, 6, (14.0 * mix) as u8),
         );
     } else {
-        painter.rect_filled(rect, corner(50), Color32::from_rgba_unmultiplied(6, 8, 11, 200));
+        painter.rect_filled(rect, corner(bar_r as u8), Color32::from_rgba_unmultiplied(6, 8, 11, 200));
     }
 
     let track = s.active_track().clone();
     let dur = track.duration as f32;
 
-    // progress line
-    let pg = Rect::from_min_max(
-        Pos2::new(rect.left() + 40.0, rect.top() + 10.0),
-        Pos2::new(rect.right() - 40.0, rect.top() + 14.0),
+    // `#progress-bar`: width `calc(100% - clamp(86px,10vw,156px))`, height 4
+    // (5 on hover), margins `4px auto 1px`, inset rims (`index.css:5173`).
+    let inset = (full.width() * 0.10).clamp(86.0, PLAYER_PROGRESS_INSET);
+    let pg_w = (w - PLAYER_PAD_X * 2.0 - inset).max(120.0);
+    let pg = Rect::from_min_size(
+        Pos2::new(rect.center().x - pg_w * 0.5, rect.top() + 9.0 + 4.0),
+        Vec2::new(pg_w, 4.0),
     );
     let pg_resp = interact(ui, pg.expand2(Vec2::new(0.0, 8.0)), "progress", Sense::click_and_drag());
     // Original progress-seek rig: pointerdown pauses the audio while the
@@ -3087,34 +3731,103 @@ fn draw_player(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, full
         s.seek_drag = false;
         s.seek_active = true;
     }
-    painter.rect_filled(pg, corner(2), white_a(28));
-    let fill = Rect::from_min_max(pg.min, Pos2::new(pg.left() + pg.width() * s.progress, pg.bottom()));
     let pg_hover = hover_amount(ui, &pg_resp);
-    painter.rect_filled(fill, corner(2), lerp_color(white_a(225), Color32::WHITE, pg_hover * 0.35));
+    let pg_h = 4.0 + pg_hover * 1.0;
+    let pg = Rect::from_center_size(pg.center(), Vec2::new(pg.width(), pg_h));
+    painter.rect_filled(pg, corner(3), Color32::from_rgba_unmultiplied(255, 255, 255, 24));
+    let fill = Rect::from_min_max(pg.min, Pos2::new(pg.left() + pg.width() * s.progress, pg.bottom()));
+    // Fill: `linear-gradient(90deg, rgba(255,255,255,.92), rgba(accent,.74))`
+    // with a 16px accent glow (`index.css:5192-5202`).
+    let steps = 24;
+    for i in 0..steps {
+        let t0 = i as f32 / steps as f32;
+        let t1 = (i + 1) as f32 / steps as f32;
+        let x0 = fill.left() + fill.width() * t0;
+        let x1 = fill.left() + fill.width() * t1;
+        if x1 - x0 < 0.2 {
+            continue;
+        }
+        let mixc = t0;
+        let col = Color32::from_rgba_unmultiplied(
+            (255.0 * (1.0 - mixc) + 0.0 * mixc) as u8,
+            (255.0 * (1.0 - mixc) + 245.0 * mixc) as u8,
+            (255.0 * (1.0 - mixc) + 212.0 * mixc) as u8,
+            (235.0 * (1.0 - mixc) + 189.0 * mixc) as u8,
+        );
+        painter.rect_filled(
+            Rect::from_min_max(Pos2::new(x0, fill.top()), Pos2::new(x1, fill.bottom())),
+            corner(3),
+            col,
+        );
+    }
     if pg_hover > 0.02 || pg_resp.dragged() {
-        let thumb = 6.0 * pg_hover.max(if pg_resp.dragged() { 1.0 } else { 0.0 });
+        // `#progress-thumb`: 13px radial white dot (`index.css:5204`).
+        let thumb_c = Pos2::new(pg.left() + pg.width() * s.progress, pg.center().y);
+        let a = (pg_hover.max(if pg_resp.dragged() { 1.0 } else { 0.0 }) * 255.0) as u8;
+        for i in 0..4 {
+            let t = i as f32 / 3.0;
+            painter.circle_filled(
+                thumb_c,
+                6.5 * (1.0 - t * 0.45),
+                Color32::from_rgba_unmultiplied(0, 245, 212, (a as f32 * 0.10 * (1.0 - t)) as u8),
+            );
+        }
         painter.circle_filled(
-            Pos2::new(pg.left() + pg.width() * s.progress, pg.center().y),
-            thumb,
-            Color32::WHITE,
+            thumb_c,
+            6.5,
+            Color32::from_rgba_unmultiplied(255, 255, 255, a),
         );
     }
 
     // left cluster
+    // `#controls`: `padding 9 22 14` + progress row + 10px gap, then the
+    // 62px control cluster (`index.css:5308`); its centre sits 58px below the
+    // bar top.
+    let cluster_y = rect.top() + 58.0;
     let art = Rect::from_min_size(
-        Pos2::new(rect.left() + 20.0, rect.center().y - 26.0 + 2.0),
+        Pos2::new(rect.left() + PLAYER_PAD_X, cluster_y - 26.0),
         Vec2::splat(52.0),
     );
+    // `#control-cover` / `#control-title` / `#control-artist` all open the
+    // track-detail modal (`index.html:1322-1338`).
+    let art_resp = interact(ui, art, "control-cover", Sense::click());
+    let title_resp = interact(
+        ui,
+        Rect::from_min_size(
+            Pos2::new(art.right() + 12.0, cluster_y - 26.0),
+            Vec2::new(200.0, 26.0),
+        ),
+        "control-title",
+        Sense::click(),
+    );
+    let artist_resp = interact(
+        ui,
+        Rect::from_min_size(
+            Pos2::new(art.right() + 12.0, cluster_y + 1.0),
+            Vec2::new(200.0, 20.0),
+        ),
+        "control-artist",
+        Sense::click(),
+    );
+    for r in [&art_resp, &title_resp, &artist_resp] {
+        if r.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        if r.clicked() {
+            s.track_detail_open = true;
+        }
+    }
     if let Some(tex) = &s.cover_texture {
-        rounded_texture(ui, tex, art, 20);
-        painter.rect_stroke(art, corner(20), Stroke::new(1.0, white_a(26)), StrokeKind::Inside);
+        // `.control-cover`: 52px, radius 12 (`index.css:5349`).
+        rounded_texture(ui, tex, art, 12);
+        painter.rect_stroke(art, corner(12), Stroke::new(1.0, white_a(26)), StrokeKind::Inside);
     } else {
-        cover_art(painter, art, track.hue, 20);
+        cover_art(painter, art, track.hue, 12);
     }
     // Track-switch spinner (`showLoading({trackSwitch:true})`): a rotating arc
     // over the dimmed cover while the next source resolves.
     if s.track_loading {
-        painter.rect_filled(art, corner(20), black_a(150));
+        painter.rect_filled(art, corner(12), black_a(150));
         let c = art.center();
         let phase = (s.now as f32 * 3.2) % std::f32::consts::TAU;
         let r = 11.0;
@@ -3132,43 +3845,64 @@ fn draw_player(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, full
             );
         }
     }
-    let title_text = truncate(&track.title, 130.0, 13.0);
+    // `.control-track { gap: 12px }`, `.control-title` 13.5px/700 and
+    // `.control-artist` 11.5px / `.48` (`index.css:5336-5396`).
+    // `.control-meta { max-width: 360px }` (simple mode 420, `index.css:2290`).
+    let meta_max = if s.diy { 360.0 } else { 420.0 };
+    let title_text = truncate(&track.title, meta_max, 13.5);
     text_l(
         painter,
-        Pos2::new(art.right() + 12.0, rect.center().y - 12.0),
+        Pos2::new(art.right() + 12.0, cluster_y - 15.0),
         &title_text,
-        13.0,
-        ink(),
+        13.5,
+        Color32::from_rgba_unmultiplied(255, 255, 255, 235),
     );
-    text_l(painter, Pos2::new(art.right() + 12.0, rect.center().y + 10.0), truncate(&track.artist, 130.0, 10.0), 10.0, muted());
+    text_l(
+        painter,
+        Pos2::new(art.right() + 12.0, cluster_y + 3.0),
+        truncate(&track.artist, meta_max, 11.5),
+        11.5,
+        Color32::from_rgba_unmultiplied(255, 255, 255, 122),
+    );
     // Quality badge inline after the title (original .quality-pill); in the
     // 620px immersive bar there is no room, so it is dropped there too.
     let title_w = if s.immersive { 0.0 } else { painter
-        .layout_no_wrap(title_text.clone(), FontId::proportional(13.0), ink())
+        .layout_no_wrap(title_text.clone(), FontId::proportional(13.5), ink())
         .size()
         .x
     };
-    if !s.immersive {
+    if !s.immersive && !s.diy {
+        // `body.simple-mode #quality-control { display:none }` (`index.css:2273`).
+    } else if !s.immersive {
         // `#quality-btn` short label (`playbackQualityShortLabel`): 母带 /
         // 臻音 / SQ / HQ / STD for NetEase, "QQ SQ" etc. for the others.
         let label = quality_short_label(s.quality_label.as_deref(), &track.source);
         let w = (label.len() as f32 * 6.2 + 12.0).max(30.0);
         let q = Rect::from_min_size(
-            Pos2::new(art.right() + 12.0 + title_w + 8.0, rect.center().y - 20.0),
+            Pos2::new(art.right() + 12.0 + title_w + 8.0, cluster_y - 21.0),
             Vec2::new(w, 15.0),
         );
         painter.rect_filled(q, corner(4), Color32::from_rgba_unmultiplied(86, 224, 255, 19));
         painter.rect_stroke(q, corner(4), Stroke::new(1.0, Color32::from_rgba_unmultiplied(86, 224, 255, 77)), StrokeKind::Inside);
         text_c(painter, q.center(), &label, 8.0, Color32::from_rgb(201, 245, 255));
     }
-    // Left group: heart + collect to the right of the meta block. Immersive
-    // mode narrows the bar to 620px, so the extra cluster is dropped there.
+    // Left group: heart + collect sit at the right edge of the actions
+    // column (`.control-cluster.actions` is `flex` with `.control-track
+    // { flex:1 }`), `#controls` = `minmax(0,1fr) max-content minmax(0,1fr)`
+    // gap clamp(8,1.7vw,18) (`index.css:7206`).
     let left_names: &[&str] = if s.immersive { &[] } else { &["heart", "collect"] };
-    for (i, name) in left_names.iter().enumerate() {
+    let grid_gap = (full.width() * 0.017).clamp(8.0, 18.0);
+    let content_w = w - PLAYER_PAD_X * 2.0;
+    let transport_w = 5.0 * 36.0 + 58.0 + 5.0 * 13.0;
+    let actions_w = ((content_w - 2.0 * grid_gap - transport_w) * 0.5).max(200.0);
+    let mut lx = rect.left() + PLAYER_PAD_X + actions_w;
+    for name in left_names.iter().rev() {
+        lx -= 36.0;
         let r = Rect::from_center_size(
-            Pos2::new(art.right() + 190.0 + i as f32 * 40.0, rect.center().y),
+            Pos2::new(lx + 18.0, cluster_y),
             Vec2::splat(36.0),
         );
+        lx -= 13.0;
         let resp = interact(ui, r, &format!("left-{name}"), Sense::click());
         let h = hover_amount(ui, &resp);
         if resp.hovered() {
@@ -3195,11 +3929,12 @@ fn draw_player(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, full
         }
     }
 
-    // centre cluster (original #controls middle group)
-    let center = Pos2::new(rect.center().x, rect.center().y);
+    // centre cluster (original `#controls` middle group, `.control-cluster`
+    // gap 13)
+    let center = Pos2::new(rect.center().x, cluster_y);
     let order = ["mode", "cuefield", "prev", "play", "next", "list"];
     let btn = 36.0;
-    let gap = 10.0;
+    let gap = 13.0;
     let total = 5.0 * btn + 58.0 + 5.0 * gap;
     let mut x = center.x - total * 0.5;
     let mut queue_btn = Rect::NOTHING;
@@ -3424,21 +4159,25 @@ fn draw_player(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, full
         }
     }
 
-    // Mini queue popover (original #mini-queue-popover: 420 wide, 16 radius,
-    // rides 14px above the bar, row list scrollable).
+    // Mini queue popover (original `#mini-queue-popover`: 420 wide,
+    // `max-height:min(420px,100vh-170px)`, padding 14, radius 16,
+    // `145deg rgba(18,18,23,.82) → rgba(8,8,12,.88)` over blur 30 sat 1.08;
+    // `index.css:6799`).
     let mq_anim = ui.ctx().animate_bool_with_time_and_easing(
         egui::Id::new(("mineradio", "mini-queue-anim")),
         s.mini_queue_open,
-        0.18,
+        0.22,
         anim::ease_out_cubic,
     );
     if s.mini_queue_open || mq_anim > 0.01 {
         let mq_w = 420.0f32.min(full.width() - 32.0);
-        let rows = 8.0f32;
-        let mq_h = (s.queue.len() as f32 * 34.0 + 52.0).clamp(120.0, rows * 34.0 + 52.0);
+        let max_h = (full.height() - 170.0).min(420.0);
+        let rows = s.queue.len();
+        let list_h = (rows as f32 * 60.0 + (rows.saturating_sub(1)) as f32 * 6.0).min(max_h - 14.0 - 42.0 - 10.0 - 14.0);
+        let mq_h = (14.0 + 42.0 + 10.0 + list_h + 14.0).max(120.0);
         let mq_scale = 0.98 + 0.02 * mq_anim;
         let mq_base = Rect::from_min_size(
-            Pos2::new(rect.right() - mq_w, rect.top() - 14.0 - mq_h),
+            Pos2::new(rect.center().x - mq_w * 0.5, rect.top() - 14.0 - mq_h),
             Vec2::new(mq_w, mq_h),
         );
         let mq = Rect::from_center_size(
@@ -3456,94 +4195,141 @@ fn draw_player(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, full
             }
         }
         s.hot_rects.push(mq);
-        panel(p, mq, 16, Color32::from_rgba_unmultiplied(10, 12, 17, 228));
-        text_l(p, Pos2::new(mq.left() + 16.0, mq.top() + 22.0), "当前队列", 13.0, ink());
-        text_r(
-            p,
-            Pos2::new(mq.right() - 42.0, mq.top() + 22.0),
-            format!("{} 首", s.queue.len()),
-            10.0,
-            muted(),
-        );
-        let close = Rect::from_center_size(Pos2::new(mq.right() - 24.0, mq.top() + 22.0), Vec2::splat(22.0));
+        // 145° gradient over `blur(30px) saturate(1.08)`.
+        glass(s, mq, 16.0, [0.071, 0.071, 0.090, 0.88 * mq_anim], 1.08, 1.0, 0.4, 30.0, mq_anim);
+        p.rect_filled(mq, corner(16), Color32::from_rgba_unmultiplied(8, 8, 12, 224));
+        p.rect_stroke(mq, corner(16), Stroke::new(1.0, white_a(19)), StrokeKind::Inside);
+        // `.mini-queue-head`: title 12/700 + count 10.5 `.44`, close 26px.
+        text_l(p, Pos2::new(mq.left() + 14.0, mq.top() + 18.0), "当前队列", 12.0, Color32::from_rgba_unmultiplied(255, 255, 255, 235));
+        text_l(p, Pos2::new(mq.left() + 14.0, mq.top() + 34.0), format!("{rows} 首"), 10.5, white_a(112));
+        let close = Rect::from_min_size(Pos2::new(mq.right() - 14.0 - 38.0, mq.top() + 14.0), Vec2::new(38.0, 26.0));
         let close_resp = interact(ui, close, "mini-queue-close", Sense::click());
+        let ch = hover_amount(ui, &close_resp);
+        p.rect_filled(close, corner(8), white_a((14.0 * ch) as u8));
+        text_c(p, close.center(), "×", 13.0, lerp_color(white_a(140), Color32::WHITE, ch));
         if close_resp.clicked() {
             s.mini_queue_open = false;
         }
-        text_c(p, close.center(), "×", 14.0, lerp_color(muted(), ink(), hover_amount(ui, &close_resp)));
+        // `.mini-queue-list`: column gap 6; rows padding 8, radius 11,
+        // `rgba(255,255,255,.032)` + `.055` border; 38px cover r7.
+        let list = Rect::from_min_size(
+            Pos2::new(mq.left() + 14.0, mq.top() + 52.0),
+            Vec2::new(mq.width() - 28.0, mq.bottom() - 14.0 - (mq.top() + 52.0)),
+        );
         let mq_open_at = s.mini_queue_at;
-        let mut y = mq.top() + 44.0;
-        for (i, t) in s.queue.iter().take(8).enumerate() {
+        let mut y = list.top();
+        let mut remove_request = None;
+        let mut play_request = None;
+        let queue_rows: Vec<DemoTrack> = s.queue.clone();
+        for (i, t) in queue_rows.iter().enumerate() {
+            let row_h = 60.0;
+            if y + row_h > list.bottom() + 0.5 {
+                break;
+            }
             // Rows stagger (original `animateListItems(y:6, stagger:.010,
             // .20s, limit 16)`).
             let age = (s.now - mq_open_at).max(0.0) as f32;
             let t_in = ((age - i as f32 * 0.010) / 0.20).clamp(0.0, 1.0);
             let st = anim::ease_out_cubic(t_in);
             let row = Rect::from_min_size(
-                Pos2::new(mq.left() + 8.0, y + 6.0 * (1.0 - st)),
-                Vec2::new(mq.width() - 16.0, 30.0),
+                Pos2::new(list.left(), y + 6.0 * (1.0 - st)),
+                Vec2::new(list.width(), row_h),
             );
-            if row.bottom() > mq.bottom() - 6.0 {
-                break;
-            }
             let resp = interact(ui, row, &format!("mini-queue-row-{i}"), Sense::click());
             let rh = hover_anim(ui, &resp, HOVER_ROW_S);
             let active = i == s.active;
             if active {
-                p.rect_filled(row, corner(9), Color32::from_rgba_unmultiplied(0, 245, 212, 18));
-            } else if rh > 0.005 {
-                p.rect_filled(row, corner(9), white_a((10.0 * rh) as u8));
+                p.rect_filled(row, corner(11), Color32::from_rgba_unmultiplied(0, 245, 212, 19));
+                p.rect_stroke(row, corner(11), Stroke::new(1.0, Color32::from_rgba_unmultiplied(0, 245, 212, 92)), StrokeKind::Inside);
+            } else {
+                p.rect_filled(
+                    row,
+                    corner(11),
+                    lerp_color(white_a(8), white_a(18), rh),
+                );
+                p.rect_stroke(row, corner(11), Stroke::new(1.0, white_a(14)), StrokeKind::Inside);
             }
-            text_l(
-                p,
-                Pos2::new(row.left() + 10.0, row.center().y),
-                truncate(&t.title, row.width() - 120.0, 12.0),
-                12.0,
-                if active { home_accent() } else { ink() },
-            );
-            text_r(p, Pos2::new(row.right() - 10.0, row.center().y), t.artist.as_str(), 9.5, muted());
-            if resp.clicked() {
-                s.active = i;
-                s.playing = true;
-                s.home = false;
-                s.mini_queue_open = false;
+            let art = Rect::from_min_size(Pos2::new(row.left() + 8.0, row.center().y - 19.0), Vec2::splat(38.0));
+            track_art(ui, p, s, art, t, 7);
+            let name_x = art.right() + 10.0;
+            text_l(p, Pos2::new(name_x, row.center().y - 10.0), truncate(&t.title, row.width() - 140.0, 12.0), 12.0, Color32::from_rgba_unmultiplied(255, 255, 255, if active { 255 } else { 230 }));
+            text_l(p, Pos2::new(name_x, row.center().y + 6.0), truncate(&t.artist, row.width() - 140.0, 10.5), 10.5, white_a(107));
+            // `设为下一首` + `×` buttons (24×24, radius 6).
+            let remove = Rect::from_center_size(Pos2::new(row.right() - 20.0, row.center().y), Vec2::splat(24.0));
+            let nextb = Rect::from_center_size(Pos2::new(row.right() - 50.0, row.center().y), Vec2::splat(24.0));
+            let rr = interact(ui, remove, &format!("mini-queue-remove-{i}"), Sense::click());
+            let nr = interact(ui, nextb, &format!("mini-queue-next-{i}"), Sense::click());
+            p.rect_filled(remove, corner(6), if rr.hovered() { Color32::from_rgba_unmultiplied(255, 86, 100, 199) } else { white_a(15) });
+            text_c(p, remove.center(), "×", 12.0, lerp_color(white_a(128), Color32::WHITE, if rr.hovered() { 1.0 } else { 0.0 }));
+            p.rect_filled(nextb, corner(6), if nr.hovered() { Color32::from_rgba_unmultiplied(0, 245, 212, 41) } else { white_a(15) });
+            text_c(p, nextb.center(), "→", 11.0, lerp_color(white_a(128), Color32::from_rgb(234, 255, 251), if nr.hovered() { 1.0 } else { 0.0 }));
+            if rr.clicked() {
+                remove_request = Some(i);
             }
-            y += 32.0;
+            if nr.clicked() {
+                s.mini_queue_next_request = Some(i);
+            }
+            if resp.clicked() && !rr.clicked() && !nr.clicked() {
+                play_request = Some(i);
+            }
+            y += row_h + 6.0;
+        }
+        if let Some(i) = play_request {
+            s.active = i;
+            s.playing = true;
+            s.home = false;
+            s.mini_queue_open = false;
+        }
+        if let Some(i) = remove_request {
+            s.mini_queue_remove_request = Some(i);
         }
     }
 
-    // right cluster
-    let mut x = rect.right() - 18.0;
+    // right cluster: `.control-cluster.modes` is right-aligned with gap 13
+    // (12 in simple mode); order lyric-timing, volume, [hide], immersive,
+    // [fullscreen], time (`index.html:1390-1453`). Simple mode hides
+    // `#quality-control`, `#controls-hide-btn` and `.fullscreen-toggle-btn`
+    // (`index.css:2273-2277`).
     let time_w = 86.0;
     let total_secs = dur * s.progress;
+    let mut x = rect.right() - PLAYER_PAD_X;
     text_r(
         painter,
-        Pos2::new(x, rect.center().y + 2.0),
+        Pos2::new(x, cluster_y + 2.0),
         format!("{} / {}", fmt_time(total_secs), fmt_time(dur)),
         12.0,
-        white_a(128),
+        Color32::from_rgba_unmultiplied(255, 255, 255, 128),
     );
     x -= time_w;
-    let buttons = ["fullscreen", "immersive", "hide", "volume", "lyrics-timing"];
+    let cluster_gap = if s.diy { 13.0 } else { 12.0 };
+    let mut buttons: Vec<&str> = vec!["fullscreen", "immersive", "hide", "volume", "lyrics-timing"];
+    if !s.diy {
+        buttons.retain(|n| *n != "fullscreen" && *n != "hide");
+    }
     let mut volume_btn = Rect::NOTHING;
     for name in buttons {
-        let r = Rect::from_center_size(Pos2::new(x - 18.0, rect.center().y), Vec2::new(30.0, 30.0));
-        x -= 36.0;
+        let r = Rect::from_center_size(Pos2::new(x - 18.0, cluster_y), Vec2::new(36.0, 36.0));
+        x -= 36.0 + cluster_gap;
         let resp = interact(ui, r, &format!("right-{name}"), Sense::click());
         let h = hover_amount(ui, &resp);
+        // `.ctrl-btn:hover`: radius 11, `rgba(255,255,255,.045)`, -1px lift.
         if h > 0.005 {
-            painter.circle_filled(r.center(), 14.0, white_a((14.0 * h) as u8));
+            painter.rect_filled(
+                r.translate(Vec2::new(0.0, -1.0 * h)),
+                corner(11),
+                white_a((11.0 * h) as u8),
+            );
         }
         if resp.hovered() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         }
         let c = r.center();
-        let col = lerp_color(white_a(180), ink(), h);
+        let col = lerp_color(Color32::from_rgba_unmultiplied(255, 255, 255, 179), Color32::WHITE, h);
         match name {
             "lyrics-timing" => {
-                // 词 timing offset chip (original per-song 0.1 s steps).
-                let offset = s.lyric_timing_offset;
-                text_c(painter, c, "词", 12.0, col);
+                s.lyric_btn_center = Some(c);
+                // `.lyrics-word-icon`: 20px 词.
+                text_c(painter, c, "词", 20.0, col);
                 if offset.abs() >= 0.05 {
                     let sign = if offset > 0.0 { "+" } else { "-" };
                     let chip = Rect::from_min_size(
@@ -3636,45 +4422,104 @@ fn draw_player(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, full
         anim::ease_out_cubic,
     );
     if vol_open || vol_anim > 0.01 {
+        // `.volume-popover`: 226px, padding `10 12 11`, radius 14, bottom 46,
+        // grid gap 8 with three rows: volume, fade-in, fade-out
+        // (`index.css:5783-5818`, `index.html:1414-1429`).
+        let pop_h = 10.0 + 3.0 * 24.0 + 2.0 * 8.0 + 11.0;
         let pop = Rect::from_min_size(
             Pos2::new(
                 (volume_btn.center().x - 113.0).clamp(full.left() + 8.0, full.right() - 234.0),
-                rect.top() - 54.0 + 6.0 * (1.0 - vol_anim),
+                rect.top() - 46.0 - pop_h + 8.0 * (1.0 - vol_anim),
             ),
-            Vec2::new(226.0, 40.0),
+            Vec2::new(226.0, pop_h),
         );
         let painter = &painter_alpha(painter, vol_anim);
         if outside_click(ui, full, pop, "volume-pop") {
             s.volume_open = false;
         }
-        panel(painter, pop, 14, Color32::from_rgba_unmultiplied(10, 12, 17, 238));
-        let slider = Rect::from_min_max(
-            Pos2::new(pop.left() + 16.0, pop.center().y - 2.0),
-            Pos2::new(pop.right() - 44.0, pop.center().y + 2.0),
-        );
-        painter.rect_filled(slider, corner(2), white_a(30));
-        let fill = Rect::from_min_max(
-            slider.min,
-            Pos2::new(slider.left() + slider.width() * s.volume, slider.bottom()),
-        );
-        painter.rect_filled(fill, corner(2), white_a(210));
-        painter.circle_filled(
-            Pos2::new(slider.left() + slider.width() * s.volume, slider.center().y),
-            5.0,
-            Color32::WHITE,
-        );
-        let sr = interact(ui, slider.expand2(Vec2::new(0.0, 8.0)), "volume-slider", Sense::click_and_drag());
-        if sr.dragged() || sr.clicked() {
-            if let Some(p) = ui.input(|i| i.pointer.interact_pos()) {
-                s.volume = ((p.x - slider.left()) / slider.width().max(1.0)).clamp(0.0, 1.0);
+        // `rgba(12,12,16,.78)` over `blur(24px) saturate(1.12)`.
+        glass(s, pop, 14.0, [0.047, 0.047, 0.063, 0.78 * vol_anim], 1.12, 1.0, 0.4, 24.0, vol_anim);
+        painter.rect_filled(pop, corner(14), Color32::from_rgba_unmultiplied(12, 12, 16, 199));
+        painter.rect_stroke(pop, corner(14), Stroke::new(1.0, white_a(23)), StrokeKind::Inside);
+        // `.volume-main-row` / `.fade-control-row`: `34px 1fr 34px` grids with
+        // 9px gaps; slider 4px track + 5px white knob.
+        let row = |i: usize| {
+            Rect::from_min_size(
+                Pos2::new(pop.left() + 12.0, pop.top() + 10.0 + i as f32 * 32.0),
+                Vec2::new(pop.width() - 24.0, 24.0),
+            )
+        };
+        let mut slider_row = |ui: &mut egui::Ui,
+                              painter: &egui::Painter,
+                              row: Rect,
+                              label: &str,
+                              value: f32,
+                              max: f32,
+                              id: &str,
+                              display: String|
+         -> f32 {
+            let label_w = if label.is_empty() { 0.0 } else { 34.0 };
+            let value_w = 34.0;
+            if !label.is_empty() {
+                text_l(painter, Pos2::new(row.left(), row.center().y - 6.0), label, 10.0, muted());
             }
-        }
-        text_r(
+            let track = Rect::from_min_max(
+                Pos2::new(row.left() + label_w + 9.0, row.center().y - 2.0),
+                Pos2::new(row.right() - value_w - 9.0, row.center().y + 2.0),
+            );
+            painter.rect_filled(track, corner(2), white_a(30));
+            let frac = (value / max).clamp(0.0, 1.0);
+            let fill = Rect::from_min_max(
+                track.min,
+                Pos2::new(track.left() + track.width() * frac, track.bottom()),
+            );
+            painter.rect_filled(fill, corner(2), white_a(210));
+            painter.circle_filled(
+                Pos2::new(track.left() + track.width() * frac, track.center().y),
+                5.0,
+                Color32::WHITE,
+            );
+            let sr = interact(ui, track.expand2(Vec2::new(0.0, 8.0)), id, Sense::click_and_drag());
+            let mut out = value;
+            if sr.dragged() || sr.clicked() {
+                if let Some(p) = ui.input(|i| i.pointer.interact_pos()) {
+                    out = (((p.x - track.left()) / track.width().max(1.0)).clamp(0.0, 1.0) * max * 20.0)
+                        .round()
+                        / 20.0;
+                }
+            }
+            text_r(
+                painter,
+                Pos2::new(row.right(), row.center().y),
+                display,
+                10.0,
+                muted(),
+            );
+            out
+        };
+        let r0 = row(0);
+        s.volume = slider_row(ui, painter, r0, "", s.volume, 1.0, "volume-slider", format!("{}%", (s.volume * 100.0) as i32));
+        let r1 = row(1);
+        s.fade_in_secs = slider_row(
+            ui,
             painter,
-            Pos2::new(pop.right() - 12.0, pop.center().y),
-            format!("{}%", (s.volume * 100.0) as i32),
-            10.0,
-            muted(),
+            r1,
+            "淡入",
+            s.fade_in_secs,
+            3.0,
+            "fade-in-slider",
+            format!("{:.2}s", s.fade_in_secs),
+        );
+        let r2 = row(2);
+        s.fade_out_secs = slider_row(
+            ui,
+            painter,
+            r2,
+            "淡出",
+            s.fade_out_secs,
+            3.0,
+            "fade-out-slider",
+            format!("{:.2}s", s.fade_out_secs),
         );
     }
 }
@@ -3795,41 +4640,64 @@ fn draw_lyric_timing_popover(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut
     if !s.lyric_timing_open {
         return;
     }
-    let anchor = Pos2::new(full.right() - 250.0, full.bottom() - 170.0);
-    let rect = Rect::from_min_size(anchor, Vec2::new(190.0, 74.0));
+    // `.lyric-timing-popover`: anchored to the 词 button, `bottom:46px`,
+    // width 226, padding 10, radius 14, gap 8 (`index.css:5832`).
+    let anchor = s
+        .lyric_btn_center
+        .unwrap_or(Pos2::new(full.right() - 250.0, full.bottom() - 170.0));
+    let w = 226.0f32;
+    let h = 10.0 + 14.0 + 8.0 + 16.0 + 8.0 + 26.0 + 10.0;
+    let rect = Rect::from_min_size(
+        Pos2::new(
+            (anchor.x - w * 0.5).clamp(full.left() + 8.0, full.right() - w - 8.0),
+            anchor.y - 30.0 - 46.0 - h,
+        ),
+        Vec2::new(w, h),
+    );
     if outside_click(ui, full, rect, "lyric-timing") {
         s.lyric_timing_open = false;
     }
-    panel(painter, rect, 14, Color32::from_rgba_unmultiplied(10, 12, 17, 242));
-    text_l(painter, Pos2::new(rect.left() + 14.0, rect.top() + 20.0), "歌词提前 / 延后", 10.5, white_a(190));
+    glass(s, rect, 14.0, [0.039, 0.039, 0.055, 0.82], 1.16, 1.0, 0.4, 24.0, 1.0);
+    painter.rect_filled(rect, corner(14), Color32::from_rgba_unmultiplied(10, 10, 14, 209));
+    painter.rect_stroke(rect, corner(14), Stroke::new(1.0, white_a(26)), StrokeKind::Inside);
+    let px = rect.left() + 10.0;
+    let py = rect.top() + 10.0;
+    // `.lyric-timing-head span` 11px/850 `.72`; strong 12px champagne.
+    text_l(painter, Pos2::new(px, py + 5.0), "歌词校准", 11.0, white_a(184));
     let offset = s.lyric_timing_offset;
-    text_c(
+    text_r(
         painter,
-        Pos2::new(rect.center().x, rect.top() + 40.0),
-        if offset.abs() < 0.05 {
-            "已同步".to_string()
-        } else if offset > 0.0 {
-            format!("提前 {:.1} 秒", offset)
-        } else {
-            format!("延后 {:.1} 秒", -offset)
-        },
+        Pos2::new(rect.right() - 10.0, py + 5.0),
+        format!("{offset:+.1}s"),
         12.0,
-        if offset.abs() < 0.05 { muted() } else { champagne() },
+        Color32::from_rgba_unmultiplied(255, 246, 200, 240),
     );
-    let minus = Rect::from_min_size(Pos2::new(rect.left() + 14.0, rect.bottom() - 26.0), Vec2::new(28.0, 20.0));
-    let plus = Rect::from_min_size(Pos2::new(rect.right() - 42.0, rect.bottom() - 26.0), Vec2::new(28.0, 20.0));
-    let reset = Rect::from_min_size(Pos2::new(rect.center().x - 24.0, rect.bottom() - 26.0), Vec2::new(48.0, 20.0));
-    if pill(ui, painter, minus, "−0.1", "lyr-minus", false, true).clicked() {
+    // `.lyric-timing-song`: 10.5px / `.44`.
+    let song = s
+        .active_track()
+        .title
+        .clone();
+    text_l(
+        painter,
+        Pos2::new(px, py + 14.0 + 8.0),
+        truncate(&song, w - 20.0, 10.5),
+        10.5,
+        white_a(112),
+    );
+    // `.lyric-timing-actions`: three equal columns gap 6.
+    let ay = py + 14.0 + 8.0 + 16.0 + 8.0;
+    let bw = (w - 20.0 - 12.0) / 3.0;
+    let minus = Rect::from_min_size(Pos2::new(px, ay), Vec2::new(bw, 26.0));
+    let reset = Rect::from_min_size(Pos2::new(px + bw + 6.0, ay), Vec2::new(bw, 26.0));
+    let plus = Rect::from_min_size(Pos2::new(px + (bw + 6.0) * 2.0, ay), Vec2::new(bw, 26.0));
+    if pill(ui, painter, minus, "-0.1", "lyr-minus", false, true).clicked() {
         s.lyric_timing_offset = (s.lyric_timing_offset - 0.1).clamp(-5.0, 5.0);
     }
     if pill(ui, painter, plus, "+0.1", "lyr-plus", false, true).clicked() {
         s.lyric_timing_offset = (s.lyric_timing_offset + 0.1).clamp(-5.0, 5.0);
     }
-    if pill(ui, painter, reset, "归零", "lyr-reset", false, true).clicked() {
+    if pill(ui, painter, reset, "0", "lyr-reset", false, true).clicked() {
         s.lyric_timing_offset = 0.0;
-    }
-    if ui.input(|i| i.pointer.any_click()) && ui.input(|i| i.pointer.interact_pos()).map(|p| !rect.contains(p)).unwrap_or(false) {
-        s.lyric_timing_open = false;
     }
 }
 
@@ -3849,9 +4717,12 @@ fn draw_playlist_panel(
     // Original: translate3d(calc(-100% - 64px), 0, 0) -> 0.
     let offset = Vec2::new(-404.0 * (1.0 - mix), 0.0);
     let painter = &painter_alpha(painter, mix);
+    // `#playlist-panel { top:78px; left:32px; width:340px;
+    // max-height:calc(100vh - 120px); padding:18px; radius:20px }`
+    // (`index.css:14347`).
     let rect = Rect::from_min_size(
         Pos2::new(full.left() + 32.0, full.top() + 78.0),
-        Vec2::new(340.0, (full.height() - 120.0).min(720.0)),
+        Vec2::new(340.0, full.height() - 120.0),
     )
     .translate(offset);
     s.hot_rects.push(rect);
@@ -3887,9 +4758,64 @@ fn draw_playlist_panel(
             if over_dashboard { (238.0 * mix) as u8 } else { (70.0 * mix) as u8 },
         ),
     );
+    // `.playlist-panel-sticky`: sticky header at `top:-18`, margin
+    // `-18 -18 12`, padding `18 18 10`, radius `20 20 15 15`, own gradient
+    // over `blur(38px) saturate(1.34) brightness(1.06)`, accent hairline
+    // (`index.css:14432`).
+    let sticky = Rect::from_min_size(rect.min, Vec2::new(rect.width(), 92.0));
+    glass(s, sticky, 20.0, [0.055, 0.063, 0.078, 0.94 * mix], 1.34, 1.06, 0.6, 38.0, mix);
+    painter.rect_filled(sticky, corner(20), Color32::from_rgba_unmultiplied(12, 14, 18, (240.0 * mix) as u8));
+    painter.rect_stroke(sticky, corner(20), Stroke::new(1.0, white_a((23.0 * mix) as u8)), StrokeKind::Inside);
+    painter.line_segment(
+        [
+            Pos2::new(sticky.left() + 14.0, sticky.bottom() - 0.5),
+            Pos2::new(sticky.right() - 14.0, sticky.bottom() - 0.5),
+        ],
+        Stroke::new(1.0, white_a((56.0 * mix) as u8)),
+    );
     text_l(painter, Pos2::new(rect.left() + 18.0, rect.top() + 26.0), "歌单 / 队列", 14.0, ink());
-    text_l(painter, Pos2::new(rect.left() + 18.0, rect.top() + 46.0), "QUEUE · 鼠标移开自动隐藏", 9.0, muted());
-    let shuffle = Rect::from_min_size(Pos2::new(rect.right() - 76.0, rect.top() + 16.0), Vec2::new(58.0, 24.0));
+    text_l(painter, Pos2::new(rect.left() + 18.0, rect.top() + 46.0), "QUEUE · 鼠标移开自动隐藏", 9.0, white_a(122));
+    // `#playlist-pin-btn` (30×30) + `随机` in `.queue-head-act` gap 6.
+    let shuffle = Rect::from_min_size(Pos2::new(rect.right() - 18.0 - 58.0, rect.top() + 16.0), Vec2::new(58.0, 24.0));
+    let pin = Rect::from_min_size(Pos2::new(shuffle.left() - 36.0, rect.top() + 13.0), Vec2::new(30.0, 30.0));
+    let pin_resp = interact(ui, pin, "playlist-pin", Sense::click());
+    let pin_h = hover_amount(ui, &pin_resp);
+    if pin_resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    painter.rect_filled(
+        pin,
+        corner(8),
+        if s.playlist_pinned {
+            Color32::from_rgba_unmultiplied(0, 245, 212, 26)
+        } else {
+            white_a((14.0 * pin_h) as u8)
+        },
+    );
+    painter.rect_stroke(
+        pin,
+        corner(8),
+        Stroke::new(
+            1.0,
+            if s.playlist_pinned {
+                Color32::from_rgba_unmultiplied(0, 245, 212, 97)
+            } else {
+                white_a(20)
+            },
+        ),
+        StrokeKind::Inside,
+    );
+    // Pin glyph.
+    let pc = pin.center();
+    let pcol = if s.playlist_pinned { Color32::WHITE } else { lerp_color(white_a(140), Color32::WHITE, pin_h) };
+    painter.line_segment([pc + Vec2::new(2.0, -5.0), pc + Vec2::new(5.0, -2.0)], Stroke::new(1.4, pcol));
+    painter.line_segment([pc + Vec2::new(-3.0, 4.0), pc + Vec2::new(0.0, 7.0)], Stroke::new(1.4, pcol));
+    painter.line_segment([pc + Vec2::new(2.0, -5.0), pc + Vec2::new(-1.0, 0.0)], Stroke::new(1.4, pcol));
+    painter.line_segment([pc + Vec2::new(0.0, 7.0), pc + Vec2::new(-4.0, 8.0)], Stroke::new(1.4, pcol));
+    if pin_resp.clicked() {
+        s.playlist_pinned = !s.playlist_pinned;
+        s.toast(if s.playlist_pinned { "歌单常开" } else { "歌单恢复自动隐藏" });
+    }
     if pill(ui, painter, shuffle, "随机", "playlist-shuffle", false, true).clicked() {
         // Really reorder the queue (original `reorderQueueForShufflePlayback-
         // Order`): the app shuffles the rows and the provider track list in
@@ -3897,18 +4823,94 @@ fn draw_playlist_panel(
         s.queue_shuffle_request = true;
         s.toast("已随机排序队列");
     }
+    // `.panel-tab`: padding `6 12`, r999, 11px; active mint `.10` + border
+    // `.34` (`index.css:14511`).
     let tabs = ["当前队列", "我的歌单", "我的播客"];
-    let tab_w = 82.0;
+    let mut tx = rect.left() + 18.0;
     for (i, tab) in tabs.iter().enumerate() {
-        let r = Rect::from_min_size(
-            Pos2::new(rect.left() + 14.0 + i as f32 * (tab_w + 6.0), rect.top() + 62.0),
-            Vec2::new(tab_w, 24.0),
+        let w = painter
+            .layout_no_wrap(tab.to_string(), FontId::proportional(11.0), ink())
+            .size()
+            .x
+            + 24.0;
+        let r = Rect::from_min_size(Pos2::new(tx, rect.top() + 64.0), Vec2::new(w, 28.0));
+        tx += w + 8.0;
+        let resp = interact(ui, r, &format!("playlist-tab-{i}"), Sense::click());
+        let h = hover_amount(ui, &resp);
+        if resp.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        let active = s.playlist_tab == i;
+        painter.rect_filled(
+            r,
+            corner(14),
+            if active {
+                Color32::from_rgba_unmultiplied(0, 245, 212, 26)
+            } else {
+                lerp_color(white_a(8), white_a(16), h)
+            },
         );
-        if pill(ui, painter, r, tab, &format!("playlist-tab-{i}"), s.playlist_tab == i, true).clicked() {
+        painter.rect_stroke(
+            r,
+            corner(14),
+            Stroke::new(
+                1.0,
+                if active {
+                    Color32::from_rgba_unmultiplied(0, 245, 212, 87)
+                } else {
+                    white_a(26)
+                },
+            ),
+            StrokeKind::Inside,
+        );
+        text_c(
+            painter,
+            r.center(),
+            tab,
+            11.0,
+            if active {
+                Color32::from_rgb(234, 255, 251)
+            } else {
+                lerp_color(white_a(140), Color32::WHITE, h)
+            },
+        );
+        if resp.clicked() {
             s.playlist_tab = i;
         }
     }
-    let list_top = rect.top() + 98.0;
+    // `.queue-toolbar` / `.queue-chip` + `切换模式` / `清空`.
+    let list_top = rect.top() + 150.0;
+    let chip_y = rect.top() + 106.0;
+    let chip_label = match s.play_mode {
+        1 => "随机播放",
+        2 => "单曲循环",
+        _ => "顺序循环",
+    };
+    let chip_w = painter
+        .layout_no_wrap(chip_label.to_string(), FontId::proportional(10.5), ink())
+        .size()
+        .x
+        + 20.0;
+    painter.rect_filled(
+        Rect::from_min_size(Pos2::new(rect.left() + 18.0, chip_y), Vec2::new(chip_w, 26.0)),
+        corner(13),
+        white_a(10),
+    );
+    text_c(
+        painter,
+        Pos2::new(rect.left() + 18.0 + chip_w * 0.5, chip_y + 13.0),
+        chip_label,
+        10.5,
+        white_a(170),
+    );
+    let mode_btn = Rect::from_min_size(Pos2::new(rect.right() - 18.0 - 58.0 - 66.0, chip_y), Vec2::new(58.0, 26.0));
+    let clear_btn = Rect::from_min_size(Pos2::new(rect.right() - 18.0 - 58.0, chip_y), Vec2::new(58.0, 26.0));
+    if pill(ui, painter, mode_btn, "切换模式", "queue-mode", false, true).clicked() {
+        s.play_mode = (s.play_mode + 1) % 3;
+    }
+    if pill(ui, painter, clear_btn, "清空", "queue-clear", false, true).clicked() {
+        s.queue_clear_request = true;
+    }
     if s.playlist_tab == 2 {
         text_c(painter, Pos2::new(rect.center().x, list_top + 60.0), "登录后显示我的播客", 12.0, muted());
         return;
@@ -3926,37 +4928,40 @@ fn draw_playlist_panel(
         Vec::new()
     };
     if s.playlist_tab == 0 {
-        // Rows stagger in from the panel-open clock (original
-        // `animateListItems(x:-8, y:6, stagger:.01, .20s, limit 16)`).
+        // `.queue-item`: padding 8, gap 10, radius 10,
+        // `rgba(255,255,255,.025)` + `.04` border, active mint `.075`/`.34`;
+        // 38px cover r6; `.queue-list` gap 6 (`index.css:14591-14620`).
         let stagger_age = (s.now - s.playlist_rows_at).max(0.0) as f32;
         let mut y = list_top;
         for (i, track) in s.queue.clone().iter().enumerate() {
             let t = ((stagger_age - i as f32 * 0.010) / 0.20).clamp(0.0, 1.0);
             let st = if i < 16 { anim::ease_out_cubic(t) } else { 1.0 };
             let row = Rect::from_min_size(
-                Pos2::new(rect.left() + 10.0 - 8.0 * (1.0 - st), y + 6.0 * (1.0 - st)),
-                Vec2::new(rect.width() - 20.0, 58.0),
+                Pos2::new(rect.left() + 18.0 - 8.0 * (1.0 - st), y + 6.0 * (1.0 - st)),
+                Vec2::new(rect.width() - 36.0, 56.0),
             );
             let resp = interact(ui, row, &format!("queue-row-{i}"), Sense::click());
             let rh = hover_anim(ui, &resp, HOVER_ROW_S);
             if s.active == i {
-                painter.rect_filled(row, corner(12), white_a((18.0 + 4.0 * rh) as u8));
-            } else if rh > 0.005 {
-                painter.rect_filled(row, corner(12), white_a((10.0 * rh) as u8));
+                painter.rect_filled(row, corner(10), Color32::from_rgba_unmultiplied(0, 245, 212, 19));
+                painter.rect_stroke(row, corner(10), Stroke::new(1.0, Color32::from_rgba_unmultiplied(0, 245, 212, 87)), StrokeKind::Inside);
+            } else {
+                painter.rect_filled(row, corner(10), lerp_color(white_a(6), white_a(13), rh));
+                painter.rect_stroke(row, corner(10), Stroke::new(1.0, white_a(10)), StrokeKind::Inside);
             }
             if resp.hovered() {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
             }
-            let art = Rect::from_min_size(Pos2::new(row.left() + 6.0, row.center().y - 21.0), Vec2::splat(42.0));
-            track_art(ui, painter, s, art, track, 10);
+            let art = Rect::from_min_size(Pos2::new(row.left() + 8.0, row.center().y - 19.0), Vec2::splat(38.0));
+            track_art(ui, painter, s, art, track, 6);
             text_l(
                 painter,
                 Pos2::new(art.right() + 10.0, row.center().y - 9.0),
-                truncate(&track.title, row.width() - 120.0, 12.5),
+                truncate(&track.title, row.width() - 130.0, 12.5),
                 12.5,
                 ink(),
             );
-            text_l(painter, Pos2::new(art.right() + 10.0, row.center().y + 9.0), truncate(&track.artist, row.width() - 120.0, 10.0), 10.0, muted());
+            text_l(painter, Pos2::new(art.right() + 10.0, row.center().y + 7.0), truncate(&track.artist, row.width() - 130.0, 10.5), 10.5, white_a(107));
             text_r(
                 painter,
                 Pos2::new(row.right() - 10.0, row.center().y),
@@ -4110,14 +5115,16 @@ fn draw_fx_panel(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, fu
     let presets = preset_names();
     let cols = 2;
     let cw = (content.width() - 10.0) / cols as f32;
-    let ch = 56.0;
+    // `.preset-card { min-height: 94px; border-radius: 11px; border: 1.5px }
+    // (`index.css:11888`).
+    let ch = 94.0;
     let mut y = content.top();
     for (i, (name, sub, hue)) in presets.iter().enumerate() {
         let preset_id = PRESET_ORDER[i];
         let col = i % cols;
         let row = i / cols;
         let r = Rect::from_min_size(
-            Pos2::new(content.left() + col as f32 * (cw + 10.0), content.top() + row as f32 * (ch + 6.0)),
+            Pos2::new(content.left() + col as f32 * (cw + 10.0), content.top() + row as f32 * (ch + 8.0)),
             Vec2::new(cw, ch),
         );
         if r.bottom() > content.bottom() {
@@ -4128,36 +5135,68 @@ fn draw_fx_panel(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, fu
         if resp.hovered() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         }
-        // 1px lift + slight scale; the fill and border fade instead of popping.
-        let r = lift_scale(r, 1.0 * hover, 1.0 + 0.004 * hover);
+        let active = s.selected_preset == preset_id;
         painter.rect_filled(
             r,
-            corner(12),
-            lerp_color(
-                Color32::from_rgba_unmultiplied(16, 19, 24, 230),
-                Color32::from_rgba_unmultiplied(22, 26, 33, 238),
-                hover,
-            ),
+            corner(11),
+            if active {
+                Color32::from_rgba_unmultiplied(0, 245, 212, 19)
+            } else {
+                lerp_color(white_a(6), white_a(13), hover)
+            },
         );
-        if s.selected_preset == preset_id {
-            painter.rect_stroke(r, corner(12), Stroke::new(1.0, white_a(44)), StrokeKind::Inside);
-        } else if hover > 0.005 {
+        if active {
+            // Active: mint border `.54` + outer ring `.22` + mint glow.
+            painter.rect_stroke(r, corner(11), Stroke::new(1.5, Color32::from_rgba_unmultiplied(0, 245, 212, 138)), StrokeKind::Inside);
+            painter.rect_stroke(r.expand(1.0), corner(12), Stroke::new(1.0, Color32::from_rgba_unmultiplied(0, 245, 212, 56)), StrokeKind::Outside);
+        } else {
             painter.rect_stroke(
                 r,
-                corner(12),
-                Stroke::new(1.0, white_a((44.0 * hover) as u8)),
+                corner(11),
+                Stroke::new(1.5, white_a((20.0 + 30.0 * hover) as u8)),
                 StrokeKind::Inside,
             );
         }
-        let art = Rect::from_min_size(Pos2::new(r.left() + 8.0, r.top() + 9.0), Vec2::new(38.0, r.height() - 18.0));
-        cover_art(painter, art, *hue, 8);
-        text_l(painter, Pos2::new(art.right() + 8.0, r.top() + 20.0), truncate(name, r.width() - 64.0, 10.5), 10.5, ink());
-        text_l(painter, Pos2::new(art.right() + 8.0, r.top() + 37.0), truncate(sub, r.width() - 64.0, 8.0), 8.0, muted());
+        // `.preset-card`: 24px icon top-right (`.pc-icon`, `.45`), name
+        // 13px/700 `.92` and desc 10px `.44` bottom-aligned, padding 10
+        // (`index.css:11920-11945`).
+        let ic = Rect::from_min_size(Pos2::new(r.right() - 32.0, r.top() + 8.0), Vec2::splat(24.0));
+        let icon_col = if active {
+            home_accent()
+        } else {
+            white_a(115)
+        };
+        // Simple preset glyph: concentric rings / wave depending on index.
+        match i % 4 {
+            0 => {
+                painter.circle_stroke(ic.center(), 7.0, Stroke::new(1.4, icon_col));
+                painter.circle_stroke(ic.center(), 3.0, Stroke::new(1.4, icon_col));
+            }
+            1 => {
+                for k in -1..=1 {
+                    let y0 = ic.center().y + k as f32 * 4.0;
+                    painter.line_segment(
+                        [Pos2::new(ic.left() + 5.0, y0), Pos2::new(ic.right() - 5.0, y0)],
+                        Stroke::new(1.4, icon_col),
+                    );
+                }
+            }
+            2 => {
+                painter.circle_stroke(ic.center(), 7.0, Stroke::new(1.4, icon_col));
+                painter.circle_filled(ic.center(), 1.6, icon_col);
+            }
+            _ => {
+                painter.line_segment([ic.center() + Vec2::new(-7.0, 3.0), ic.center() + Vec2::new(7.0, -3.0)], Stroke::new(1.4, icon_col));
+                painter.line_segment([ic.center() + Vec2::new(-7.0, -3.0), ic.center() + Vec2::new(7.0, 3.0)], Stroke::new(1.4, icon_col));
+            }
+        }
+        text_l(painter, Pos2::new(r.left() + 10.0, r.bottom() - 30.0), truncate(name, r.width() - 20.0, 13.0), 13.0, if active { Color32::WHITE } else { white_a(235) });
+        text_l(painter, Pos2::new(r.left() + 10.0, r.bottom() - 15.0), truncate(sub, r.width() - 20.0, 10.0), 10.0, white_a(112));
         if resp.clicked() {
             s.selected_preset = preset_id;
             s.toast(format!("已选择视觉预设：{name}"));
         }
-        y += ch + 6.0;
+        y += ch + 8.0;
         let _ = row;
     }
 
@@ -4166,6 +5205,18 @@ fn draw_fx_panel(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, fu
     let mut cy = controls_top;
     fx_slider(ui, painter, content, &mut cy, "强度", &mut s.fx.intensity, (0.3, 1.6), "fx-intensity");
     fx_slider(ui, painter, content, &mut cy, "速度", &mut s.fx.speed, (0.2, 3.0), "fx-speed");
+
+    // `.fx-actions` 恢复默认 at the bottom of the 常用 page
+    // (`fxConsoleItem('.fx-actions', '恢复默认')`).
+    let reset = Rect::from_min_size(
+        Pos2::new(content.left(), (cy + 8.0).min(content.bottom() - 32.0)),
+        Vec2::new(content.width(), 28.0),
+    );
+    if pill(ui, painter, reset, "恢复默认", "fx-reset", false, true).clicked() {
+        s.fx = FxSettings::default();
+        s.selected_preset = 0;
+        s.toast("已恢复视觉默认参数");
+    }
 }
 
 /// Draggable FX slider row: label on the left, value on the right. Advances
@@ -4295,7 +5346,235 @@ fn draw_fx_tab_content(
         }
         _ => {}
     }
+    // The remaining console rows of this tab (`FX_CONSOLE_LAYOUT` in
+    // `07-fx/09-console-workspace.js`), rendered from the same data table so
+    // every group / item of the original 189-entry console is present and
+    // persists through `FxSettings::extra`.
+    let group_list = FX_GROUPS[s.fx_tab.min(FX_GROUPS.len() - 1)];
+    for (group_name, items) in group_list {
+        if cy + 26.0 > content.bottom() {
+            break;
+        }
+        cy += 8.0;
+        text_l(painter, Pos2::new(content.left(), cy + 8.0), *group_name, 10.0, white_a(120));
+        cy += 20.0;
+        for (label, kind) in items.iter() {
+            if cy + 28.0 > content.bottom() {
+                break;
+            }
+            match kind {
+                Kind::Slider => {
+                    let id = format!("fx-extra-{label}");
+                    let mut value = *s.fx.extra.get(*label).unwrap_or(&0.5);
+                    fx_slider(ui, painter, content, &mut cy, label, &mut value, (0.0, 1.0), &id);
+                    s.fx.extra.insert(label.to_string(), value);
+                }
+                Kind::Toggle => {
+                    let on = s.fx.extra.get(*label).copied().unwrap_or(1.0) > 0.5;
+                    let r = Rect::from_min_size(
+                        Pos2::new(content.left(), cy + 2.0),
+                        Vec2::new(content.width(), 26.0),
+                    );
+                    let label_txt = format!("{label}：{}", if on { "开" } else { "关" });
+                    if pill(ui, painter, r, &label_txt, &format!("fx-extra-{label}"), on, true).clicked() {
+                        s.fx.extra.insert(label.to_string(), if on { 0.0 } else { 1.0 });
+                    }
+                    cy += 30.0;
+                }
+                Kind::Color | Kind::Seg => {
+                    // Colour wheels and segmented controls are not editable
+                    // in the native console yet; show the row so the layout
+                    // matches and persist a placeholder.
+                    text_l(painter, Pos2::new(content.left(), cy + 12.0), *label, 10.5, white_a(180));
+                    let value = s.fx.extra.get(*label).copied().unwrap_or(0.5);
+                    let track = Rect::from_min_max(
+                        Pos2::new(content.left() + 88.0, cy + 9.0),
+                        Pos2::new(content.right() - 52.0, cy + 15.0),
+                    );
+                    painter.rect_filled(track, corner(3), white_a(24));
+                    painter.rect_filled(
+                        Rect::from_min_max(track.min, Pos2::new(track.left() + track.width() * value, track.bottom())),
+                        corner(3),
+                        white_a(190),
+                    );
+                    cy += 32.0;
+                }
+            }
+        }
+    }
 }
+
+/// Console row kinds, mirroring `fxConsoleItem`'s control types.
+#[derive(Clone, Copy)]
+enum Kind {
+    Slider,
+    Toggle,
+    Color,
+    Seg,
+}
+
+/// The remaining FX-console rows per tab, transcribed from
+/// `FX_CONSOLE_LAYOUT` (`07-fx/09-console-workspace.js`). Tabs: 0 常用
+/// (presets + live sliders, drawn directly), 1 界面, 2 歌词, 3 动效, 4 歌单架,
+/// 5 系统.
+#[allow(clippy::type_complexity)]
+const FX_GROUPS: [&[(&str, &[(&str, Kind)])]; 6] = [
+    &[],
+    &[
+        ("背景媒体", &[
+            ("背景透明度", Kind::Slider),
+            ("裁切左右", Kind::Slider),
+            ("裁切上下", Kind::Slider),
+            ("裁切缩放", Kind::Slider),
+        ]),
+        ("玻璃与左栏", &[
+            ("窗口背景透明", Kind::Slider),
+            ("毛玻璃透明", Kind::Slider),
+            ("左栏雾面", Kind::Slider),
+            ("左栏遮挡", Kind::Slider),
+            ("左栏唤出", Kind::Slider),
+            ("左栏收起", Kind::Slider),
+        ]),
+    ],
+    &[
+        ("显示与翻译", &[
+            ("显示行数", Kind::Slider),
+            ("译文间距", Kind::Slider),
+            ("译文字号", Kind::Slider),
+            ("译文透明", Kind::Slider),
+        ]),
+        ("颜色与光效", &[
+            ("溢光强度", Kind::Slider),
+            ("亮底避光", Kind::Slider),
+        ]),
+        ("字体与排版", &[
+            ("字间距", Kind::Slider),
+            ("行距", Kind::Slider),
+            ("字重", Kind::Slider),
+            ("歌词大小", Kind::Slider),
+            ("左右位置", Kind::Slider),
+            ("上下位置", Kind::Slider),
+            ("前后景深", Kind::Slider),
+            ("上下旋转", Kind::Slider),
+            ("左右旋转", Kind::Slider),
+        ]),
+        ("歌词动画", &[
+            ("上下句清晰", Kind::Slider),
+            ("上下句间距", Kind::Slider),
+            ("边缘渐隐", Kind::Slider),
+            ("动画柔顺", Kind::Slider),
+        ]),
+        ("桌面歌词", &[
+            ("桌面歌词大小", Kind::Slider),
+            ("桌面歌词透明度", Kind::Slider),
+            ("桌面歌词高度", Kind::Slider),
+        ]),
+    ],
+    &[
+        ("粒子与光影", &[
+            ("光晕强度", Kind::Slider),
+        ]),
+        ("音域地形", &[
+            ("地面起伏", Kind::Slider),
+            ("起伏速度", Kind::Slider),
+            ("地形密度", Kind::Slider),
+            ("地面范围", Kind::Slider),
+            ("歌词避让", Kind::Slider),
+            ("地面远近", Kind::Slider),
+            ("地形自转", Kind::Slider),
+            ("音域光强", Kind::Slider),
+        ]),
+        ("频谱响应", &[
+            ("Kick 灵敏", Kind::Slider),
+            ("范围起点", Kind::Slider),
+            ("范围终点", Kind::Slider),
+            ("触发阈值", Kind::Slider),
+            ("触发力度", Kind::Slider),
+            ("中心低频", Kind::Slider),
+            ("低频重量", Kind::Slider),
+            ("慢波流动", Kind::Slider),
+            ("方向流", Kind::Slider),
+            ("尖峰", Kind::Slider),
+            ("闪光触发", Kind::Slider),
+            ("边缘微闪", Kind::Slider),
+            ("空气颗粒", Kind::Slider),
+        ]),
+        ("音域方块", &[
+            ("方块数量", Kind::Slider),
+            ("方块强度", Kind::Slider),
+            ("方块小值", Kind::Slider),
+            ("方块大值", Kind::Slider),
+            ("方块速度", Kind::Slider),
+        ]),
+        ("音域回响 · WE", &[
+            ("输入压制", Kind::Slider),
+            ("音频响应", Kind::Slider),
+            ("响应范围", Kind::Slider),
+            ("中心高光", Kind::Slider),
+        ]),
+    ],
+    &[
+        ("外观与位置", &[
+            ("歌单架大小", Kind::Slider),
+            ("左右位置", Kind::Slider),
+            ("上下位置", Kind::Slider),
+            ("前后景深", Kind::Slider),
+            ("侧向角度", Kind::Slider),
+            ("整体透明度", Kind::Slider),
+            ("背景透明度", Kind::Slider),
+        ]),
+        ("详情页位置", &[
+            ("详情左右", Kind::Slider),
+            ("详情上下", Kind::Slider),
+            ("详情前后", Kind::Slider),
+            ("详情大小", Kind::Slider),
+            ("详情俯仰", Kind::Slider),
+            ("详情侧旋", Kind::Slider),
+            ("详情行间距", Kind::Slider),
+        ]),
+        ("详情页动画", &[
+            ("展开秒数", Kind::Slider),
+            ("关闭秒数", Kind::Slider),
+            ("行入场秒数", Kind::Slider),
+            ("展开位移", Kind::Slider),
+            ("悬浮视差", Kind::Slider),
+        ]),
+        ("唤出动画", &[
+            ("唤出秒数", Kind::Slider),
+            ("收起秒数", Kind::Slider),
+            ("唤出位移", Kind::Slider),
+            ("卡片错层", Kind::Slider),
+            ("唤出缩放", Kind::Slider),
+            ("唤出视差", Kind::Slider),
+            ("镜头进入速度", Kind::Slider),
+            ("镜头离开速度", Kind::Slider),
+        ]),
+        ("摄像头交互", &[
+            ("播放手势", Kind::Slider),
+        ]),
+    ],
+    &[
+        ("性能与后台", &[
+            ("歌词实时边界", Kind::Toggle),
+            ("上下句高清纹理", Kind::Toggle),
+            ("全局歌词避光", Kind::Toggle),
+            ("封面粒子避光", Kind::Toggle),
+            ("直播后台保持", Kind::Toggle),
+        ]),
+        ("内存管理", &[
+            ("自动压缩播放器", Kind::Toggle),
+            ("后台触发压缩", Kind::Toggle),
+            ("系统级定时释放", Kind::Toggle),
+            ("需要时请求管理员", Kind::Toggle),
+            ("系统释放范围", Kind::Seg),
+            ("定时释放", Kind::Slider),
+            ("占用阈值", Kind::Slider),
+        ]),
+        ("缓存与存储", &[
+            ("本地缓存", Kind::Slider),
+        ]),
+    ],
+
 
 /// 系统 tab: build information and the manual update check. The other tabs
 /// still share the preset grid; only this one has dedicated content.
@@ -4446,6 +5725,87 @@ fn fx_system_card(
 }
 
 // ---------------------------------------------------------------------------
+// track detail modal
+// ---------------------------------------------------------------------------
+
+/// `#track-detail-modal` (`index.html:1807`): a centred `.modal` card
+/// (`index.css:7642`: gradient `rgba(24,23,26,.96) → rgba(12,11,12,.92)`,
+/// champagne border `.16`, radius 18, padding 32, max-width 380) with the
+/// current track's cover, title, artist, album, source and duration.
+fn draw_track_detail_modal(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, full: Rect) {
+    let anim = ui.ctx().animate_bool_with_time_and_easing(
+        egui::Id::new(("mineradio", "track-detail-anim")),
+        s.track_detail_open,
+        0.28,
+        anim::ease_out_cubic,
+    );
+    if anim <= 0.01 {
+        return;
+    }
+    painter.rect_filled(full, corner(0), black_a((199.0 * anim) as u8));
+    for i in 0..6 {
+        let t = i as f32 / 5.0;
+        painter.circle_filled(
+            Pos2::new(full.center().x, full.center().y - full.height() * 0.02),
+            full.height() * 0.34 * (1.0 - t),
+            Color32::from_rgba_unmultiplied(244, 210, 138, (5.0 * (1.0 - t) * anim) as u8),
+        );
+    }
+    let w = 380.0f32.min(full.width() - 44.0);
+    let h = 420.0f32.min(full.height() - 44.0);
+    let rect = Rect::from_center_size(
+        full.center() + Vec2::new(0.0, 18.0 * (1.0 - anim)),
+        Vec2::new(w, h) * (0.97 + 0.03 * anim),
+    );
+    s.hot_rects.push(rect);
+    if outside_click(ui, full, rect, "track-detail") {
+        s.track_detail_open = false;
+    }
+    let p = &painter_alpha(painter, anim);
+    p.rect_filled(rect, corner(18), Color32::from_rgba_unmultiplied(18, 17, 20, 248));
+    p.rect_stroke(rect, corner(18), Stroke::new(1.0, Color32::from_rgba_unmultiplied(244, 210, 138, 41)), StrokeKind::Inside);
+
+    let track = s.active_track().clone();
+    // `.modal h2`: 18px / 500 / ls .5, margin-bottom 18.
+    let heading = match s.track_detail_view {
+        1 => "歌手详情",
+        2 => "专辑详情",
+        _ => "歌曲详情",
+    };
+    text_c(p, Pos2::new(rect.center().x, rect.top() + 34.0), heading, 18.0, Color32::from_rgba_unmultiplied(255, 255, 255, 242));
+    // Cover 160², radius 14.
+    let cover = Rect::from_center_size(Pos2::new(rect.center().x, rect.top() + 150.0), Vec2::splat(160.0));
+    track_art(ui, p, s, cover, &track, 14);
+    // Title / artist / album / source rows.
+    let mut y = cover.bottom() + 28.0;
+    let rows: [(&str, String); 5] = [
+        ("歌曲", track.title.clone()),
+        ("歌手", track.artist.clone()),
+        ("专辑", track.album.clone()),
+        ("来源", track.source.to_string()),
+        ("时长", format!("{}:{:02}", track.duration / 60, track.duration % 60)),
+    ];
+    for (label, value) in rows.iter() {
+        text_l(p, Pos2::new(rect.left() + 32.0, y), *label, 11.0, white_a(110));
+        text_r(p, Pos2::new(rect.right() - 32.0, y), truncate(value, rect.width() - 130.0, 12.5), 12.5, ink());
+        y += 22.0;
+    }
+    // `.btn-row` 关闭.
+    let close = Rect::from_min_size(
+        Pos2::new(rect.center().x - 44.0, rect.bottom() - 48.0),
+        Vec2::new(88.0, 32.0),
+    );
+    let cresp = interact(ui, close, "track-detail-close", Sense::click());
+    let ch = hover_amount(ui, &cresp);
+    p.rect_filled(close, corner(8), white_a((13.0 + 18.0 * ch) as u8));
+    p.rect_stroke(close, corner(8), Stroke::new(1.0, white_a(38)), StrokeKind::Inside);
+    text_c(p, close.center(), "关闭", 12.5, ink());
+    if cresp.clicked() {
+        s.track_detail_open = false;
+    }
+}
+
+// ---------------------------------------------------------------------------
 // login modal
 // ---------------------------------------------------------------------------
 
@@ -4461,7 +5821,17 @@ fn draw_login_modal(
     let mask_mix = mask_mix.clamp(0.0, 1.0);
     // Backdrop fades over .38s (power2.out); panel rises 26px and scales
     // .965 -> 1 over .68s (expo.out), closing together in .30s.
-    painter.rect_filled(full, corner(0), black_a((150.0 * mask_mix) as u8));
+    // `.modal-mask`: `rgba(0,0,0,.78)` + champagne radial at 50% 48%
+    // (`index.css:7620`).
+    painter.rect_filled(full, corner(0), black_a((199.0 * mask_mix) as u8));
+    for i in 0..6 {
+        let t = i as f32 / 5.0;
+        painter.circle_filled(
+            Pos2::new(full.center().x, full.center().y - full.height() * 0.02),
+            full.height() * 0.34 * (1.0 - t),
+            Color32::from_rgba_unmultiplied(244, 210, 138, (5.0 * (1.0 - t) * mask_mix) as u8),
+        );
+    }
     let scale = 0.965 + 0.035 * panel_mix;
     // `.dual-login-modal`: 610–720 px wide, 24/30 padding, 24 px radius.
     let panel_w = 640.0f32.min(full.width() - 44.0);
@@ -5066,46 +6436,62 @@ fn draw_trial_banner(
         0.5,
         anim::ease_out_cubic,
     );
-    let text = "仅播放试听片段";
-    let w = 96.0 + text.len() as f32 * 6.4;
+    // Text by login / vip level (`P13:1248-1261`).
+    let text = if s.login_ok && s.account_vip {
+        "此歌曲需要单曲、专辑购买或更高权限"
+    } else if s.login_ok {
+        "此歌曲需 VIP · 当前仅播放试听片段"
+    } else {
+        "当前未登录 · 仅播放试听片段"
+    };
+    let text_w = painter
+        .layout_no_wrap(text.to_string(), FontId::proportional(12.0), champagne())
+        .size()
+        .x;
+    // `padding: 10px 18px 10px 14px`, gap 10 (`index.css:7541`); desktop top
+    // 112 (`736`), stage 80.
+    let login_btn = !s.login_ok;
+    let w = 14.0 + 18.0 + 10.0 + text_w + if login_btn { 10.0 + 74.0 } else { 0.0 } + 10.0 + 20.0 + 18.0;
     let rect = Rect::from_center_size(
-        Pos2::new(full.center().x, full.top() + 80.0 + 22.0 - 10.0 * (1.0 - show)),
+        Pos2::new(full.center().x, full.top() + 112.0 + 22.0 - 10.0 * (1.0 - show)),
         Vec2::new(w, 38.0),
     );
     let p = painter_alpha(painter, show);
     // rgba(244,210,138,.11) over blur(20px), 12px radius, champagne border.
-    painter.rect_filled(rect, corner(12), Color32::from_rgba_unmultiplied(244, 210, 138, 28));
-    painter.rect_stroke(
+    p.rect_filled(rect, corner(12), Color32::from_rgba_unmultiplied(244, 210, 138, 28));
+    p.rect_stroke(
         rect,
         corner(12),
         Stroke::new(1.0, Color32::from_rgba_unmultiplied(244, 210, 138, 102)),
         StrokeKind::Inside,
     );
-    // Warning glyph.
-    let ic = Pos2::new(rect.left() + 20.0, rect.center().y);
+    // Warning glyph (`.ic`).
+    let ic = Pos2::new(rect.left() + 14.0 + 9.0, rect.center().y);
     p.circle_stroke(ic, 7.0, Stroke::new(1.2, champagne()));
     text_c(&p, ic, "!", 9.0, champagne());
-    text_l(&p, Pos2::new(rect.left() + 36.0, rect.center().y), text, 12.0, champagne());
-    // 扫码登录 chip.
-    let login = Rect::from_min_size(
-        Pos2::new(rect.left() + 36.0 + text.len() as f32 * 6.4 + 10.0, rect.center().y - 11.0),
-        Vec2::new(64.0, 22.0),
-    );
-    let resp = interact(ui, login, "trial-login", Sense::click());
-    let h = hover_amount(ui, &resp);
-    painter.rect_filled(login, corner(6), white_a((26.0 + 20.0 * h) as u8));
-    text_c(&p, login.center(), "扫码登录", 10.0, ink());
-    if resp.hovered() {
-        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    text_l(&p, Pos2::new(ic.x + 10.0, rect.center().y), text, 12.0, champagne());
+    let mut x = ic.x + 10.0 + text_w + 10.0;
+    if login_btn {
+        // `#trial-login-btn`: white pill `rgba(255,255,255,.1)`, padding 4 10.
+        let login = Rect::from_center_size(Pos2::new(x + 37.0, rect.center().y), Vec2::new(74.0, 24.0));
+        let resp = interact(ui, login, "trial-login", Sense::click());
+        let h = hover_amount(ui, &resp);
+        p.rect_filled(login, corner(8), white_a((26.0 + 20.0 * h) as u8));
+        text_c(&p, login.center(), "去登录", 10.0, Color32::WHITE);
+        if resp.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        if resp.clicked() {
+            s.login_open = true;
+            s.login_requested = true;
+            s.login_status = "正在获取二维码…".to_string();
+        }
+        x += 74.0 + 10.0;
     }
-    if resp.clicked() {
-        s.login_open = true;
-        s.login_requested = true;
-        s.login_status = "正在获取二维码…".to_string();
-    }
+    let _ = x;
     // Dismiss ×.
     let close = Rect::from_center_size(
-        Pos2::new(rect.right() - 14.0, rect.center().y),
+        Pos2::new(rect.right() - 18.0, rect.center().y),
         Vec2::splat(20.0),
     );
     let cresp = interact(ui, close, "trial-close", Sense::click());
@@ -5136,27 +6522,31 @@ fn draw_toast(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, full:
     let fade_out = anim::smoothstep((remaining / TOAST_OUT_S).clamp(0.0, 1.0) as f32);
     let alpha = fade_in.min(fade_out);
     let dy = -8.0 * (1.0 - fade_in);
-    // Original #toast: 10px radius, 12.5px text, 10/18 padding, top 84px.
-    let w = (msg.len() as f32 * 13.0 + 36.0).clamp(120.0, 520.0);
+    // Original `#toast`: top 84 (desktop 60), padding `10px 18px`, radius 10,
+    // 12.5px text / ls .5, `rgba(20,20,28,.44)`, border `rgba(255,255,255,.18)`,
+    // `blur(28px) saturate(1.45)` (`index.css:10995`).
+    let text_w = painter
+        .layout_no_wrap(msg.clone(), FontId::proportional(12.5), ink())
+        .size()
+        .x;
+    let w = (text_w + 36.0).clamp(120.0, 640.0);
     let rect = Rect::from_center_size(
         Pos2::new(full.center().x, full.top() + 84.0 + dy),
         Vec2::new(w, 38.0),
     );
     let p = painter_alpha(painter, alpha);
-    // `--panel-glass-bg` + `--panel-glass-filter: blur(22px) saturate(1.22)
-    // brightness(1.04)`.
     glass(
         s,
         rect,
         10.0,
-        [0.02, 0.022, 0.03, 0.72 * alpha],
-        1.22,
-        1.04,
+        [0.078, 0.078, 0.11, 0.44 * alpha],
+        1.45,
+        1.0,
         0.5 * alpha,
-        22.0,
+        28.0,
         alpha,
     );
-    panel(&p, rect, 10, Color32::from_rgba_unmultiplied(20, 20, 28, (40.0 * alpha) as u8));
+    p.rect_stroke(rect, corner(10), Stroke::new(1.0, white_a((46.0 * alpha) as u8)), StrokeKind::Inside);
     text_c(&p, rect.center(), msg, 12.5, ink());
     if s.update_toast {
         // The "发现新版本" notice doubles as a shortcut to the release page.
@@ -5332,7 +6722,7 @@ fn guide_target_rect(target: GuideTarget, full: Rect) -> Rect {
             )
         }
         GuideTarget::Search => {
-            let w = SEARCH_W.min(full.width() - 56.0);
+            let w = SEARCH_W_DIY.min(full.width() * 0.58);
             Rect::from_min_size(
                 Pos2::new(full.center().x - w * 0.5, full.top() + 24.0),
                 Vec2::new(w, SEARCH_H),

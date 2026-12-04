@@ -1805,6 +1805,53 @@ impl AppCore {
             self.ui.play_toggle_request = false;
             self.toggle_play_pause();
         }
+        if self.ui.queue_clear_request {
+            self.ui.queue_clear_request = false;
+            self.ui.queue.clear();
+            self.queue_provider.clear();
+            self.ui.active = 0;
+            self.last_active = usize::MAX;
+            self.ui.mini_queue_open = false;
+            self.ui.toast("队列已清空");
+        }
+        // `#mini-queue-popover` row actions (`removeFromQueue` /
+        // `moveQueueItemToNext`): keep the provider list aligned.
+        if let Some(i) = self.ui.mini_queue_remove_request.take() {
+            if i < self.ui.queue.len() {
+                self.ui.queue.remove(i);
+                if self.queue_from_provider && i < self.queue_provider.len() {
+                    self.queue_provider.remove(i);
+                }
+                if i < self.ui.active {
+                    self.ui.active -= 1;
+                    self.last_active = self.last_active.saturating_sub(1);
+                } else if i == self.ui.active {
+                    self.ui.active = self.ui.active.min(self.ui.queue.len().saturating_sub(1));
+                    self.last_active = usize::MAX;
+                }
+            }
+        }
+        if let Some(i) = self.ui.mini_queue_next_request.take() {
+            if i < self.ui.queue.len() {
+                let next = (self.ui.active + 1).min(self.ui.queue.len() - 1);
+                let t = self.ui.queue.remove(i);
+                self.ui.queue.insert(next, t);
+                if self.queue_from_provider && i < self.queue_provider.len() {
+                    let p = self.queue_provider.remove(i);
+                    self.queue_provider.insert(next.min(self.queue_provider.len()), p);
+                }
+            }
+        }
+        // `#upload-panel` choices open the hidden file inputs (cover / audio /
+        // folder); the native shell has no file dialog yet, so explain.
+        if let Some(choice) = self.ui.upload_choice_request.take() {
+            let msg = match choice {
+                0 => "封面图片导入：请把图片拖入窗口",
+                1 => "单曲文件导入：请把音频拖入窗口",
+                _ => "多曲文件夹导入：请把音频拖入窗口",
+            };
+            self.ui.toast(msg);
+        }
         if self.ui.search_submit {
             self.ui.search_submit = false;
             let q = self.ui.search.trim().to_string();
