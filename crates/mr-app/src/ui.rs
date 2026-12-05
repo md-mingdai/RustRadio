@@ -2342,7 +2342,12 @@ fn draw_search_results(
     painter.rect_filled(
         rect,
         corner(14),
-        Color32::from_rgba_unmultiplied(12, 12, 18, if over_dashboard { 150 } else { 60 }),
+        Color32::from_rgba_unmultiplied(
+            12,
+            12,
+            18,
+            if over_dashboard { (0.88 * 255.0 * anim_mix) as u8 } else { 60 },
+        ),
     );
     painter.rect_stroke(
         rect,
@@ -2392,6 +2397,7 @@ fn draw_search_results(
     let start = s.search_scroll.floor() as usize;
     let frac = s.search_scroll - start as f32;
     let rows = visible.ceil() as usize + 1;
+    let painter = &painter.with_clip_rect(rect.intersect(painter.clip_rect()));
     let mut y = rect.top() - frac * SEARCH_ROW_H;
     for idx in matches.into_iter().skip(start).take(rows) {
         let row = Rect::from_min_size(
