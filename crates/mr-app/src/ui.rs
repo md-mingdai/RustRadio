@@ -1799,9 +1799,9 @@ fn vinyl_art(painter: &egui::Painter, rect: Rect, radius: u8) {
     );
     let c = rect.center();
     let disc_r = rect.width().min(rect.height()) * 0.5 - rect.width() * 0.167;
-    let tone_a = [0.0, 245.0, 212.0];
-    let tone_b = [15.0, 170.0, 230.0];
-    let tone_c = [144.0, 244.0, 227.0];
+    let tone_a = [70.0, 166.0, 151.0];
+    let tone_b = [127.0, 178.0, 168.0];
+    let tone_c = [240.0, 244.0, 240.0];
     // conic-gradient(from 180deg, tone-a, tone-b, tone-c, tone-a)
     let wedges = 96;
     for i in 0..wedges {
