@@ -7398,11 +7398,15 @@ fn draw_login_modal(
     // max-width: min(720px,…); padding: 24px 30px 26px; radius 24 }`.
     let content_w: f32 = if s.login_easter_unlocked { 620.0 } else { 660.0 };
     let panel_w = content_w.min(full.width() - 44.0);
-    let graph_h: f32 = 300.0;
-    let panel_h: f32 = if s.login_easter_unlocked {
-        graph_h + 210.0
-    } else {
+    // `.dual-login-modal` is content-sized: the graph is 4×46 + 3×9 + 22
+    // top offset ≈ 233px, plus 24px padding top/bottom → ~280px; the drawer
+    // adds ~180px when open (`index.css:7676-7687`, `8920-8970`).
+    let panel_h: f32 = if !s.login_easter_unlocked {
         452.0
+    } else if s.login_drawer_open {
+        462.0
+    } else {
+        282.0
     }
     .min(full.height() - 42.0);
     let rect = Rect::from_center_size(
@@ -7598,7 +7602,7 @@ fn draw_login_easter_gate(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut Ui
 /// the hub (input port / MR orb / copy / 扫码 + Cookie mode nodes). The
 /// `.login-auth-drawer` opens underneath once a provider is wired.
 fn draw_login_graph(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, rect: Rect) {
-    let graph_top = rect.top() + 24.0;
+    let graph_top = rect.top() + 16.0;
     let prov_w = 248.0f32;
     let hub_w = 168.0f32;
     let gap = 112.0f32;
