@@ -575,7 +575,10 @@ impl AppCore {
         let next = (self.ui.active + 1) % self.ui.queue.len();
         if let Some(track) = self.queue_provider.get(next).cloned() {
             if let Some(p) = &self.provider {
-                p.prefetch(track, self.quality_for(&track));
+                {
+                    let quality = self.quality_for(&track);
+                    p.prefetch(track, quality);
+                }
             }
         }
     }
@@ -1187,7 +1190,10 @@ impl AppCore {
                     self.ui.home = false;
                     self.ui.shelf.preview_playing = true;
                     if let Some(p) = &self.provider {
-                        p.play(track, self.quality_for(&track));
+                        {
+                        let quality = self.quality_for(&track);
+                        p.play(track, quality);
+                    }
                     }
                 }
             }
@@ -1974,7 +1980,10 @@ impl AppCore {
             if let Some(track) = self.search_provider_tracks.get(idx).cloned() {
                 if let Some(p) = &self.provider {
                     self.ui.toast("正在解析音源…");
-                    p.play(track, self.quality_for(&track));
+                    {
+                        let quality = self.quality_for(&track);
+                        p.play(track, quality);
+                    }
                 }
             }
         }
@@ -1993,7 +2002,10 @@ impl AppCore {
                 self.ui.home = false;
                 if let Some(p) = &self.provider {
                     self.ui.track_loading = true;
-                    p.play(track, self.quality_for(&track));
+                    {
+                        let quality = self.quality_for(&track);
+                        p.play(track, quality);
+                    }
                 }
             }
         }
@@ -2317,7 +2329,10 @@ impl AppCore {
                     .cloned()
                 {
                     if let Some(p) = &self.provider {
-                        p.play(track, self.quality_for(&track));
+                        {
+                        let quality = self.quality_for(&track);
+                        p.play(track, quality);
+                    }
                     } else {
                         self.ui.track_loading = false;
                     }
@@ -2413,7 +2428,10 @@ impl AppCore {
             if self.restoring {
                 if let Some(track) = self.queue_provider.get(self.ui.active).cloned() {
                     if let Some(p) = &self.provider {
-                        p.play(track, self.quality_for(&track));
+                        {
+                        let quality = self.quality_for(&track);
+                        p.play(track, quality);
+                    }
                     }
                 } else {
                     self.restoring = false;
