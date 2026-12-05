@@ -1666,24 +1666,168 @@ fn rounded_texture(ui: &egui::Ui, tex: &egui::TextureHandle, rect: Rect, radius:
     image.paint_at(ui, rect);
 }
 
-fn cover_art(painter: &egui::Painter, rect: Rect, hue: f32, radius: u8) {
-    painter.rect_filled(rect, corner(radius), hsv(hue, 0.45, 0.10));
-    // Soft two-tone gradient bands, then a "moon" and a rim.
-    let steps = 14;
-    for i in 0..steps {
-        let t = i as f32 / (steps - 1) as f32;
-        let band = Rect::from_min_max(
-            Pos2::new(rect.left(), rect.top() + rect.height() * t),
-            Pos2::new(rect.right(), rect.top() + rect.height() * (t + 1.0 / steps as f32) + 1.0),
+/// Row/cell placeholder: `.queue-item img` / `.search-result img` /
+/// `#thumb-cover` all use a flat `rgba(255,255,255,.05..075)` block — no
+/// artwork until the real cover resolves.
+fn cover_art(painter: &egui::Painter, rect: Rect, _hue: f32, radius: u8) {
+    painter.rect_filled(
+        rect,
+        corner(radius),
+        Color32::from_rgba_unmultiplied(255, 255, 255, 14),
+    );
+    painter.rect_stroke(rect, corner(radius), Stroke::new(1.0, white_a(10)), StrokeKind::Inside);
+}
+
+/// `.control-cover.cover-empty`: `radial-gradient(circle at 35% 28%,
+/// rgba(255,255,255,.18), transparent 24%), linear-gradient(135deg,
+/// rgba(255,255,255,.10), rgba(255,255,255,.025))` (`index.css:5369`).
+fn cover_empty(painter: &egui::Painter, rect: Rect, radius: u8) {
+    diagonal_gradient(
+        painter,
+        rect,
+        radius,
+        Color32::from_rgba_unmultiplied(255, 255, 255, 26),
+        Color32::from_rgba_unmultiplied(255, 255, 255, 14),
+        Color32::from_rgba_unmultiplied(255, 255, 255, 6),
+    );
+    for i in 0..10 {
+        let t = i as f32 / 9.0;
+        painter.circle_filled(
+            Pos2::new(rect.left() + rect.width() * 0.35, rect.top() + rect.height() * 0.28),
+            rect.width() * 0.24 * (1.0 - t),
+            Color32::from_rgba_unmultiplied(255, 255, 255, (5.0 * (1.0 - t)) as u8),
         );
-        let col = hsv(hue + 0.10 * t, 0.72, 0.10 + 0.42 * (1.0 - (t - 0.55).abs()));
-        painter.rect_filled(band, corner(0), Color32::from_rgba_unmultiplied(col.r(), col.g(), col.b(), 160));
     }
+}
+
+/// Paints `linear-gradient(135deg, c0, c1, c2)` over a rounded rect as a
+/// triangle fan with per-vertex colours (egui has no gradient fill and a
+/// plain clipped band stack would square off the corners).
+fn diagonal_gradient(painter: &egui::Painter, rect: Rect, radius: u8, c0: Color32, c1: Color32, c2: Color32) {
+    let r = radius as f32;
+    if rect.width() <= 2.0 || rect.height() <= 2.0 {
+        painter.rect_filled(rect, corner(radius), c0);
+        return;
+    }
+    let grad = |pos: Pos2| {
+        // t = 0 at the top-left corner, 1 at the bottom-right (135°).
+        let t = (((pos.x - rect.left()) + (pos.y - rect.top()))
+            / (rect.width() + rect.height()).max(1.0))
+            .clamp(0.0, 1.0);
+        if t < 0.5 {
+            lerp_color(c0, c1, t * 2.0)
+        } else {
+            lerp_color(c1, c2, (t - 0.5) * 2.0)
+        }
+    };
+    let mut mesh = egui::Mesh::default();
+    let mut add = |pos: Pos2| {
+        mesh.vertices.push(egui::epaint::Vertex {
+            pos,
+            uv: egui::epaint::WHITE_UV,
+            color: grad(pos),
+        });
+        (mesh.vertices.len() - 1) as u32
+    };
+    let center = add(rect.center());
+    // Rounded-rect outline: 4 arcs of 6 segments.
+    let mut outline: Vec<u32> = Vec::new();
+    let corners = [
+        (Pos2::new(rect.left() + r, rect.top() + r), std::f32::consts::PI, 1.5 * std::f32::consts::PI),
+        (Pos2::new(rect.right() - r, rect.top() + r), 1.5 * std::f32::consts::PI, 2.0 * std::f32::consts::PI),
+        (Pos2::new(rect.right() - r, rect.bottom() - r), 0.0, 0.5 * std::f32::consts::PI),
+        (Pos2::new(rect.left() + r, rect.bottom() - r), 0.5 * std::f32::consts::PI, std::f32::consts::PI),
+    ];
+    for (c, a0, a1) in corners {
+        for i in 0..=6 {
+            let a = a0 + (a1 - a0) * i as f32 / 6.0;
+            outline.push(add(Pos2::new(c.x + a.cos() * r, c.y + a.sin() * r)));
+        }
+    }
+    for w in outline.windows(2) {
+        mesh.add_triangle(center, w[0], w[1]);
+    }
+    if let (Some(first), Some(last)) = (outline.first(), outline.last()) {
+        mesh.add_triangle(center, *last, *first);
+    }
+    painter.add(egui::Shape::mesh(mesh));
+    painter.rect_stroke(rect, corner(radius), Stroke::new(1.0, white_a(16)), StrokeKind::Inside);
+}
+
+/// `#empty-home .home-next-cover` / `.home-discovery-cover`:
+/// `linear-gradient(135deg, rgba(accent,.30..38), rgba(36,66,255,.24..30),
+/// rgba(8,10,14,.86))` (`index.css:17745`, `17997`).
+fn cover_blue(painter: &egui::Painter, rect: Rect, radius: u8) {
+    diagonal_gradient(
+        painter,
+        rect,
+        radius,
+        Color32::from_rgba_unmultiplied(0, 245, 212, 92),
+        Color32::from_rgba_unmultiplied(36, 66, 255, 70),
+        Color32::from_rgba_unmultiplied(8, 10, 14, 220),
+    );
+}
+
+/// `.home-card-art:not(.has-cover)` (`index.css:2896-2929`): a mint sleeve
+/// with the signature vinyl disc — conic mint→cyan→cream gradient, 1px rings
+/// every 8px, a 14px dark inset ring and a diagonal sheen.
+fn vinyl_art(painter: &egui::Painter, rect: Rect, radius: u8) {
+    // Sleeve: `linear-gradient(135deg, mix(tone-a 78%,#14141a),
+    // mix(tone-b 68%,#09090d))` — tone-a #00f5d4, tone-b is accent×58%+blue.
+    diagonal_gradient(
+        painter,
+        rect,
+        radius,
+        Color32::from_rgb(4, 195, 171),
+        Color32::from_rgb(13, 118, 161),
+        Color32::from_rgb(9, 30, 40),
+    );
     let c = rect.center();
-    let r = rect.width().min(rect.height()) * 0.30;
-    painter.circle_filled(c + Vec2::new(-r * 0.15, -r * 0.10), r, hsv(hue + 0.45, 0.30, 0.92));
-    painter.circle_filled(c + Vec2::new(-r * 0.05, -r * 0.02), r * 0.82, hsv(hue + 0.10, 0.55, 0.28));
-    painter.rect_stroke(rect, corner(radius), Stroke::new(1.0, white_a(26)), StrokeKind::Inside);
+    let disc_r = rect.width().min(rect.height()) * 0.5 - rect.width() * 0.167;
+    let tone_a = [0.0, 245.0, 212.0];
+    let tone_b = [15.0, 170.0, 230.0];
+    let tone_c = [144.0, 244.0, 227.0];
+    // conic-gradient(from 180deg, tone-a, tone-b, tone-c, tone-a)
+    let wedges = 96;
+    for i in 0..wedges {
+        let a0 = std::f32::consts::PI
+            + i as f32 / wedges as f32 * std::f32::consts::TAU;
+        let a1 = a0 + std::f32::consts::TAU / wedges as f32 * 1.02;
+        let t = i as f32 / wedges as f32;
+        let mix3 = |a: [f32; 3], b: [f32; 3], k: f32| {
+            [
+                a[0] + (b[0] - a[0]) * k,
+                a[1] + (b[1] - a[1]) * k,
+                a[2] + (b[2] - a[2]) * k,
+            ]
+        };
+        let col = if t < 0.34 {
+            mix3(tone_a, tone_b, t / 0.34)
+        } else if t < 0.67 {
+            mix3(tone_b, tone_c, (t - 0.34) / 0.33)
+        } else {
+            mix3(tone_c, tone_a, (t - 0.67) / 0.33)
+        };
+        painter.add(egui::Shape::convex_polygon(
+            vec![
+                c,
+                c + Vec2::new(a0.cos(), a0.sin()) * disc_r,
+                c + Vec2::new(a1.cos(), a1.sin()) * disc_r,
+            ],
+            Color32::from_rgb(col[0] as u8, col[1] as u8, col[2] as u8),
+            Stroke::NONE,
+        ));
+    }
+    // `repeating-radial-gradient(circle, rgba(255,255,255,.16) 0 1px,
+    // transparent 1px 8px)`.
+    let mut r = 3.0;
+    while r < disc_r - 2.0 {
+        painter.circle_stroke(c, r, Stroke::new(1.0, white_a(41)));
+        r += 8.0;
+    }
+    // `inset 0 0 0 14px rgba(5,5,8,.44)` — the label ring.
+    let ring_w = (rect.width() * 0.13).clamp(6.0, 14.0);
+    painter.circle_stroke(c, (disc_r - ring_w * 0.5).max(1.0), Stroke::new(ring_w, Color32::from_rgba_unmultiplied(5, 5, 8, 112)));
 }
 
 fn window_button(
@@ -3346,7 +3490,8 @@ fn draw_home_card(
     let has_art = art_track.is_some();
     match art_track {
         Some(track) => track_art(ui, painter, s, art, &track, art_rad as u8),
-        None => cover_art(painter, art, hue, art_rad as u8),
+        // `.home-card-art:not(.has-cover)::before` — the vinyl disc sleeve.
+        None => vinyl_art(painter, art, art_rad as u8),
     }
     if variant == 2 && !has_art {
         painter.circle_filled(art.center(), art.width() * 0.18, white_a(120));
@@ -3562,7 +3707,7 @@ fn draw_next_card(
             text_l(painter, Pos2::new(copy_x, rect.center().y + 10.0), truncate(&t.artist, copy_w, 10.5), 10.5, white_a(122));
         }
         None => {
-            cover_art(painter, art, 0.55, 19);
+            cover_blue(painter, art, 19);
             text_l(painter, Pos2::new(copy_x, rect.center().y - 34.0), "NEXT UP · 接下来播放", 9.5, Color32::from_rgba_unmultiplied(0, 245, 212, 209));
             painter.text(
                 Pos2::new(copy_x, rect.center().y - 18.0),
@@ -4254,7 +4399,8 @@ fn draw_player(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, full
         rounded_texture(ui, tex, art, 12);
         painter.rect_stroke(art, corner(12), Stroke::new(1.0, white_a(26)), StrokeKind::Inside);
     } else {
-        cover_art(painter, art, track.hue, 12);
+        // `.control-cover.cover-empty`
+        cover_empty(painter, art, 12);
     }
     // Track-switch spinner (`showLoading({trackSwitch:true})`): a rotating arc
     // over the dimmed cover while the next source resolves.
