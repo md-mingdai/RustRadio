@@ -602,6 +602,29 @@ impl Netease {
                     return Ok(());
                 }
                 accounts::save_provider_cookie(source, &header);
+                if source == Source::Qishui {
+                    // Mirror the import into the session file the signed
+                    // Qishui path reads (`qishui-session.json`); signing still
+                    // needs the optional browser bridge, but the cookie and
+                    // login state are now shared between both paths.
+                    #[cfg(feature = "qishui-browser")]
+                    {
+                        let session = qishui_browser::QishuiSession {
+                            cookies: header.clone(),
+                            ms_token: Some(qishui_browser::generate_ms_token()),
+                            user_agent: String::new(),
+                            captured_at_unix: std::time::SystemTime::now()
+                                .duration_since(std::time::UNIX_EPOCH)
+                                .map(|d| d.as_secs())
+                                .unwrap_or(0),
+                            device_id: None,
+                            install_id: None,
+                        };
+                        if let Err(err) = qishui_browser::save_session(&session) {
+                            tracing::warn!(?err, "qishui session write failed");
+                        }
+                    }
+                }
                 if source == Source::Netease {
                     // Keep the native client's jar in step with the file.
                     self.cookie_jar = accounts::parse_cookie(&header);
