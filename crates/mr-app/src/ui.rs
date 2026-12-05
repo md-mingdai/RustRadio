@@ -4907,30 +4907,45 @@ fn draw_lyrics(painter: &egui::Painter, s: &UiState, full: Rect, now: f64) {
         let is_prev = Some(i_usize) == prev;
         let mut y = center.y + off as f32 * gap + stage_shift;
         if off == 0 {
-            // New active line: fade in 0.22s while rising 8px.
-            y += 8.0 * (1.0 - fade);
-            let glow1 = 22.0 * pulse * fade;
-            let glow2 = 40.0 * pulse * fade;
+            // `lyr-in` (900ms bez(.16,.84,.32,1.02)): the line enters from
+            // (-60, +40, -160) rotated 28°/-22° at .7 scale, blur 14px, then
+            // settles; `lyr-bob` (5.6s) keeps it drifting ±6px / ±2° after
+            // (`index.css:16542-16625`). egui text cannot rotate or blur, so
+            // the same motion is applied as a 3D-ish scale/offset (the depth
+            // and rotation ride the 3D stage when it is active).
+            let t_in = anim::Easing::Bezier16_84_32_1_02.eval(fade);
+            let bob = if fade >= 1.0 {
+                let p = ((now % 5.6) / 5.6) as f32 * std::f32::consts::TAU;
+                Vec2::new(p.sin() * 6.0, (p * 2.0).cos() * -3.5)
+            } else {
+                Vec2::ZERO
+            };
+            y += 40.0 * (1.0 - t_in) + bob.y;
+            let x = center.x - 60.0 * (1.0 - t_in) + bob.x;
+            let scale = 0.7 + 0.3 * t_in;
+            let size = active_size * scale;
+            let glow1 = 22.0 * pulse * t_in;
+            let glow2 = 40.0 * pulse * t_in;
             painter.text(
-                Pos2::new(center.x, y),
+                Pos2::new(x, y),
                 Align2::CENTER_CENTER,
                 text,
-                FontId::proportional(active_size + 4.0),
+                FontId::proportional(size + 4.0),
                 Color32::from_rgba_unmultiplied(255, 240, 184, glow1 as u8),
             );
             painter.text(
-                Pos2::new(center.x, y),
+                Pos2::new(x, y),
                 Align2::CENTER_CENTER,
                 text,
-                FontId::proportional(active_size + 1.0),
+                FontId::proportional(size + 1.0),
                 Color32::from_rgba_unmultiplied(255, 240, 184, glow2 as u8),
             );
             painter.text(
-                Pos2::new(center.x, y),
+                Pos2::new(x, y),
                 Align2::CENTER_CENTER,
                 text,
-                FontId::proportional(active_size),
-                Color32::from_rgba_unmultiplied(255, 248, 226, (255.0 * fade) as u8),
+                FontId::proportional(size),
+                Color32::from_rgba_unmultiplied(255, 248, 226, (255.0 * t_in) as u8),
             );
         } else {
             // Neighbours; the outgoing active line starts large and bright,
