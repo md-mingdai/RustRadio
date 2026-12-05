@@ -174,7 +174,7 @@ jobs:
         run: |
           LOCK=""
           [ -f Cargo.lock ] && LOCK="--locked"
-          for shot in splash home player search playlist fx login login-cookie; do
+          for shot in splash home player search playlist fx fx-lyrics fx-system login login-cookie upload track-detail guide; do
             cargo run --release $LOCK -p mr-shot -- \
               --scenario "$shot" --size 1600x900 --time 3.2 \
               --out "out/$shot-3.2.png"
