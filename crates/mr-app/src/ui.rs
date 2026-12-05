@@ -2066,10 +2066,13 @@ fn draw_upload_panel(
         0.18,
         anim::ease_out_cubic,
     );
+    // `.upload-panel { right: 0; top: 56px }` relative to `#upload-actions`:
+    // right-aligned with the upload button (`index.css:3585`).
     let w = 232.0f32.min(search.width() + SEARCH_H + 12.0);
     let h = 9.0 * 2.0 + 42.0 * 3.0 + 7.0 * 2.0;
+    let right_edge = search.right() + SEARCH_H + 12.0;
     let rect = Rect::from_min_size(
-        Pos2::new(search.right() + SEARCH_H + 12.0 - w, search.bottom() + 56.0 - 8.0 * (1.0 - anim)),
+        Pos2::new(right_edge - w, search.bottom() + 56.0 - 8.0 * (1.0 - anim)),
         Vec2::new(w, h),
     );
     s.hot_rects.push(rect);
