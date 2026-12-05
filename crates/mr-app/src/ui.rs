@@ -2156,32 +2156,37 @@ fn draw_search_history(
     let items = s.search_history.clone();
     let per_row = 4usize;
     let rows = items.len().div_ceil(per_row);
+    // `.search-history { padding: 10px }` inside `#search-results
+    // .search-history-surface` (18 radius, 34 blur, gradient)
+    // (`index.css:16196-16210`).
     let rect = Rect::from_min_size(
-        Pos2::new(search.left(), search.bottom() + 42.0),
-        Vec2::new(search.width(), 46.0 + rows as f32 * 34.0),
+        Pos2::new(search.left(), search.bottom() + 8.0),
+        Vec2::new(search.width(), 40.0 + rows as f32 * 35.0),
     );
     glass(
         s,
         rect,
         18.0,
-        [0.045, 0.05, 0.06, 0.68],
+        [0.055, 0.060, 0.075, 0.60],
         1.34,
         1.08,
         0.5,
         34.0,
         1.0,
     );
-    painter.rect_filled(rect, corner(18), Color32::from_rgba_unmultiplied(10, 12, 17, 96));
+    painter.rect_filled(rect, corner(18), Color32::from_rgba_unmultiplied(18, 20, 26, 92));
+    painter.rect_stroke(rect, corner(18), Stroke::new(1.0, white_a(31)), StrokeKind::Inside);
+    // `.search-history-head`: 10.5px / ls .8 / `.42`, clear link mint `.68`.
     text_l(
         painter,
-        Pos2::new(rect.left() + 16.0, rect.top() + 22.0),
+        Pos2::new(rect.left() + 12.0, rect.top() + 20.0),
         "搜索历史",
-        11.0,
-        muted(),
+        10.5,
+        white_a(107),
     );
     let clear = Rect::from_min_size(
-        Pos2::new(rect.right() - 58.0, rect.top() + 12.0),
-        Vec2::new(42.0, 20.0),
+        Pos2::new(rect.right() - 50.0, rect.top() + 10.0),
+        Vec2::new(40.0, 20.0),
     );
     let resp = interact(ui, clear, "search-history-clear", Sense::click());
     if resp.hovered() {
@@ -2191,26 +2196,39 @@ fn draw_search_history(
     if resp.clicked() {
         s.search_history.clear();
     }
-    let chip_w = (rect.width() - 32.0 - 3.0 * 8.0) / per_row as f32;
+    // `.search-history-list { gap: 7px }`; `.search-history-chip` height 28,
+    // padding `0 11`, radius 999, border `.08`, bg `.04`, 11.5px / `.66`;
+    // hover mint `.10` / border `.30` / `-1px` (`index.css:1957-1990`).
+    let chip_w = (rect.width() - 24.0 - 3.0 * 7.0) / per_row as f32;
     for (i, q) in items.iter().enumerate() {
         let col = i % per_row;
         let row = i / per_row;
         let chip = Rect::from_min_size(
             Pos2::new(
-                rect.left() + 16.0 + col as f32 * (chip_w + 8.0),
-                rect.top() + 40.0 + row as f32 * 34.0,
+                rect.left() + 12.0 + col as f32 * (chip_w + 7.0),
+                rect.top() + 34.0 + row as f32 * 35.0,
             ),
-            Vec2::new(chip_w, 26.0),
+            Vec2::new(chip_w, 28.0),
         );
         let cresp = interact(ui, chip, &format!("search-history-{i}"), Sense::click());
         let h = hover_amount(ui, &cresp);
-        painter.rect_filled(chip, corner(8), white_a((9.0 + 9.0 * h) as u8));
+        painter.rect_filled(
+            chip,
+            corner(14),
+            lerp_color(white_a(10), Color32::from_rgba_unmultiplied(0, 245, 212, 26), h),
+        );
+        painter.rect_stroke(
+            chip,
+            corner(14),
+            Stroke::new(1.0, lerp_color(white_a(20), Color32::from_rgba_unmultiplied(0, 245, 212, 77), h)),
+            StrokeKind::Inside,
+        );
         text_c(
             painter,
             chip.center(),
-            truncate(q, chip_w - 14.0, 10.5),
-            10.5,
-            lerp_color(muted(), ink(), h),
+            truncate(q, chip_w - 14.0, 11.5),
+            11.5,
+            lerp_color(white_a(168), Color32::WHITE, h),
         );
         if cresp.hovered() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -4866,9 +4884,17 @@ fn draw_playlist_panel(
             s.playlist_tab = i;
         }
     }
-    // `.queue-toolbar` / `.queue-chip` + `切换模式` / `清空`.
-    let list_top = rect.top() + 150.0;
+    // `.queue-toolbar`: sticky at `top:82px`, margin `0 -4px 8px`, padding
+    // `7px 4px 6px`, radius 12, gradient over blur (`index.css:14742`).
+    let list_top = rect.top() + 158.0;
     let chip_y = rect.top() + 106.0;
+    let toolbar = Rect::from_min_size(
+        Pos2::new(rect.left() + 14.0, chip_y - 7.0),
+        Vec2::new(rect.width() - 28.0, 40.0),
+    );
+    glass(s, toolbar, 12.0, [0.043, 0.051, 0.070, 0.88 * mix], 1.2, 1.0, 0.4, 20.0, mix);
+    painter.rect_filled(toolbar, corner(12), Color32::from_rgba_unmultiplied(8, 10, 14, (224.0 * mix) as u8));
+    painter.rect_stroke(toolbar, corner(12), Stroke::new(1.0, white_a((19.0 * mix) as u8)), StrokeKind::Inside);
     let chip_label = match s.play_mode {
         1 => "随机播放",
         2 => "单曲循环",
@@ -4879,17 +4905,18 @@ fn draw_playlist_panel(
         .size()
         .x
         + 20.0;
-    painter.rect_filled(
-        Rect::from_min_size(Pos2::new(rect.left() + 18.0, chip_y), Vec2::new(chip_w, 26.0)),
-        corner(13),
-        white_a(10),
+    let chip_rect = Rect::from_min_size(
+        Pos2::new(rect.left() + 18.0, chip_y),
+        Vec2::new(chip_w, 26.0),
     );
+    painter.rect_filled(chip_rect, corner(13), white_a(8));
+    painter.rect_stroke(chip_rect, corner(13), Stroke::new(1.0, white_a(26)), StrokeKind::Inside);
     text_c(
         painter,
-        Pos2::new(rect.left() + 18.0 + chip_w * 0.5, chip_y + 13.0),
+        chip_rect.center(),
         chip_label,
         10.5,
-        white_a(170),
+        white_a(166),
     );
     let mode_btn = Rect::from_min_size(Pos2::new(rect.right() - 18.0 - 58.0 - 66.0, chip_y), Vec2::new(58.0, 26.0));
     let clear_btn = Rect::from_min_size(Pos2::new(rect.right() - 18.0 - 58.0, chip_y), Vec2::new(58.0, 26.0));

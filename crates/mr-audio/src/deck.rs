@@ -148,7 +148,7 @@ impl FilterKind {
     fn default_q(self) -> f32 {
         match self {
             Self::Peaking => FILTER_PEAK_Q,
-            Self::Highpass => 0.7071,
+            Self::Highpass => std::f32::consts::FRAC_1_SQRT_2,
             _ => 1.0,
         }
     }
