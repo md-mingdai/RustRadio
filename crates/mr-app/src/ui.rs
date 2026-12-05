@@ -419,6 +419,11 @@ pub struct UiState {
     pub quality_change_request: bool,
     /// `#update-modal` (click the update ring or the "发现新版本" toast).
     pub update_modal_open: bool,
+    /// `#source-fallback-notice`: title + body of the auto-switch notice.
+    pub fallback_notice: Option<(String, String)>,
+    pub fallback_notice_at: f64,
+    /// `#cuefield-feedback`: the transition-quality prompt (title/meta).
+    pub cuefield_feedback: Option<(String, String)>,
     /// `#user-modal` (account info, opened by the capsule when signed in).
     pub user_modal_open: bool,
     /// Active provider tab in the user modal: 0 NE, 1 QQ, 2 KG, 3 QS.
@@ -624,6 +629,9 @@ impl UiState {
             quality_open: false,
             quality_change_request: false,
             update_modal_open: false,
+            fallback_notice: None,
+            fallback_notice_at: 0.0,
+            cuefield_feedback: None,
             user_modal_open: false,
             user_modal_provider: 0,
             track_detail_open: false,
@@ -1065,6 +1073,8 @@ pub fn draw(ui: &mut egui::Ui, s: &mut UiState) {
 
     tick_pulses(s, &painter);
     draw_thumb(ui, &painter, s, full);
+    draw_fallback_notice(ui, &painter, s, full);
+    draw_cuefield_feedback(ui, &painter, s, full);
     draw_trial_banner(ui, &painter, s, full);
     draw_toast(ui, &painter, s, full);
     draw_drop_overlay(&painter, s, full);
@@ -6985,6 +6995,103 @@ fn draw_login_modal(
 
 /// `#trial-banner`: champagne pill under the search bar when the provider only
 /// served a preview clip, with a 扫码登录 shortcut and a dismiss ×.
+/// `#source-fallback-notice` (`index.css:11208`): 330px, top 72 right 24,
+/// radius 14, `rgba(12,13,18,.86)` over blur 26 sat 1.25, head + close,
+/// body line. Auto-hides after 7 s.
+fn draw_fallback_notice(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, full: Rect) {
+    let Some((title, body)) = s.fallback_notice.clone() else {
+        return;
+    };
+    if s.now - s.fallback_notice_at > 7.0 {
+        s.fallback_notice = None;
+        return;
+    }
+    let anim = ui.ctx().animate_bool_with_time_and_easing(
+        egui::Id::new(("mineradio", "fallback-notice-anim")),
+        true,
+        0.26,
+        anim::ease_out_cubic,
+    );
+    let w = 330.0f32.min(full.width() - 48.0);
+    let rect = Rect::from_min_size(
+        Pos2::new(full.right() - 24.0 - w, full.top() + 72.0 - 8.0 * (1.0 - anim)),
+        Vec2::new(w, 86.0),
+    );
+    s.hot_rects.push(rect);
+    let p = &painter_alpha(painter, anim);
+    glass(s, rect, 14.0, [0.047, 0.051, 0.07, 0.86 * anim], 1.25, 1.0, 0.5, 26.0, anim);
+    p.rect_filled(rect, corner(14), Color32::from_rgba_unmultiplied(12, 13, 18, 219));
+    p.rect_stroke(rect, corner(14), Stroke::new(1.0, Color32::from_rgba_unmultiplied(157, 184, 207, 61)), StrokeKind::Inside);
+    // `.source-fallback-title`: 12.5/700 `.35` `#eaf2ff`.
+    text_l(p, Pos2::new(rect.left() + 14.0, rect.top() + 22.0), truncate(&title, w - 60.0, 12.5), 12.5, Color32::from_rgb(234, 242, 255));
+    let close = Rect::from_center_size(Pos2::new(rect.right() - 26.0, rect.top() + 22.0), Vec2::splat(24.0));
+    let cresp = interact(ui, close, "fallback-close", Sense::click());
+    p.circle_filled(close.center(), 12.0, white_a(if cresp.hovered() { 26 } else { 12 }));
+    text_c(p, close.center(), "×", 15.0, if cresp.hovered() { Color32::WHITE } else { white_a(158) });
+    if cresp.clicked() {
+        s.fallback_notice = None;
+    }
+    let body_galley = painter.layout(body, FontId::proportional(11.5), white_a(148), w - 28.0);
+    painter.galley(Pos2::new(rect.left() + 14.0, rect.top() + 36.0), body_galley, white_a(148));
+}
+
+/// `#cuefield-feedback` (`index.css:11021`): 330px, bottom 112, radius 14,
+/// champagne kicker + title + meta + three 顺滑/生硬/不确定 buttons.
+fn draw_cuefield_feedback(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, full: Rect) {
+    let Some((title, meta)) = s.cuefield_feedback.clone() else {
+        return;
+    };
+    let anim = ui.ctx().animate_bool_with_time_and_easing(
+        egui::Id::new(("mineradio", "cuefield-feedback-anim")),
+        true,
+        0.28,
+        anim::ease_out_cubic,
+    );
+    let w = 330.0f32.min(full.width() - 34.0);
+    let rect = Rect::from_min_size(
+        Pos2::new(full.center().x - w * 0.5, full.bottom() - 112.0 - 118.0 + 14.0 * (1.0 - anim)),
+        Vec2::new(w, 118.0),
+    );
+    s.hot_rects.push(rect);
+    let p = &painter_alpha(painter, anim);
+    glass(s, rect, 14.0, [0.055, 0.05, 0.045, 0.80 * anim], 1.16, 1.0, 0.5, 24.0, anim);
+    p.rect_filled(rect, corner(14), Color32::from_rgba_unmultiplied(16, 14, 12, 204));
+    p.rect_stroke(rect, corner(14), Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 240, 196, 46)), StrokeKind::Inside);
+    // `.cuefield-feedback-kicker`: 9px/800/ls 1.1 champagne `.72`.
+    text_l(p, Pos2::new(rect.left() + 14.0, rect.top() + 20.0), "CUEFIELD · LOCAL FEEDBACK", 9.0, Color32::from_rgba_unmultiplied(255, 212, 128, 184));
+    // `.cuefield-feedback-title`: 13px/700.
+    text_l(p, Pos2::new(rect.left() + 14.0, rect.top() + 38.0), title, 13.0, Color32::from_rgba_unmultiplied(255, 250, 238, 235));
+    text_l(p, Pos2::new(rect.left() + 14.0, rect.top() + 54.0), truncate(&meta, w - 28.0, 10.5), 10.5, white_a(140));
+    let actions = ["顺滑", "生硬", "不确定"];
+    let bw = (w - 28.0 - 14.0) / 3.0;
+    let mut bx = rect.left() + 14.0;
+    for (i, label) in actions.iter().enumerate() {
+        let r = Rect::from_min_size(Pos2::new(bx, rect.top() + 70.0), Vec2::new(bw, 29.0));
+        bx += bw + 7.0;
+        let resp = interact(ui, r, &format!("cuefield-fb-{i}"), Sense::click());
+        let h = hover_amount(ui, &resp);
+        if resp.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        p.rect_filled(
+            r,
+            corner(9),
+            lerp_color(white_a(14), Color32::from_rgba_unmultiplied(255, 201, 104, 33), h),
+        );
+        p.rect_stroke(
+            r,
+            corner(9),
+            Stroke::new(1.0, lerp_color(white_a(31), Color32::from_rgba_unmultiplied(255, 218, 144, 107), h)),
+            StrokeKind::Inside,
+        );
+        text_c(p, r.center(), label, 11.0, white_a(209));
+        if resp.clicked() {
+            s.cuefield_feedback = None;
+            s.toast("已记录本次过渡反馈");
+        }
+    }
+}
+
 fn draw_trial_banner(
     ui: &mut egui::Ui,
     painter: &egui::Painter,
