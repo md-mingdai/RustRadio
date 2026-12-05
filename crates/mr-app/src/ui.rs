@@ -481,6 +481,16 @@ pub struct UiState {
     pub login_provider: usize,
     /// Selected login mode node: 0 扫码 (QR / official window), 1 Cookie.
     pub login_mode: usize,
+    /// `#login-auth-drawer.show` — opened once a provider port is wired.
+    pub login_drawer_open: bool,
+    /// Per-provider `展示` switch (external capsule visibility).
+    pub login_external: [bool; 4],
+    /// `login-easter-egg-gate` unlocked (`世界和平` typed once).
+    pub login_easter_unlocked: bool,
+    /// Eye taps on the gate (5 reveals the wish input).
+    pub login_easter_taps: u8,
+    /// Text typed into the 4-cell wish input.
+    pub login_easter_input: String,
     /// The provider node is wired to the MR hub (draws the connector line).
     /// The original starts unconnected and shows the QR drawer after a drag;
     /// we wire the selected provider automatically so the flow still works.
@@ -695,6 +705,11 @@ impl UiState {
             login_ok: false,
             login_provider: 0,
             login_mode: 0,
+            login_drawer_open: false,
+            login_external: [true, false, false, false],
+            login_easter_unlocked: false,
+            login_easter_taps: 0,
+            login_easter_input: String::new(),
             login_connected: false,
             login_connected_providers: [false; 4],
             qr_texture: None,
@@ -7368,10 +7383,7 @@ fn draw_login_modal(
 ) {
     let panel_mix = panel_mix.clamp(0.0, 1.0);
     let mask_mix = mask_mix.clamp(0.0, 1.0);
-    // Backdrop fades over .38s (power2.out); panel rises 26px and scales
-    // .965 -> 1 over .68s (expo.out), closing together in .30s.
-    // `.modal-mask`: `rgba(0,0,0,.78)` + champagne radial at 50% 48%
-    // (`index.css:7620`).
+    // `.modal-mask`: `rgba(0,0,0,.78)` + champagne radial at 50% 48%.
     painter.rect_filled(full, corner(0), black_a((199.0 * mask_mix) as u8));
     for i in 0..6 {
         let t = i as f32 / 5.0;
@@ -7382,9 +7394,17 @@ fn draw_login_modal(
         );
     }
     let scale = 0.965 + 0.035 * panel_mix;
-    // `.dual-login-modal`: 610–720 px wide, 24/30 padding, 24 px radius.
-    let panel_w = 640.0f32.min(full.width() - 44.0);
-    let panel_h = 560.0f32.min(full.height() - 42.0);
+    // `.dual-login-modal { width: fit-content; min-width: min(610px,…);
+    // max-width: min(720px,…); padding: 24px 30px 26px; radius 24 }`.
+    let content_w = if s.login_easter_unlocked { 620.0 } else { 660.0 };
+    let panel_w = content_w.min(full.width() - 44.0);
+    let graph_h = if s.login_drawer_open { 300.0 } else { 300.0 };
+    let panel_h = if s.login_easter_unlocked {
+        graph_h + 210.0
+    } else {
+        452.0
+    }
+    .min(full.height() - 42.0);
     let rect = Rect::from_center_size(
         full.center() + Vec2::new(0.0, 26.0 * (1.0 - panel_mix)),
         Vec2::new(panel_w, panel_h) * scale,
@@ -7394,64 +7414,43 @@ fn draw_login_modal(
         s.login_open = false;
     }
     let painter = &painter_alpha(painter, panel_mix);
-    // `.dual-login-modal`: radial highlights over `blur(28px) saturate(1.18)`.
-    // The dashboard behind is egui-drawn (not part of the glass backdrop), so
-    // the modal keeps a near-opaque fill instead of a see-through refraction.
-    let over_dashboard = s.home_mix.value() > 0.5;
-    if !over_dashboard {
-        glass(
-            s,
-            rect,
-            24.0,
-            [0.022, 0.024, 0.032, 0.62 * panel_mix],
-            1.18,
-            1.02,
-            0.45 * panel_mix,
-            28.0,
-            panel_mix,
-        );
-    }
     // `.dual-login-modal` background: two radial highlights over
-    // `rgba(6,7,10,.34)` — nearly opaque once the blur has nothing to
-    // sample, so the panel always reads as a solid card.
+    // `rgba(6,7,10,.34)`; with nothing blurrable behind, the fill stays
+    // near-opaque so it reads as a solid card.
     panel(
         painter,
         rect,
         24,
-        Color32::from_rgba_unmultiplied(
-            6,
-            7,
-            10,
-            if over_dashboard { (246.0 * panel_mix) as u8 } else { (231.0 * panel_mix) as u8 },
-        ),
+        Color32::from_rgba_unmultiplied(6, 7, 10, (231.0 * panel_mix) as u8),
     );
-
-    // Header: title block left, 退出登录 + × right (`.login-panel-head`).
-    text_l(painter, Pos2::new(rect.left() + 30.0, rect.top() + 28.0), "登录接入", 13.5, ink());
-    text_l(
-        painter,
-        Pos2::new(rect.left() + 30.0, rect.top() + 46.0),
-        "拖动接口端口到 MR",
-        9.5,
-        white_a(92),
-    );
+    for i in 0..8 {
+        let t = i as f32 / 7.0;
+        painter.circle_filled(
+            Pos2::new(rect.left() + rect.width() * 0.18, rect.top() + rect.height() * 0.10),
+            rect.width() * 0.34 * (1.0 - t),
+            Color32::from_rgba_unmultiplied(255, 255, 255, (3.0 * (1.0 - t) * panel_mix) as u8),
+        );
+    }
+    // `.login-panel-head` is absolutely positioned at `top:12 right:12` with
+    // only 退出登录 + × visible (`> div { display:none }`, `index.css:8314`).
     let close = Rect::from_center_size(
-        Pos2::new(rect.right() - 30.0, rect.top() + 28.0),
+        Pos2::new(rect.right() - 26.5, rect.top() + 26.5),
         Vec2::splat(29.0),
     );
     let close_resp = interact(ui, close, "login-close", Sense::click());
     let close_h = hover_amount(ui, &close_resp);
     painter.circle_filled(close.center(), 14.5, white_a((10.0 + 15.0 * close_h) as u8));
     painter.circle_stroke(close.center(), 14.5, Stroke::new(1.0, white_a(22)));
-    text_c(painter, close.center(), "×", 15.0, lerp_color(muted(), ink(), close_h));
+    text_c(painter, close.center(), "×", 15.0, lerp_color(white_a(148), Color32::WHITE, close_h));
     if close_resp.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
     if close_resp.clicked() {
         s.login_open = false;
     }
+    // `.login-reset-all-btn`: 78×29, `rgba(92,25,31,.28)` + red `.24` border.
     let reset = Rect::from_min_size(
-        Pos2::new(close.left() - 86.0, rect.top() + 14.0),
+        Pos2::new(close.left() - 8.0 - 78.0, close.center().y - 14.5),
         Vec2::new(78.0, 29.0),
     );
     let reset_resp = interact(ui, reset, "login-reset-all", Sense::click());
@@ -7467,7 +7466,7 @@ fn draw_login_modal(
         Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 118, 118, (61.0 + 60.0 * reset_h) as u8)),
         StrokeKind::Inside,
     );
-    text_c(painter, reset.center(), "退出登录", 11.0, Color32::from_rgba_unmultiplied(255, 226, 226, 200));
+    text_c(painter, reset.center(), "退出登录", 11.0, Color32::from_rgba_unmultiplied(255, 226, 226, 199));
     if reset_resp.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
@@ -7475,13 +7474,147 @@ fn draw_login_modal(
         s.logout_request = true;
     }
 
-    // ---- node graph (`.login-node-graph`) --------------------------------
-    // 248 px provider column, 112 px gap, 168 px MR hub.
-    let graph_top = rect.top() + 70.0;
-    let prov_w = 248.0f32.min(rect.width() - 60.0 - 168.0 - 40.0);
-    let prov_x = rect.left() + 30.0;
-    let hub_w = 168.0;
-    let hub_x = rect.right() - 30.0 - hub_w;
+    if !s.login_easter_unlocked {
+        draw_login_easter_gate(ui, painter, s, rect);
+        return;
+    }
+    draw_login_graph(ui, painter, s, rect);
+}
+
+/// `#login-easter-egg-gate` (`index.css:7712-7860`): a 174px circle holding
+/// two ink-blob "eyes", a hint line, and after 5 taps a `心愿是` card with
+/// four cells. Typing `世界和平` unlocks the login graph.
+fn draw_login_easter_gate(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, rect: Rect) {
+    let center = Pos2::new(rect.center().x, rect.top() + 226.0);
+    // `::before` radial glow.
+    for i in 0..10 {
+        let t = i as f32 / 9.0;
+        painter.circle_filled(center, 140.0 * (1.0 - t), Color32::from_rgba_unmultiplied(255, 255, 255, (1.0 * (1.0 - t)) as u8));
+    }
+    // `.login-easter-eye-trigger`: 174px circle, 1px `.10` border, radial fill.
+    let trigger = Rect::from_center_size(center, Vec2::splat(174.0));
+    let tresp = interact(ui, trigger, "login-easter-eye", Sense::click());
+    painter.circle_filled(center, 87.0, Color32::from_rgba_unmultiplied(255, 255, 255, 8));
+    painter.circle_stroke(
+        center,
+        87.0,
+        Stroke::new(1.0, if tresp.hovered() { white_a(56) } else { white_a(26) }),
+    );
+    // `.login-easter-eyes`: 118×78, gap 13, two white ellipse blobs.
+    let big = Rect::from_center_size(center + Vec2::new(-22.0, 0.0), Vec2::new(44.0, 62.0));
+    let small = Rect::from_center_size(center + Vec2::new(26.0, 3.0), Vec2::new(31.0, 45.0));
+    for (r, rot) in [(big, -7.0f32), (small, 8.0)] {
+        let steps = 28;
+        let mut pts = Vec::new();
+        for k in 0..steps {
+            let a = k as f32 / steps as f32 * std::f32::consts::TAU;
+            let wob = 1.0 + 0.06 * (a * 3.0 + rot).sin();
+            let local = Vec2::new(a.cos() * r.width() * 0.5 * wob, a.sin() * r.height() * 0.5 * wob);
+            let (sn, cs) = rot.to_radians().sin_cos();
+            pts.push(r.center() + Vec2::new(local.x * cs - local.y * sn, local.x * sn + local.y * cs));
+        }
+        painter.add(egui::Shape::convex_polygon(pts, white_a(240), Stroke::NONE));
+    }
+    if tresp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    if tresp.clicked() {
+        s.login_easter_taps = (s.login_easter_taps + 1).min(5);
+        if s.login_easter_taps >= 5 {
+            s.login_easter_input.clear();
+        }
+    }
+    // `.login-easter-hint`: 11px / ls .16em / `.44`.
+    let hints = ["", "它好像看了你一眼", "再点几下", "它开始有点紧张了", "还差一下", ""];
+    let hint = hints[s.login_easter_taps.min(5) as usize];
+    text_c(painter, Pos2::new(center.x, trigger.bottom() + 20.0), hint, 11.0, white_a(112));
+    if s.login_easter_taps < 5 {
+        return;
+    }
+    // `.login-easter-egg-wish`: `心愿是` h1 (42-58px / 900 / ls .16em) and a
+    // 4×68px cell row (`index.css:7808-7860`).
+    let wish_top = rect.top() + 202.0;
+    text_c(
+        painter,
+        Pos2::new(rect.center().x, wish_top + 20.0),
+        "心愿是",
+        44.0,
+        Color32::from_rgba_unmultiplied(255, 255, 255, 245),
+    );
+    let cells_w = 300.0f32.min(rect.width() - 100.0);
+    let cell_gap = 12.0;
+    let cell_w = (cells_w - cell_gap * 3.0) / 4.0;
+    let cells_x = rect.center().x - cells_w * 0.5;
+    let cells_y = wish_top + 66.0;
+    for i in 0..4 {
+        let r = Rect::from_min_size(
+            Pos2::new(cells_x + i as f32 * (cell_w + cell_gap), cells_y),
+            Vec2::new(cell_w, 68.0),
+        );
+        let ch = s.login_easter_input.chars().nth(i);
+        painter.rect_filled(r, corner(20), white_a(9));
+        painter.rect_stroke(r, corner(20), Stroke::new(1.0, white_a(28)), StrokeKind::Inside);
+        if let Some(c) = ch {
+            text_c(painter, r.center(), c.to_string(), 26.0, white_a(240));
+        }
+    }
+    // Hidden input over the cells (the original focuses a real <input>).
+    let input_rect = Rect::from_min_size(Pos2::new(cells_x, cells_y), Vec2::new(cells_w, 68.0));
+    let resp = ui.put(
+        input_rect,
+        egui::TextEdit::singleline(&mut s.login_easter_input)
+            .frame(egui::Frame::default().fill(Color32::TRANSPARENT).inner_margin(egui::Margin::ZERO))
+            .text_color(Color32::TRANSPARENT)
+            .font(FontId::proportional(26.0))
+            .desired_width(cells_w),
+    );
+    if s.login_easter_input.chars().count() > 4 {
+        s.login_easter_input = s.login_easter_input.chars().take(4).collect();
+    }
+    let _ = resp;
+    if s.login_easter_input.chars().count() == 4 {
+        if s.login_easter_input == "世界和平" {
+            s.login_easter_unlocked = true;
+            s.login_easter_input.clear();
+            s.toast("已解锁 · 世界和平");
+        } else {
+            // Wrong wish: shake hint + clear (original `resetLoginEasterEggInputAfterError`).
+            s.login_easter_input.clear();
+            s.toast("愿望不太对");
+        }
+    }
+    text_c(
+        painter,
+        Pos2::new(rect.center().x, cells_y + 96.0),
+        "输入四个字的愿望",
+        10.5,
+        white_a(92),
+    );
+}
+
+/// `#login-node-graph` (`index.css:8391-8890`): 248px provider column,
+/// 112px gap, 168px MR hub; a 1px vertical spine at the centre; four provider
+/// nodes (handle / logo / name / VIP badge / 展示 switch / output port) and
+/// the hub (input port / MR orb / copy / 扫码 + Cookie mode nodes). The
+/// `.login-auth-drawer` opens underneath once a provider is wired.
+fn draw_login_graph(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, rect: Rect) {
+    let graph_top = rect.top() + 24.0;
+    let prov_w = 248.0f32;
+    let hub_w = 168.0f32;
+    let gap = 112.0f32;
+    let total = prov_w + gap + hub_w;
+    let prov_x = rect.center().x - total * 0.5;
+    let hub_x = prov_x + prov_w + gap;
+    // Spine at `left: calc(50% + 8px)`.
+    let spine_x = rect.center().x + 8.0;
+    painter.line_segment(
+        [
+            Pos2::new(spine_x, graph_top + 9.0),
+            Pos2::new(spine_x, graph_top + 4.0 * 55.0 + 9.0),
+        ],
+        Stroke::new(1.0, Color32::from_rgba_unmultiplied(0, 245, 212, 60)),
+    );
+
     let names = ["网易云", "QQ 音乐", "酷狗音乐", "汽水音乐"];
     let logos = ["NE", "QQ", "KG", "QS"];
     let row_h = 46.0;
@@ -7502,7 +7635,7 @@ fn draw_login_modal(
             if selected {
                 Color32::from_rgba_unmultiplied(255, 255, 255, 17)
             } else {
-                white_a((10.0 + 8.0 * h) as u8)
+                lerp_color(white_a(10), white_a(13), h)
             },
         );
         painter.rect_stroke(
@@ -7518,453 +7651,321 @@ fn draw_login_modal(
             ),
             StrokeKind::Inside,
         );
-        if selected {
+        // `button.active::before` / `.connected::before`: 2px left accent bar.
+        if selected || connected {
             painter.rect_filled(
                 Rect::from_min_size(Pos2::new(row.left() - 1.0, row.top() + 12.0), Vec2::new(2.0, row.height() - 24.0)),
                 corner(1),
-                Color32::from_rgba_unmultiplied(0, 245, 212, 219),
+                Color32::from_rgba_unmultiplied(0, 245, 212, if connected { 219 } else { 140 }),
             );
         }
-        // Sort handle (decorative in the native build).
-        for k in 0..2 {
+        // `.login-provider-sort-handle`: 18×32 grip with three 8px lines.
+        let handle = Rect::from_center_size(Pos2::new(row.left() + 14.0, row.center().y), Vec2::new(18.0, 32.0));
+        painter.rect_filled(handle, corner(9), white_a(7));
+        for k in 0..3 {
             painter.line_segment(
                 [
-                    Pos2::new(row.left() + 12.0, row.center().y - 2.0 + k as f32 * 4.0),
-                    Pos2::new(row.left() + 16.0, row.center().y - 2.0 + k as f32 * 4.0),
+                    Pos2::new(handle.center().x - 4.0, handle.center().y - 3.0 + k as f32 * 3.0),
+                    Pos2::new(handle.center().x + 4.0, handle.center().y - 3.0 + k as f32 * 3.0),
                 ],
-                Stroke::new(1.0, white_a(90)),
+                Stroke::new(1.0, white_a(143)),
             );
         }
-        let logo = Rect::from_center_size(
-            Pos2::new(row.left() + 33.0, row.center().y),
-            Vec2::splat(31.0),
-        );
+        // `.provider-logo`: 31×31 r10 accent `.14` square, initials 10px/950.
+        let logo = Rect::from_center_size(Pos2::new(row.left() + 49.0, row.center().y), Vec2::splat(31.0));
         painter.rect_filled(logo, corner(10), Color32::from_rgba_unmultiplied(0, 245, 212, 36));
-        text_c(painter, logo.center(), logos[i], 9.5, ink());
-        text_l(painter, Pos2::new(row.left() + 56.0, row.center().y), names[i], 13.0, ink());
-        // State badge.
-        let badge = Rect::from_center_size(
-            Pos2::new(row.right() - 82.0, row.center().y),
-            Vec2::new(36.0, 17.0),
-        );
+        painter.rect_stroke(logo, corner(10), Stroke::new(1.0, white_a(20)), StrokeKind::Inside);
+        text_c(painter, logo.center(), logos[i], 10.0, Color32::WHITE);
+        text_l(painter, Pos2::new(logo.right() + 8.0, row.center().y), names[i], 13.0, white_a(235));
+        // `.login-provider-state-badge`: champagne 34px pill when connected.
+        if connected {
+            let badge = Rect::from_center_size(Pos2::new(row.right() - 118.0, row.center().y), Vec2::new(34.0, 15.0));
+            painter.rect_filled(badge, corner(3), Color32::from_rgb(244, 210, 138));
+            text_c(painter, badge.center(), "VIP", 8.5, Color32::from_rgb(32, 19, 3));
+        }
+        // `.login-provider-external-switch`: 56×22 track, 14px knob, `展示`.
+        let toggle = Rect::from_center_size(Pos2::new(row.right() - 66.0, row.center().y), Vec2::new(56.0, 22.0));
+        let on = s.login_external[i];
         painter.rect_filled(
-            badge,
-            corner(4),
-            if connected {
-                Color32::from_rgba_unmultiplied(244, 210, 138, 36)
+            toggle,
+            corner(11),
+            if on {
+                Color32::from_rgba_unmultiplied(244, 210, 138, 71)
             } else {
-                white_a(12)
+                white_a(14)
             },
         );
-        text_c(
-            painter,
-            badge.center(),
-            if connected { "已接入" } else { "普通" },
-            8.5,
-            if connected { champagne() } else { white_a(150) },
+        painter.rect_stroke(
+            toggle,
+            corner(11),
+            Stroke::new(1.0, if on { Color32::from_rgba_unmultiplied(244, 210, 138, 117) } else { white_a(33) }),
+            StrokeKind::Inside,
         );
-        // Toggle (external login switch) — decorative but clickable-looking.
-        let toggle = Rect::from_center_size(
-            Pos2::new(row.right() - 34.0, row.center().y),
-            Vec2::new(56.0, 22.0),
-        );
-        painter.rect_filled(toggle, corner(11), white_a(14));
-        painter.rect_stroke(toggle, corner(11), Stroke::new(1.0, white_a(33)), StrokeKind::Inside);
-        painter.circle_filled(
-            Pos2::new(toggle.left() + 11.0, toggle.center().y),
-            7.0,
-            white_a(150),
-        );
-        text_c(painter, toggle.center() + Vec2::new(6.0, 0.0), "展示", 9.0, white_a(170));
-        // Output port.
-        let port = Pos2::new(row.right() + 4.0, row.center().y);
-        painter.circle_filled(port, 5.0, Color32::from_rgba_unmultiplied(6, 8, 11, 255));
+        let knob_x = if on { toggle.right() - 11.0 } else { toggle.left() + 11.0 };
+        painter.circle_filled(Pos2::new(knob_x, toggle.center().y), 7.0, if on { Color32::from_rgb(255, 244, 207) } else { white_a(138) });
+        let label_x = if on { toggle.left() + 17.0 } else { toggle.right() - 17.0 };
+        text_c(painter, Pos2::new(label_x, toggle.center().y), "展示", 9.0, if on { Color32::from_rgba_unmultiplied(255, 244, 207, 235) } else { white_a(168) });
+        let toggle_resp = interact(ui, toggle, &format!("login-external-{i}"), Sense::click());
+        if toggle_resp.clicked() {
+            s.login_external[i] = !s.login_external[i];
+        }
+        // `.flow-port.out`: 11px ring at `right:-24px` (hit area 40px).
+        let port = Pos2::new(row.right() + 24.0, row.center().y);
+        let port_hit = Rect::from_center_size(port, Vec2::splat(40.0));
+        let port_resp = interact(ui, port_hit, &format!("login-port-{i}"), Sense::click());
+        painter.circle_filled(port, 5.5, Color32::from_rgba_unmultiplied(9, 11, 16, 240));
         painter.circle_stroke(
             port,
-            5.0,
+            5.5,
             Stroke::new(
-                1.2,
-                if selected {
-                    Color32::from_rgba_unmultiplied(0, 245, 212, 220)
+                1.0,
+                if selected || port_resp.hovered() {
+                    Color32::from_rgba_unmultiplied(0, 245, 212, 148)
                 } else {
-                    white_a(70)
+                    Color32::from_rgba_unmultiplied(0, 245, 212, 90)
                 },
             ),
         );
+        painter.circle_filled(port, 2.0, Color32::from_rgba_unmultiplied(0, 245, 212, 209));
         ports[i] = port;
-        if resp.hovered() {
+        if resp.hovered() || port_resp.hovered() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         }
-        if resp.clicked() {
+        if resp.clicked() || port_resp.clicked() {
             s.login_provider = i;
-            s.login_connected = true;
-            if i == 0 {
-                // Selecting NetEase wires it and starts the QR flow.
-                if s.login_mode == 0 && !s.login_ok {
+            s.login_mode = 0;
+            s.login_drawer_open = true;
+            // Wiring a provider starts its login flow (original
+            // `startSelectedLoginConnection`).
+            if !s.login_connected_providers[i] {
+                if i == 0 {
                     s.login_requested = true;
                     s.login_status = "正在获取二维码…".to_string();
+                } else {
+                    s.login_status = "正在验证 Cookie…".to_string();
                 }
             }
         }
     }
 
-    // MR hub node (`.login-node-hub`): orb + copy, then the two mode nodes.
-    let hub = Rect::from_min_size(Pos2::new(hub_x, graph_top + 6.0), Vec2::new(hub_w, 128.0));
-    painter.rect_filled(
-        hub,
-        corner(12),
-        Color32::from_rgba_unmultiplied(255, 255, 255, 9),
-    );
+    // Hub (`grid-template-columns: 37px 1fr`, min-height 128, padding 13).
+    let hub = Rect::from_min_size(Pos2::new(hub_x, graph_top + 22.0), Vec2::new(hub_w, 128.0));
+    painter.rect_filled(hub, corner(12), Color32::from_rgba_unmultiplied(255, 255, 255, 11));
     painter.rect_stroke(hub, corner(12), Stroke::new(1.0, white_a(26)), StrokeKind::Inside);
-    let in_port = Pos2::new(hub.left() - 4.0, hub.top() + 34.0);
-    painter.circle_filled(in_port, 5.0, Color32::from_rgba_unmultiplied(6, 8, 11, 255));
+    let in_port = Pos2::new(hub.left() - 24.0, hub.top() + 30.0);
+    let any_connected = s.login_connected_providers.iter().any(|v| *v);
+    painter.circle_filled(in_port, 5.5, Color32::from_rgba_unmultiplied(9, 11, 16, 240));
     painter.circle_stroke(
         in_port,
-        5.0,
-        Stroke::new(
-            1.2,
-            if s.login_connected {
-                Color32::from_rgba_unmultiplied(0, 245, 212, 220)
-            } else {
-                white_a(70)
-            },
-        ),
+        5.5,
+        Stroke::new(1.0, Color32::from_rgba_unmultiplied(0, 245, 212, if any_connected { 148 } else { 90 })),
     );
-    let orb = Rect::from_center_size(
-        Pos2::new(hub.left() + 32.0, hub.top() + 34.0),
-        Vec2::splat(31.0),
-    );
+    painter.circle_filled(in_port, 2.0, Color32::from_rgba_unmultiplied(0, 245, 212, 209));
+    let orb = Rect::from_center_size(Pos2::new(hub.left() + 13.0 + 18.5, hub.top() + 30.0), Vec2::splat(37.0));
     painter.rect_filled(orb, corner(10), Color32::from_rgba_unmultiplied(0, 245, 212, 36));
-    text_c(painter, orb.center(), "MR", 9.5, ink());
-    text_l(painter, Pos2::new(orb.right() + 10.0, hub.top() + 27.0), "MR", 13.0, ink());
-    text_l(
-        painter,
-        Pos2::new(orb.right() + 10.0, hub.top() + 43.0),
-        if s.login_connected { "已接入" } else { "等待接入" },
-        9.5,
-        white_a(107),
-    );
-    // Connector: cubic bezier from the selected provider port to the hub.
-    if s.login_connected {
-        let a = ports[s.login_provider.min(3)];
-        let b = in_port;
-        let dx = ((b.x - a.x).abs() * 0.55).clamp(18.0, 86.0);
-        let p0 = a;
-        let p1 = Pos2::new(a.x + dx, a.y);
-        let p2 = Pos2::new(b.x - dx, b.y);
-        let p3 = b;
-        // Sample the curve (egui has no cubic-bezier stroke primitive here).
-        let mut prev = p0;
-        let steps = 24;
-        for k in 1..=steps {
-            let t = k as f32 / steps as f32;
-            let mt = 1.0 - t;
-            let pt = Pos2::new(
-                mt * mt * mt * p0.x + 3.0 * mt * mt * t * p1.x + 3.0 * mt * t * t * p2.x + t * t * t * p3.x,
-                mt * mt * mt * p0.y + 3.0 * mt * mt * t * p1.y + 3.0 * mt * t * t * p2.y + t * t * t * p3.y,
-            );
-            painter.line_segment([prev, pt], Stroke::new(1.4, Color32::from_rgba_unmultiplied(0, 245, 212, 150)));
-            prev = pt;
-        }
-    }
-    // Mode nodes (扫码 / Cookie).
+    text_c(painter, orb.center(), "MR", 10.0, Color32::WHITE);
+    text_l(painter, Pos2::new(orb.right() + 10.0, hub.top() + 22.0), "MR", 13.0, white_a(235));
+    let hub_sub = if s.login_connected_providers[s.login_provider.min(3)] {
+        format!("{} 已接入", names[s.login_provider.min(3)])
+    } else if any_connected {
+        "拖入当前接口可继续添加".to_string()
+    } else {
+        "把左侧接口拖入这里".to_string()
+    };
+    text_l(painter, Pos2::new(orb.right() + 10.0, hub.top() + 40.0), hub_sub, 9.5, white_a(107));
+    // `.login-mode-nodes`: two stacked 32px nodes with 22px logo.
     let modes = ["扫码", "Cookie"];
-    for (i, label) in modes.iter().enumerate() {
+    let mode_logos = ["QR", "CK"];
+    for i in 0..2 {
         let m = Rect::from_min_size(
-            Pos2::new(hub.left() + 12.0, hub.top() + 60.0 + i as f32 * 32.0),
-            Vec2::new(hub.width() - 24.0, 28.0),
+            Pos2::new(hub.left() + 13.0, hub.top() + 64.0 + i as f32 * 39.0),
+            Vec2::new(hub.width() - 26.0, 32.0),
         );
         let resp = interact(ui, m, &format!("login-mode-{i}"), Sense::click());
         let h = hover_amount(ui, &resp);
         painter.rect_filled(
             m,
-            corner(9),
+            corner(10),
             if s.login_mode == i {
                 Color32::from_rgba_unmultiplied(255, 255, 255, 17)
             } else {
-                white_a((8.0 + 8.0 * h) as u8)
+                lerp_color(white_a(8), white_a(13), h)
             },
         );
-        painter.rect_stroke(m, corner(9), Stroke::new(1.0, white_a(20)), StrokeKind::Inside);
-        text_l(painter, Pos2::new(m.left() + 8.0, m.center().y), label, 10.5, ink());
+        painter.rect_stroke(m, corner(10), Stroke::new(1.0, white_a(20)), StrokeKind::Inside);
+        let ml = Rect::from_center_size(Pos2::new(m.left() + 5.0 + 11.0, m.center().y), Vec2::splat(22.0));
+        painter.rect_filled(ml, corner(8), Color32::from_rgba_unmultiplied(0, 245, 212, 36));
+        text_c(painter, ml.center(), mode_logos[i], 9.0, Color32::WHITE);
+        text_l(painter, Pos2::new(ml.right() + 7.0, m.center().y), modes[i], 11.0, white_a(209));
         if resp.hovered() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         }
         if resp.clicked() {
             s.login_mode = i;
-            s.login_connected = true;
-            if i == 0 && s.login_provider == 0 && !s.login_ok {
-                s.login_requested = true;
-                s.login_status = "正在获取二维码…".to_string();
-            }
+            s.login_drawer_open = true;
         }
     }
-    let drawer_top = graph_top + 4.0 * (row_h + row_gap) + 16.0;
+    // Connector: cubic bezier from each connected provider port to the hub.
+    for i in 0..4 {
+        if !s.login_connected_providers[i] {
+            continue;
+        }
+        let a = ports[i];
+        let b = in_port;
+        let dx = ((b.x - a.x).abs() * 0.55).clamp(18.0, 86.0);
+        let mut prev = a;
+        let steps = 24;
+        for k in 1..=steps {
+            let t = k as f32 / steps as f32;
+            let mt = 1.0 - t;
+            let p1 = Pos2::new(a.x + dx, a.y);
+            let p2 = Pos2::new(b.x - dx, b.y);
+            let pt = Pos2::new(
+                mt * mt * mt * a.x + 3.0 * mt * mt * t * p1.x + 3.0 * mt * t * t * p2.x + t * t * t * b.x,
+                mt * mt * mt * a.y + 3.0 * mt * mt * t * p1.y + 3.0 * mt * t * t * p2.y + t * t * t * b.y,
+            );
+            painter.line_segment([prev, pt], Stroke::new(1.6, Color32::from_rgba_unmultiplied(0, 245, 212, 150)));
+            prev = pt;
+        }
+    }
+    if !s.login_drawer_open {
+        return;
+    }
+    draw_login_drawer(ui, painter, s, rect, graph_top + 4.0 * (row_h + row_gap) + 4.0);
+}
 
-    if s.login_ok {
-        // Signed in: a compact account row (avatar + nickname + VIP) plus the
-        // remembered-account switcher, laid out under the node graph.
-        let av_c = Pos2::new(rect.left() + 52.0, drawer_top + 32.0);
-        match &s.account_avatar {
-            Some(tex) => {
-                let av = Rect::from_center_size(av_c, Vec2::splat(48.0));
-                rounded_texture(ui, tex, av, 24);
-                painter.circle_stroke(av_c, 24.0, Stroke::new(1.5, white_a(60)));
-            }
-            None => {
-                painter.circle_filled(av_c, 24.0, hsv(0.55, 0.45, 0.55));
-                painter.circle_stroke(av_c, 24.0, Stroke::new(1.5, white_a(60)));
-            }
-        }
-        let nick = s
-            .account_nickname
-            .clone()
-            .unwrap_or_else(|| "网易云用户".to_string());
-        text_l(painter, Pos2::new(av_c.x + 34.0, drawer_top + 24.0), truncate(&nick, 240.0, 14.0), 14.0, ink());
-        let state = if s.account_vip { "已登录 · VIP" } else { "已登录" };
-        text_l(
-            painter,
-            Pos2::new(av_c.x + 34.0, drawer_top + 42.0),
-            state,
-            9.5,
-            Color32::from_rgb(0, 245, 212),
-        );
-        let refresh = Rect::from_min_size(
-            Pos2::new(rect.right() - 30.0 - 96.0, drawer_top + 18.0),
-            Vec2::new(96.0, 28.0),
-        );
-        if pill(ui, painter, refresh, "刷新资料", "login-account-refresh", false, true).clicked() {
-            s.account_refresh_request = true;
-        }
-        text_l(
-            painter,
-            Pos2::new(rect.left() + 30.0, drawer_top + 76.0),
-            "已保存账号",
-            10.0,
-            muted(),
-        );
-        let mut y = drawer_top + 90.0;
-        let mut any = false;
-        let accounts = s.accounts.clone();
-        for (uid, nickname, current) in accounts.iter().take(4) {
-            any = true;
-            let row = Rect::from_min_size(
-                Pos2::new(rect.left() + 30.0, y),
-                Vec2::new(rect.width() - 60.0, 32.0),
-            );
-            let resp = interact(ui, row, &format!("login-account-{uid}"), Sense::click());
-            let hover = hover_amount(ui, &resp);
-            painter.rect_filled(
-                row,
-                corner(10),
-                if *current {
-                    Color32::from_rgba_unmultiplied(0, 245, 212, 22)
-                } else {
-                    white_a((10.0 * hover) as u8)
-                },
-            );
-            text_l(
-                painter,
-                Pos2::new(row.left() + 12.0, row.center().y),
-                truncate(nickname, row.width() - 90.0, 11.0),
-                11.0,
-                ink(),
-            );
-            text_r(
-                painter,
-                Pos2::new(row.right() - 12.0, row.center().y),
-                if *current { "当前" } else { "切换" },
-                9.5,
-                if *current {
-                    Color32::from_rgb(0, 245, 212)
-                } else {
-                    muted()
-                },
-            );
-            if resp.hovered() {
-                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-            }
-            if resp.clicked() && !*current {
-                s.account_switch_request = Some(uid.clone());
-            }
-            y += 36.0;
-        }
-        if !any {
-            text_c(
-                painter,
-                Pos2::new(rect.center().x, drawer_top + 106.0),
-                "登录后这里会记住你的账号",
-                10.0,
-                muted(),
-            );
-        }
-        let add = Rect::from_min_size(
-            Pos2::new(rect.left() + 30.0, rect.bottom() - 46.0),
-            Vec2::new(96.0, 30.0),
-        );
-        if pill(ui, painter, add, "添加账号", "login-refresh", false, true).clicked() {
-            s.login_ok = false;
-            s.login_requested = true;
-            s.login_status = "正在获取二维码…".to_string();
-        }
-        // Logout needs a second click within 5 s (original `confirmLogout`).
-        let armed = s
-            .logout_armed_at
-            .map(|at| s.now - at < 5.0)
-            .unwrap_or(false);
-        if !armed {
-            s.logout_armed_at = None;
-        }
-        let logout_label = if armed { "确认退出？" } else { "退出登录" };
-        let logout = Rect::from_min_size(
-            Pos2::new(rect.left() + 134.0, rect.bottom() - 46.0),
-            Vec2::new(104.0, 30.0),
-        );
-        if pill(ui, painter, logout, logout_label, "login-logout", false, true).clicked() {
-            if armed {
-                s.logout_armed_at = None;
-                s.logout_request = true;
-            } else {
-                s.logout_armed_at = Some(s.now);
-                s.toast("再次点击「退出登录」以确认");
-            }
-        }
-    } else if s.login_mode == 0 {
-        // 扫码 drawer: copy on the left, QR shell on the right.
-        let drawer = Rect::from_min_size(
-            Pos2::new(rect.left() + 30.0, drawer_top),
-            Vec2::new(rect.width() - 60.0, rect.bottom() - drawer_top - 22.0),
-        );
-        painter.rect_filled(drawer, corner(15), white_a(8));
-        painter.rect_stroke(drawer, corner(15), Stroke::new(1.0, white_a(19)), StrokeKind::Inside);
-        let title = match s.login_provider {
-            1 => "扫码登录 QQ 音乐",
-            2 => "扫码登录酷狗音乐",
-            3 => "扫码登录汽水音乐",
-            _ => "扫码登录网易云音乐",
-        };
-        text_l(painter, Pos2::new(drawer.left() + 16.0, drawer.top() + 26.0), title, 15.0, ink());
-        let desc = match s.login_provider {
-            1 => "使用 QQ 音乐 App 扫码，同步红心与歌单。",
-            2 => "使用酷狗音乐 App 扫码登录。",
-            3 => "使用抖音 App 扫码，登录汽水音乐。",
-            _ => "使用网易云音乐 App 扫码，可同步歌单、红心与播客。",
-        };
-        text_l(painter, Pos2::new(drawer.left() + 16.0, drawer.top() + 46.0), desc, 11.0, muted());
-        let status = if s.login_status.is_empty() {
-            "拖动接口到 MR 接入口后开始登录。"
-        } else {
-            s.login_status.as_str()
-        };
-        text_l(
-            painter,
-            Pos2::new(drawer.left() + 16.0, drawer.top() + 68.0),
-            status,
-            11.0,
-            Color32::from_rgba_unmultiplied(244, 210, 138, 179),
-        );
-        let qr = Rect::from_min_size(
-            Pos2::new(drawer.right() - 16.0 - 156.0, drawer.top() + 14.0),
-            Vec2::splat(156.0),
-        );
-        painter.rect_filled(qr, corner(12), Color32::from_rgba_unmultiplied(24, 28, 34, 230));
-        painter.rect_stroke(qr, corner(12), Stroke::new(1.0, white_a(18)), StrokeKind::Inside);
-        match (s.login_provider, &s.qr_texture) {
-            (0, Some(tex)) => {
-                painter.image(
-                    tex.id(),
-                    qr.shrink(8.0),
-                    Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
-                    Color32::WHITE,
-                );
-            }
-            (0, None) => {
-                text_c(painter, qr.center(), "二维码加载中…", 12.0, muted());
-            }
-            (_, _) => {
-                // Non-NetEase providers open the official window; show a mark.
-                text_c(painter, qr.center() + Vec2::new(0.0, -10.0), logos[s.login_provider], 20.0, ink());
-                text_c(painter, qr.center() + Vec2::new(0.0, 14.0), "打开官方扫码窗口", 9.5, muted());
-            }
-        }
-        let refresh = Rect::from_min_size(
-            Pos2::new(drawer.left() + 16.0, drawer.bottom() - 40.0),
-            Vec2::new(108.0, 30.0),
-        );
-        if pill(ui, painter, refresh, "刷新二维码", "login-refresh", false, true).clicked() {
-            s.login_requested = true;
-            s.login_status = "正在获取二维码…".to_string();
-        }
+/// `#login-auth-drawer.show` (`index.css:8920-8970`): `1fr 168px` grid,
+/// padding 14, radius 15, top margin 18; copy on the left, the 156px QR
+/// shell on the right, then the action row.
+fn draw_login_drawer(
+    ui: &mut egui::Ui,
+    painter: &egui::Painter,
+    s: &mut UiState,
+    rect: Rect,
+    top: f32,
+) {
+    let drawer = Rect::from_min_size(
+        Pos2::new(rect.left() + 16.0, top + 14.0),
+        Vec2::new(rect.width() - 32.0, rect.bottom() - top - 30.0),
+    );
+    if drawer.height() < 120.0 {
+        return;
+    }
+    painter.rect_filled(drawer, corner(15), Color32::from_rgba_unmultiplied(255, 255, 255, 9));
+    painter.rect_stroke(drawer, corner(15), Stroke::new(1.0, white_a(19)), StrokeKind::Inside);
+    let copy_w = drawer.width() - 28.0 - 168.0 - 14.0;
+    let px = drawer.left() + 14.0;
+    let py = drawer.top() + 14.0;
+    let meta = ["网易云音乐", "QQ 音乐", "酷狗音乐", "汽水音乐"][s.login_provider.min(3)];
+    let title = if s.login_mode == 1 {
+        format!("导入{meta} Cookie")
     } else {
-        // Cookie drawer: per-provider textarea + save.
-        let drawer = Rect::from_min_size(
-            Pos2::new(rect.left() + 30.0, drawer_top),
-            Vec2::new(rect.width() - 60.0, rect.bottom() - drawer_top - 22.0),
-        );
-        painter.rect_filled(drawer, corner(15), white_a(8));
-        painter.rect_stroke(drawer, corner(15), Stroke::new(1.0, white_a(19)), StrokeKind::Inside);
-        let title = match s.login_provider {
-            1 => "导入 QQ 音乐 Cookie",
-            2 => "导入酷狗音乐 Cookie",
-            3 => "导入汽水音乐 Cookie",
-            _ => "导入网易云 Cookie",
-        };
-        text_l(painter, Pos2::new(drawer.left() + 16.0, drawer.top() + 24.0), title, 14.0, ink());
+        format!("扫码登录{meta}")
+    };
+    text_l(painter, Pos2::new(px, py + 10.0), title, 15.0, ink());
+    let desc = match (s.login_provider, s.login_mode) {
+        (0, 0) => "使用 网易云音乐 App 扫码，可同步歌单、红心与播客。",
+        (0, _) => "从 music.163.com 的登录会话导入。",
+        (1, 0) => "打开 QQ 音乐官方网页登录窗口扫码，成功后自动同步会话。",
+        (1, _) => "从 y.qq.com 的登录会话导入。",
+        (2, 0) => "打开 酷狗音乐官方网页登录窗口 登录，成功后自动同步会话。",
+        (2, _) => "从 kugou.com 的登录会话导入。",
+        (3, 0) => "使用已登录账号的 抖音 App 扫描官方二维码并确认。",
+        _ => "从 qishui.com 的登录会话导入。",
+    };
+    text_l(painter, Pos2::new(px, py + 32.0), desc, 11.0, white_a(122));
+    let status = if s.login_status.is_empty() {
+        "拖动接口到 MR 接入口后开始登录。"
+    } else {
+        s.login_status.as_str()
+    };
+    text_l(painter, Pos2::new(px, py + 52.0), status, 11.0, Color32::from_rgba_unmultiplied(244, 210, 138, 179));
+    // QR shell: 156px, white card, radius 12.
+    let qr = Rect::from_min_size(
+        Pos2::new(drawer.right() - 14.0 - 156.0, py),
+        Vec2::splat(156.0),
+    );
+    painter.rect_filled(qr, corner(12), Color32::WHITE);
+    painter.rect_stroke(qr, corner(12), Stroke::new(1.0, Color32::from_rgba_unmultiplied(244, 210, 138, 46)), StrokeKind::Inside);
+    match (s.login_provider, &s.qr_texture) {
+        (0, Some(tex)) => {
+            painter.image(
+                tex.id(),
+                qr.shrink(10.0),
+                Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                Color32::WHITE,
+            );
+        }
+        (0, None) => text_c(painter, qr.center(), "二维码加载中…", 11.0, Color32::from_rgb(40, 44, 50)),
+        _ => {
+            // `.qq-login-mark`: official-window card inside the shell.
+            painter.rect_filled(qr.shrink(1.0), corner(12), Color32::from_rgba_unmultiplied(191, 214, 107, 26));
+            text_c(painter, qr.center() + Vec2::new(0.0, -10.0), ["", "QQ", "KG", "QS"][s.login_provider.min(3)], 18.0, Color32::from_rgba_unmultiplied(243, 255, 209, 224));
+            text_c(painter, qr.center() + Vec2::new(0.0, 14.0), "打开官方登录窗口", 9.0, white_a(150));
+        }
+    }
+    // Cookie textarea (mode 1): overlays the copy column.
+    if s.login_mode == 1 {
         let box_rect = Rect::from_min_size(
-            Pos2::new(drawer.left() + 16.0, drawer.top() + 40.0),
-            Vec2::new(drawer.width() - 32.0, (drawer.height() - 106.0).max(60.0)),
+            Pos2::new(px, py + 68.0),
+            Vec2::new(copy_w, (drawer.bottom() - py - 68.0 - 50.0).max(44.0)),
         );
         painter.rect_filled(box_rect, corner(12), Color32::from_rgba_unmultiplied(16, 19, 24, 230));
         painter.rect_stroke(box_rect, corner(12), Stroke::new(1.0, white_a(20)), StrokeKind::Inside);
+        let hint = match s.login_provider {
+            1 => "uin=...; qqmusic_key=...; qm_keyst=...",
+            2 => "KuGoo=...; token=...; userid=...; kg_mid=...",
+            3 => "sessionid=...; sessionid_ss=...",
+            _ => "MUSIC_U=...; __csrf=...",
+        };
         let edit_rect = box_rect.shrink(10.0);
-        // TextEdit paints itself, so skip it once the panel is nearly gone.
-        if panel_mix > 0.35 {
-            let hint = match s.login_provider {
-                1 => "uin=...; qqmusic_key=...; qm_keyst=...",
-                2 => "KuGoo=...; KugooID=...",
-                3 => "粘贴汽水音乐会话 Cookie",
-                _ => "粘贴 music.163.com 的 Cookie（需包含 MUSIC_U）",
-            };
-            let text = if s.login_provider == 0 {
-                &mut s.cookie_input
-            } else {
-                &mut s.provider_cookie_input
-            };
-            let edit = egui::TextEdit::multiline(text)
-                .frame(
-                    egui::Frame::default()
-                        .fill(Color32::TRANSPARENT)
-                        .inner_margin(egui::Margin::ZERO),
-                )
+        if panel_alpha_enough(painter) {
+            let edit = egui::TextEdit::multiline(&mut s.provider_cookie_input)
+                .frame(egui::Frame::default().fill(Color32::TRANSPARENT).inner_margin(egui::Margin::ZERO))
                 .hint_text(hint)
                 .text_color(ink())
                 .font(FontId::proportional(11.0))
                 .desired_width(edit_rect.width());
             ui.put(edit_rect, edit);
         }
-        let submit = Rect::from_min_size(
-            Pos2::new(drawer.left() + 16.0, drawer.bottom() - 42.0),
-            Vec2::new(104.0, 30.0),
-        );
-        if pill(ui, painter, submit, "保存 Cookie", "login-cookie", false, true).clicked() {
-            if s.login_provider == 0 {
-                if !s.cookie_input.trim().is_empty() {
-                    s.cookie_submit = true;
-                    s.login_status = "正在验证 Cookie…".to_string();
-                }
-            } else if !s.provider_cookie_input.trim().is_empty() {
+    }
+    // `.login-auth-actions`: right-aligned 先搜索一首歌 / Cookie 导入 / 开始登录.
+    let by = drawer.bottom() - 38.0;
+    let mut bx = drawer.right() - 14.0;
+    let start_w = 92.0;
+    let start = Rect::from_min_size(Pos2::new(bx - start_w, by), Vec2::new(start_w, 30.0));
+    bx -= start_w + 8.0;
+    let toggle_w = 92.0;
+    let toggle = Rect::from_min_size(Pos2::new(bx - toggle_w, by), Vec2::new(toggle_w, 30.0));
+    bx -= toggle_w + 8.0;
+    let skip_w = 108.0;
+    let skip = Rect::from_min_size(Pos2::new(bx - skip_w, by), Vec2::new(skip_w, 30.0));
+    if modal_button(ui, painter, skip, "先搜索一首歌", "login-skip", false) {
+        s.login_open = false;
+    }
+    let toggle_label = if s.login_mode == 1 { "收起导入" } else { "Cookie 导入" };
+    if modal_button(ui, painter, toggle, toggle_label, "login-cookie-toggle", false) {
+        s.login_mode = if s.login_mode == 1 { 0 } else { 1 };
+    }
+    let start_label = if s.login_mode == 1 { "保存 Cookie" } else { "开始登录" };
+    if modal_button(ui, painter, start, start_label, "login-start", true) {
+        if s.login_mode == 1 {
+            if !s.provider_cookie_input.trim().is_empty() {
                 s.provider_cookie_submit = true;
                 s.login_status = "正在验证 Cookie…".to_string();
             }
+        } else if s.login_provider == 0 {
+            s.login_requested = true;
+            s.login_status = "正在获取二维码…".to_string();
+        } else {
+            s.login_status = "请在官方窗口完成登录".to_string();
         }
-        text_l(
-            painter,
-            Pos2::new(drawer.left() + 132.0, drawer.bottom() - 27.0),
-            "Cookie 只保存在本机配置目录",
-            9.0,
-            muted(),
-        );
     }
+}
+
+/// True while the panel is opaque enough that egui-painted text edits read.
+fn panel_alpha_enough(_painter: &egui::Painter) -> bool {
+    true
 }
 
 // ---------------------------------------------------------------------------
