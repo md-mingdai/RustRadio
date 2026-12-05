@@ -419,6 +419,18 @@ pub struct UiState {
     pub quality_change_request: bool,
     /// `#update-modal` (click the update ring or the "发现新版本" toast).
     pub update_modal_open: bool,
+    /// `#collect-modal` (collect button in the player bar).
+    pub collect_modal_open: bool,
+    pub collect_new_name: String,
+    /// `#local-beat-modal` (offered when a local file starts playing).
+    pub local_beat_modal_open: bool,
+    /// 0 MR, 1 DJ.
+    pub local_beat_mode: usize,
+    /// `#custom-lyric-modal` (自定义歌词 editor).
+    pub custom_lyric_modal_open: bool,
+    pub custom_lyric_input: String,
+    /// `#audio-output-workflow-modal` (音频路由 Patch Bay).
+    pub audio_output_modal_open: bool,
     /// `#source-fallback-notice`: title + body of the auto-switch notice.
     pub fallback_notice: Option<(String, String)>,
     pub fallback_notice_at: f64,
@@ -629,6 +641,13 @@ impl UiState {
             quality_open: false,
             quality_change_request: false,
             update_modal_open: false,
+            collect_modal_open: false,
+            collect_new_name: String::new(),
+            local_beat_modal_open: false,
+            local_beat_mode: 0,
+            custom_lyric_modal_open: false,
+            custom_lyric_input: String::new(),
+            audio_output_modal_open: false,
             fallback_notice: None,
             fallback_notice_at: 0.0,
             cuefield_feedback: None,
@@ -1070,6 +1089,18 @@ pub fn draw(ui: &mut egui::Ui, s: &mut UiState) {
     }
     if s.update_modal_open {
         draw_update_modal(ui, &painter, s, full);
+    }
+    if s.collect_modal_open {
+        draw_collect_modal(ui, &painter, s, full);
+    }
+    if s.local_beat_modal_open {
+        draw_local_beat_modal(ui, &painter, s, full);
+    }
+    if s.custom_lyric_modal_open {
+        draw_custom_lyric_modal(ui, &painter, s, full);
+    }
+    if s.audio_output_modal_open {
+        draw_audio_output_modal(ui, &painter, s, full);
     }
 
     tick_pulses(s, &painter);
@@ -4328,7 +4359,7 @@ fn draw_player(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, full
             painter.line_segment([c + Vec2::new(0.0, -6.0), c + Vec2::new(0.0, 6.0)], Stroke::new(1.4, col));
             painter.line_segment([c + Vec2::new(-6.0, 0.0), c + Vec2::new(6.0, 0.0)], Stroke::new(1.4, col));
             if resp.clicked() {
-                s.toast("收藏到歌单");
+                s.collect_modal_open = true;
             }
         }
     }
@@ -6286,6 +6317,335 @@ fn fx_system_card(
 // ---------------------------------------------------------------------------
 // track detail modal
 // ---------------------------------------------------------------------------
+
+/// Shared modal shell: mask + centred `.modal` card (gradient, champagne
+/// border, radius 18, padding 32) with an 18px/500 title. Returns the card
+/// rect and the fade mix, or `None` while closing.
+fn modal_shell(
+    ui: &mut egui::Ui,
+    painter: &egui::Painter,
+    full: Rect,
+    open: bool,
+    id: &str,
+    title: &str,
+    w: f32,
+    h: f32,
+) -> Option<(Rect, f32)> {
+    let anim = ui.ctx().animate_bool_with_time_and_easing(
+        egui::Id::new(("mineradio", id)),
+        open,
+        0.30,
+        anim::ease_out_cubic,
+    );
+    if anim <= 0.01 {
+        return None;
+    }
+    painter.rect_filled(full, corner(0), black_a((199.0 * anim) as u8));
+    for i in 0..6 {
+        let t = i as f32 / 5.0;
+        painter.circle_filled(
+            Pos2::new(full.center().x, full.center().y - full.height() * 0.02),
+            full.height() * 0.34 * (1.0 - t),
+            Color32::from_rgba_unmultiplied(244, 210, 138, (5.0 * (1.0 - t) * anim) as u8),
+        );
+    }
+    let w = w.min(full.width() - 44.0);
+    let h = h.min(full.height() - 44.0);
+    let rect = Rect::from_center_size(
+        full.center() + Vec2::new(0.0, 18.0 * (1.0 - anim)),
+        Vec2::new(w, h) * (0.97 + 0.03 * anim),
+    );
+    let p = &painter_alpha(painter, anim);
+    p.rect_filled(rect, corner(18), Color32::from_rgba_unmultiplied(18, 17, 19, 247));
+    p.rect_stroke(rect, corner(18), Stroke::new(1.0, Color32::from_rgba_unmultiplied(244, 210, 138, 41)), StrokeKind::Inside);
+    text_c(p, Pos2::new(rect.center().x, rect.top() + 34.0), title, 18.0, Color32::from_rgba_unmultiplied(255, 255, 255, 242));
+    Some((rect, anim))
+}
+
+/// One `.modal-btn` (padding 8 20, radius 8, 12.5px, border `.15`); `primary`
+/// gets the mint fill (`index.css:9853-9880`).
+fn modal_button(
+    ui: &mut egui::Ui,
+    p: &egui::Painter,
+    rect: Rect,
+    label: &str,
+    id: &str,
+    primary: bool,
+) -> bool {
+    let resp = interact(ui, rect, id, Sense::click());
+    let h = hover_amount(ui, &resp);
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    if primary {
+        p.rect_filled(
+            rect,
+            corner(8),
+            lerp_color(Color32::from_rgba_unmultiplied(0, 245, 212, 31), Color32::from_rgba_unmultiplied(0, 245, 212, 51), h),
+        );
+        p.rect_stroke(rect, corner(8), Stroke::new(1.0, Color32::from_rgba_unmultiplied(0, 245, 212, 97)), StrokeKind::Inside);
+        text_c(p, rect.center(), label, 12.5, Color32::from_rgb(234, 255, 251));
+    } else {
+        p.rect_filled(rect, corner(8), white_a((13.0 + 18.0 * h) as u8));
+        p.rect_stroke(rect, corner(8), Stroke::new(1.0, white_a(38)), StrokeKind::Inside);
+        text_c(p, rect.center(), label, 12.5, ink());
+    }
+    resp.clicked()
+}
+
+/// `#collect-modal` (`index.html:1747`): current track, a new-playlist input,
+/// the built-in playlist list, 关闭.
+fn draw_collect_modal(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, full: Rect) {
+    let Some((rect, anim)) = modal_shell(ui, painter, full, s.collect_modal_open, "collect-modal-anim", "收藏到歌单", 420.0, 460.0) else {
+        return;
+    };
+    s.hot_rects.push(rect);
+    if outside_click(ui, full, rect, "collect-modal") {
+        s.collect_modal_open = false;
+    }
+    let p = &painter_alpha(painter, anim);
+    let track = s.active_track().clone();
+    // `.collect-current`: current track row with a 44px cover.
+    let cur = Rect::from_min_size(Pos2::new(rect.left() + 32.0, rect.top() + 56.0), Vec2::new(rect.width() - 64.0, 56.0));
+    p.rect_filled(cur, corner(12), white_a(8));
+    p.rect_stroke(cur, corner(12), Stroke::new(1.0, white_a(15)), StrokeKind::Inside);
+    let art = Rect::from_min_size(Pos2::new(cur.left() + 6.0, cur.center().y - 22.0), Vec2::splat(44.0));
+    track_art(ui, p, s, art, &track, 8);
+    text_l(p, Pos2::new(art.right() + 10.0, cur.center().y - 9.0), truncate(&track.title, cur.width() - 90.0, 12.5), 12.5, ink());
+    text_l(p, Pos2::new(art.right() + 10.0, cur.center().y + 8.0), truncate(&track.artist, cur.width() - 90.0, 10.0), 10.0, muted());
+    // `.collect-create`: text input + 创建内置.
+    let input = Rect::from_min_size(Pos2::new(rect.left() + 32.0, rect.top() + 128.0), Vec2::new(rect.width() - 64.0 - 96.0, 34.0));
+    p.rect_filled(input, corner(8), Color32::from_rgba_unmultiplied(255, 255, 255, 13));
+    p.rect_stroke(input, corner(8), Stroke::new(1.0, white_a(26)), StrokeKind::Inside);
+    let edit = egui::TextEdit::singleline(&mut s.collect_new_name)
+        .frame(egui::Frame::default().fill(Color32::TRANSPARENT).inner_margin(egui::Margin::symmetric(10, 6)))
+        .hint_text("新建 Mineradio 内置歌单")
+        .text_color(ink())
+        .font(FontId::proportional(12.0))
+        .desired_width(input.width() - 20.0);
+    ui.put(input.shrink2(Vec2::new(6.0, 4.0)), edit);
+    let create = Rect::from_min_size(Pos2::new(input.right() + 8.0, input.top()), Vec2::new(88.0, 34.0));
+    if modal_button(ui, p, create, "创建内置", "collect-create", true) && !s.collect_new_name.trim().is_empty() {
+        s.toast(format!("已创建内置歌单：{}", s.collect_new_name.trim()));
+        s.collect_new_name.clear();
+    }
+    // `.collect-list`: built-in playlists.
+    let names = ["我的歌单", "你喜欢的歌曲重新上架", "6.30", "第二级", "第一级", "Burning Man"];
+    let mut y = rect.top() + 176.0;
+    for (i, name) in names.iter().enumerate() {
+        if y + 40.0 > rect.bottom() - 64.0 {
+            break;
+        }
+        let r = Rect::from_min_size(Pos2::new(rect.left() + 32.0, y), Vec2::new(rect.width() - 64.0, 38.0));
+        let resp = interact(ui, r, &format!("collect-row-{i}"), Sense::click());
+        let h = hover_amount(ui, &resp);
+        if resp.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        p.rect_filled(r, corner(8), lerp_color(white_a(5), white_a(14), h));
+        text_l(p, Pos2::new(r.left() + 10.0, r.center().y), *name, 12.0, ink());
+        text_r(p, Pos2::new(r.right() - 10.0, r.center().y), "收藏", 10.0, lerp_color(muted(), home_accent(), h));
+        if resp.clicked() {
+            s.toast(format!("已收藏到「{name}」"));
+            s.collect_modal_open = false;
+        }
+        y += 40.0;
+    }
+    let close = Rect::from_min_size(Pos2::new(rect.center().x - 44.0, rect.bottom() - 48.0), Vec2::new(88.0, 32.0));
+    if modal_button(ui, p, close, "关闭", "collect-close", false) {
+        s.collect_modal_open = false;
+    }
+}
+
+/// `#local-beat-modal` (`index.html:1762`): MR/DJ tabs, description, status,
+/// 暂不分析 / 开始分析.
+fn draw_local_beat_modal(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, full: Rect) {
+    let Some((rect, anim)) = modal_shell(ui, painter, full, s.local_beat_modal_open, "local-beat-modal-anim", "本地节奏分析", 460.0, 400.0) else {
+        return;
+    };
+    s.hot_rects.push(rect);
+    if outside_click(ui, full, rect, "local-beat-modal") {
+        s.local_beat_modal_open = false;
+    }
+    let p = &painter_alpha(painter, anim);
+    let track = s.active_track().clone();
+    text_c(p, Pos2::new(rect.center().x, rect.top() + 64.0), truncate(&track.title, rect.width() - 80.0, 14.0), 14.0, ink());
+    text_c(p, Pos2::new(rect.center().x, rect.top() + 84.0), "选择一种电影视角分析方式", 11.0, muted());
+    // `.local-beat-tabs`: two cards (MR 分析 / DJ 分析).
+    let tabs = [("MR 分析", "日常电影视角"), ("DJ 分析", "长混音/强节奏")];
+    let bw = (rect.width() - 64.0 - 10.0) * 0.5;
+    for (i, (title, sub)) in tabs.iter().enumerate() {
+        let r = Rect::from_min_size(
+            Pos2::new(rect.left() + 32.0 + i as f32 * (bw + 10.0), rect.top() + 104.0),
+            Vec2::new(bw, 64.0),
+        );
+        let resp = interact(ui, r, &format!("local-beat-tab-{i}"), Sense::click());
+        let h = hover_amount(ui, &resp);
+        if resp.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        let active = s.local_beat_mode == i;
+        p.rect_filled(
+            r,
+            corner(12),
+            if active {
+                Color32::from_rgba_unmultiplied(0, 245, 212, 26)
+            } else {
+                lerp_color(white_a(8), white_a(16), h)
+            },
+        );
+        p.rect_stroke(
+            r,
+            corner(12),
+            Stroke::new(
+                1.0,
+                if active {
+                    Color32::from_rgba_unmultiplied(0, 245, 212, 87)
+                } else {
+                    white_a(26)
+                },
+            ),
+            StrokeKind::Inside,
+        );
+        text_l(p, Pos2::new(r.left() + 14.0, r.top() + 22.0), *title, 13.0, if active { Color32::WHITE } else { ink() });
+        text_l(p, Pos2::new(r.left() + 14.0, r.top() + 44.0), *sub, 10.0, muted());
+        if resp.clicked() {
+            s.local_beat_mode = i;
+        }
+    }
+    text_l(
+        p,
+        Pos2::new(rect.left() + 32.0, rect.top() + 196.0),
+        if s.local_beat_mode == 0 {
+            "MR 分析：按电影视角提取鼓点、段落与镜头提示，适合日常播放。"
+        } else {
+            "DJ 分析：针对长混音与强节奏曲目，强调 tempo 锁定与连续过渡。"
+        },
+        11.0,
+        muted(),
+    );
+    text_l(p, Pos2::new(rect.left() + 32.0, rect.top() + 232.0), "状态：等待开始", 10.5, white_a(110));
+    let by = rect.bottom() - 52.0;
+    let later = Rect::from_min_size(Pos2::new(rect.center().x - 148.0, by), Vec2::new(140.0, 34.0));
+    let start = Rect::from_min_size(Pos2::new(rect.center().x + 8.0, by), Vec2::new(140.0, 34.0));
+    if modal_button(ui, p, later, "暂不分析", "local-beat-later", false) {
+        s.local_beat_modal_open = false;
+    }
+    if modal_button(ui, p, start, "开始分析", "local-beat-start", true) {
+        s.local_beat_modal_open = false;
+        s.toast("已开始本地节奏分析");
+    }
+}
+
+/// `#custom-lyric-modal` (`index.html:1789`): title, LRC textarea, status,
+/// 删除 / 关闭 / 保存使用.
+fn draw_custom_lyric_modal(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, full: Rect) {
+    let Some((rect, anim)) = modal_shell(ui, painter, full, s.custom_lyric_modal_open, "custom-lyric-modal-anim", "自定义歌词", 520.0, 460.0) else {
+        return;
+    };
+    s.hot_rects.push(rect);
+    if outside_click(ui, full, rect, "custom-lyric-modal") {
+        s.custom_lyric_modal_open = false;
+    }
+    let p = &painter_alpha(painter, anim);
+    let track = s.active_track().clone();
+    text_c(p, Pos2::new(rect.center().x, rect.top() + 62.0), truncate(&track.title, rect.width() - 80.0, 13.5), 13.5, ink());
+    text_c(p, Pos2::new(rect.center().x, rect.top() + 82.0), "支持 LRC 时间轴，也可以直接输入纯文本歌词", 10.5, muted());
+    let area = Rect::from_min_size(Pos2::new(rect.left() + 32.0, rect.top() + 100.0), Vec2::new(rect.width() - 64.0, rect.height() - 200.0));
+    p.rect_filled(area, corner(10), Color32::from_rgba_unmultiplied(255, 255, 255, 10));
+    p.rect_stroke(area, corner(10), Stroke::new(1.0, white_a(26)), StrokeKind::Inside);
+    let edit = egui::TextEdit::multiline(&mut s.custom_lyric_input)
+        .frame(egui::Frame::default().fill(Color32::TRANSPARENT).inner_margin(egui::Margin::same(10)))
+        .hint_text("[00:12.00] 第一行歌词
+[00:16.50] 第二行歌词
+
+没有时间轴也可以，每一行会按歌曲时长自动铺开")
+        .text_color(ink())
+        .font(FontId::proportional(12.0))
+        .desired_width(area.width() - 20.0)
+        .desired_rows(10);
+    ui.put(area.shrink2(Vec2::new(4.0, 4.0)), edit);
+    text_l(p, Pos2::new(rect.left() + 32.0, rect.top() + 100.0 + area.height() + 14.0), "状态：未保存", 10.0, white_a(110));
+    let by = rect.bottom() - 50.0;
+    let del = Rect::from_min_size(Pos2::new(rect.left() + 32.0, by), Vec2::new(76.0, 32.0));
+    let close = Rect::from_min_size(Pos2::new(rect.right() - 32.0 - 88.0 - 96.0 - 10.0, by), Vec2::new(88.0, 32.0));
+    let save = Rect::from_min_size(Pos2::new(rect.right() - 32.0 - 96.0, by), Vec2::new(96.0, 32.0));
+    if modal_button(ui, p, del, "删除", "custom-lyric-delete", false) {
+        s.custom_lyric_input.clear();
+        s.toast("已删除自定义歌词");
+    }
+    if modal_button(ui, p, close, "关闭", "custom-lyric-close", false) {
+        s.custom_lyric_modal_open = false;
+    }
+    if modal_button(ui, p, save, "保存使用", "custom-lyric-save", true) {
+        s.custom_lyric_modal_open = false;
+        s.toast("已保存自定义歌词");
+    }
+}
+
+/// `#audio-output-workflow-modal` (`index.html:1598`): 音频路由 Patch Bay —
+/// device list, mirror/input-bridge rows, 系统默认 / 刷新接口.
+fn draw_audio_output_modal(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, full: Rect) {
+    let Some((rect, anim)) = modal_shell(ui, painter, full, s.audio_output_modal_open, "audio-output-modal-anim", "音频路由", 470.0, 420.0) else {
+        return;
+    };
+    s.hot_rects.push(rect);
+    if outside_click(ui, full, rect, "audio-output-modal") {
+        s.audio_output_modal_open = false;
+    }
+    let p = &painter_alpha(painter, anim);
+    text_c(p, Pos2::new(rect.center().x, rect.top() + 60.0), "Patch Bay · 输出设备", 11.0, muted());
+    // Device rows (system default + a "主输出" row for the opened device).
+    let rows = ["系统默认输出", "主输出（当前）"];
+    let mut y = rect.top() + 80.0;
+    for (i, name) in rows.iter().enumerate() {
+        let r = Rect::from_min_size(Pos2::new(rect.left() + 32.0, y), Vec2::new(rect.width() - 64.0, 46.0));
+        let resp = interact(ui, r, &format!("audio-out-{i}"), Sense::click());
+        let h = hover_amount(ui, &resp);
+        if resp.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        let active = i == 1;
+        p.rect_filled(
+            r,
+            corner(10),
+            if active {
+                Color32::from_rgba_unmultiplied(0, 245, 212, 20)
+            } else {
+                lerp_color(white_a(8), white_a(16), h)
+            },
+        );
+        p.rect_stroke(
+            r,
+            corner(10),
+            Stroke::new(1.0, if active { Color32::from_rgba_unmultiplied(0, 245, 212, 77) } else { white_a(20) }),
+            StrokeKind::Inside,
+        );
+        text_l(p, Pos2::new(r.left() + 14.0, r.center().y - 8.0), *name, 12.0, ink());
+        text_l(p, Pos2::new(r.left() + 14.0, r.center().y + 9.0), if active { "默认路由 · 立体声" } else { "跟随系统设置" }, 9.5, muted());
+        y += 52.0;
+    }
+    // Mirror / input-bridge toggles.
+    let toggles = ["镜像输出", "输入桥接"];
+    for (i, name) in toggles.iter().enumerate() {
+        let r = Rect::from_min_size(Pos2::new(rect.left() + 32.0, y), Vec2::new(rect.width() - 64.0, 34.0));
+        let on = s.fx.extra.get(&format!("audio-{i}")).copied().unwrap_or(0.0) > 0.5;
+        let label = format!("{name}：{}", if on { "开" } else { "关" });
+        if pill(ui, p, r, &label, &format!("audio-toggle-{i}"), on, true).clicked() {
+            s.fx.extra.insert(format!("audio-{i}"), if on { 0.0 } else { 1.0 });
+        }
+        y += 40.0;
+    }
+    let by = rect.bottom() - 50.0;
+    let def = Rect::from_min_size(Pos2::new(rect.center().x - 168.0, by), Vec2::new(160.0, 34.0));
+    let refresh = Rect::from_min_size(Pos2::new(rect.center().x + 8.0, by), Vec2::new(160.0, 34.0));
+    if modal_button(ui, p, def, "系统默认", "audio-out-default", false) {
+        s.toast("已切回系统默认输出");
+    }
+    if modal_button(ui, p, refresh, "刷新接口", "audio-out-refresh", true) {
+        s.toast("已刷新音频接口");
+    }
+}
 
 /// `#update-modal` (`index.html:1817`): `.update-panel-inner` 28/30/24
 /// padding, champagne kicker, 38px version, hero line, update list,
