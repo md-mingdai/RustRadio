@@ -7947,37 +7947,40 @@ fn draw_login_drawer(
         s.login_status.as_str()
     };
     text_l(painter, Pos2::new(px, py + 52.0), status, 11.0, Color32::from_rgba_unmultiplied(244, 210, 138, 179));
-    // QR shell: 156px, white card, radius 12.
-    let qr = Rect::from_min_size(
-        Pos2::new(drawer.right() - 14.0 - 156.0, py),
-        Vec2::splat(156.0),
-    );
-    painter.rect_filled(qr, corner(12), Color32::WHITE);
-    painter.rect_stroke(qr, corner(12), Stroke::new(1.0, Color32::from_rgba_unmultiplied(244, 210, 138, 46)), StrokeKind::Inside);
-    match (s.login_provider, &s.qr_texture) {
-        (0, Some(tex)) => {
-            painter.image(
-                tex.id(),
-                qr.shrink(10.0),
-                Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
-                Color32::WHITE,
-            );
-        }
-        (0, None) => {
-            text_c(painter, qr.center(), "二维码加载中…", 11.0, Color32::from_rgb(40, 44, 50));
-        }
-        _ => {
-            // `.qq-login-mark`: official-window card inside the shell.
-            painter.rect_filled(qr.shrink(1.0), corner(12), Color32::from_rgba_unmultiplied(191, 214, 107, 26));
-            text_c(painter, qr.center() + Vec2::new(0.0, -10.0), ["", "QQ", "KG", "QS"][s.login_provider.min(3)], 18.0, Color32::from_rgba_unmultiplied(243, 255, 209, 224));
-            text_c(painter, qr.center() + Vec2::new(0.0, 14.0), "打开官方登录窗口", 9.0, white_a(150));
+    // QR shell: 156px, white card, radius 12 — hidden in Cookie mode
+    // (`.login-auth-drawer.show .qq-cookie-panel.show` takes the width).
+    if s.login_mode == 0 {
+        let qr = Rect::from_min_size(
+            Pos2::new(drawer.right() - 14.0 - 156.0, py),
+            Vec2::splat(156.0),
+        );
+        painter.rect_filled(qr, corner(12), Color32::WHITE);
+        painter.rect_stroke(qr, corner(12), Stroke::new(1.0, Color32::from_rgba_unmultiplied(244, 210, 138, 46)), StrokeKind::Inside);
+        match (s.login_provider, &s.qr_texture) {
+            (0, Some(tex)) => {
+                painter.image(
+                    tex.id(),
+                    qr.shrink(10.0),
+                    Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                    Color32::WHITE,
+                );
+            }
+            (0, None) => {
+                text_c(painter, qr.center(), "二维码加载中…", 11.0, Color32::from_rgb(40, 44, 50));
+            }
+            _ => {
+                // `.qq-login-mark`: official-window card inside the shell.
+                painter.rect_filled(qr.shrink(1.0), corner(12), Color32::from_rgba_unmultiplied(191, 214, 107, 26));
+                text_c(painter, qr.center() + Vec2::new(0.0, -10.0), ["", "QQ", "KG", "QS"][s.login_provider.min(3)], 18.0, Color32::from_rgba_unmultiplied(243, 255, 209, 224));
+                text_c(painter, qr.center() + Vec2::new(0.0, 14.0), "打开官方登录窗口", 9.0, white_a(150));
+            }
         }
     }
     // Cookie textarea (mode 1): overlays the copy column.
     if s.login_mode == 1 {
         let box_rect = Rect::from_min_size(
             Pos2::new(px, py + 68.0),
-            Vec2::new(copy_w, (drawer.bottom() - py - 68.0 - 50.0).max(44.0)),
+            Vec2::new(drawer.width() - 28.0, (drawer.bottom() - py - 68.0 - 50.0).max(44.0)),
         );
         painter.rect_filled(box_rect, corner(12), Color32::from_rgba_unmultiplied(16, 19, 24, 230));
         painter.rect_stroke(box_rect, corner(12), Stroke::new(1.0, white_a(20)), StrokeKind::Inside);
