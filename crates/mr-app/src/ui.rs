@@ -6446,13 +6446,19 @@ fn modal_button(
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
     if primary {
+        // `.modal-btn.primary`: champagne `rgba(244,210,138,.14)` fill,
+        // `.50` border, champagne text; hover `.24` (`index.css:9871`).
         p.rect_filled(
             rect,
             corner(8),
-            lerp_color(Color32::from_rgba_unmultiplied(0, 245, 212, 31), Color32::from_rgba_unmultiplied(0, 245, 212, 51), h),
+            lerp_color(
+                Color32::from_rgba_unmultiplied(244, 210, 138, 36),
+                Color32::from_rgba_unmultiplied(244, 210, 138, 61),
+                h,
+            ),
         );
-        p.rect_stroke(rect, corner(8), Stroke::new(1.0, Color32::from_rgba_unmultiplied(0, 245, 212, 97)), StrokeKind::Inside);
-        text_c(p, rect.center(), label, 12.5, Color32::from_rgb(234, 255, 251));
+        p.rect_stroke(rect, corner(8), Stroke::new(1.0, Color32::from_rgba_unmultiplied(244, 210, 138, 128)), StrokeKind::Inside);
+        text_c(p, rect.center(), label, 12.5, champagne());
     } else {
         p.rect_filled(rect, corner(8), white_a((13.0 + 18.0 * h) as u8));
         p.rect_stroke(rect, corner(8), Stroke::new(1.0, white_a(38)), StrokeKind::Inside);
