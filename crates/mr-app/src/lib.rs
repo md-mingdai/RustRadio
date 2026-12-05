@@ -2861,7 +2861,8 @@ impl eframe::App for EframeApp {
         let now = ui.input(|i| i.time);
         self.core.maybe_persist(now);
         if let Some(tray) = &mut self.tray {
-            tray.handle_events(&mut self.core, ui.ctx(), &mut self.window_visible);
+            let ctx = ui.ctx().clone();
+            tray.handle_events(&mut self.core, &ctx, &mut self.window_visible);
         }
         // Keep the context repainting while the desktop-lyrics window exists
         // or the main window is hidden (the tray only sets atomic flags, so
@@ -3029,7 +3030,7 @@ mod tray_tray {
         pub fn handle_events(
             &mut self,
             core: &mut AppCore,
-            ctx: &egui::Context,
+            _ctx: &egui::Context,
             window_visible: &mut bool,
         ) {
             if self.quit.swap(false, Ordering::Relaxed) {

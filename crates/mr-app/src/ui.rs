@@ -4188,7 +4188,7 @@ fn draw_player(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, full
         glass(s, pop, 14.0, [0.047, 0.047, 0.063, 0.82], 1.16, 1.0, 0.4, 24.0, 1.0);
         painter.rect_filled(pop, corner(14), Color32::from_rgba_unmultiplied(10, 10, 14, 209));
         painter.rect_stroke(pop, corner(14), Stroke::new(1.0, white_a(26)), StrokeKind::Inside);
-        let current = s.quality_label.as_deref().unwrap_or("");
+        let current: String = s.quality_label.clone().unwrap_or_default();
         let provider_idx = match track.source {
             "QQ" => 1,
             "KG" => 2,
@@ -4204,7 +4204,7 @@ fn draw_player(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, full
             y += 30.0;
             let resp = interact(ui, r, &format!("quality-opt-{key}"), Sense::click());
             let h = hover_amount(ui, &resp);
-            let active = *key == current || (current.is_empty() && s.quality_prefs[provider_idx] == *key);
+            let active = *key == current.as_str() || (current.is_empty() && s.quality_prefs[provider_idx] == *key);
             if resp.hovered() {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
             }
@@ -4793,7 +4793,7 @@ fn draw_player(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, full
                 Vec2::new(pop.width() - 24.0, 24.0),
             )
         };
-        let mut slider_row = |ui: &mut egui::Ui,
+        let slider_row = |ui: &mut egui::Ui,
                               painter: &egui::Painter,
                               row: Rect,
                               label: &str,
@@ -5519,7 +5519,7 @@ fn draw_fx_panel(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, fu
     // (`index.css:11888`).
     let ch = 94.0;
     let mut y = content.top();
-    for (i, (name, sub, hue)) in presets.iter().enumerate() {
+    for (i, (name, sub, _hue)) in presets.iter().enumerate() {
         let preset_id = PRESET_ORDER[i];
         let col = i % cols;
         let row = i / cols;
