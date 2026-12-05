@@ -51,6 +51,26 @@ pub struct PersistedState {
     pub position: f64,
     /// Play mode: 0 loop, 1 shuffle, 2 single.
     pub play_mode: u8,
+    /// `mineradio-playback-quality-v1`: per-provider quality keys in Source
+    /// order (NE, QQ, KG, QS).
+    #[serde(default = "default_quality_prefs")]
+    pub quality_prefs: Vec<String>,
+    /// `mineradio-audio-fade-v1`: fade-in / fade-out seconds.
+    pub fade_in_secs: f32,
+    pub fade_out_secs: f32,
+    /// `mineradio-playlist-panel-pinned-v1`.
+    pub playlist_pinned: bool,
+    /// `mineradio-fx-fab-auto-hide`.
+    pub fx_fab_auto_hide: bool,
+}
+
+fn default_quality_prefs() -> Vec<String> {
+    vec![
+        "hires".to_string(),
+        "lossless".to_string(),
+        "lossless".to_string(),
+        "standard".to_string(),
+    ]
 }
 
 impl Default for PersistedState {
@@ -74,6 +94,11 @@ impl Default for PersistedState {
             active: 0,
             position: 0.0,
             play_mode: 0,
+            quality_prefs: default_quality_prefs(),
+            fade_in_secs: 0.45,
+            fade_out_secs: 0.40,
+            playlist_pinned: false,
+            fx_fab_auto_hide: false,
         }
     }
 }
@@ -130,13 +155,16 @@ pub fn load() -> PersistedState {
     match std::fs::read_to_string(&path) {
         Ok(text) => match serde_json::from_str::<PersistedState>(&text) {
             Ok(mut state) => {
+                // Older / newer schema: keep every field that parsed (the
+                // stores are individually versioned in the original), only
+                // stamp the current version.
                 if state.version != VERSION {
-                    // Unknown newer schema: keep the fields that still parse
-                    // but do not trust the rest.
-                    state = PersistedState {
-                        version: VERSION,
-                        ..PersistedState::default()
-                    };
+                    tracing::warn!(
+                        from = state.version,
+                        to = VERSION,
+                        "settings schema differs; keeping parsed fields"
+                    );
+                    state.version = VERSION;
                 }
                 tracing::info!(path = %path.display(), "settings loaded");
                 state

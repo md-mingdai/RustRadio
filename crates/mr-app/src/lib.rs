@@ -168,6 +168,20 @@ impl AppCore {
         ui.guide_seen = saved.guide_seen;
         ui.fx = saved.fx.clone();
         ui.play_mode = saved.play_mode.min(2);
+        if saved.quality_prefs.len() == 4 {
+            // Keys are &'static str in the UI state, so map the stored
+            // strings back onto the known vocabulary.
+            const KNOWN: [&str; 5] = ["jymaster", "hires", "lossless", "exhigh", "standard"];
+            for (i, q) in saved.quality_prefs.iter().enumerate() {
+                if let Some(k) = KNOWN.iter().find(|k| **k == q.as_str()) {
+                    ui.quality_prefs[i] = k;
+                }
+            }
+        }
+        ui.fade_in_secs = saved.fade_in_secs.clamp(0.0, 3.0);
+        ui.fade_out_secs = saved.fade_out_secs.clamp(0.0, 3.0);
+        ui.playlist_pinned = saved.playlist_pinned;
+        ui.fx_fab_auto_hide = saved.fx_fab_auto_hide;
         if saved.listen_today == persist::today() {
             ui.listen_today_secs = saved.listen_secs;
             ui.listen_today_count = saved.listen_count;
@@ -383,6 +397,16 @@ impl AppCore {
                 .map(|e| e.position())
                 .unwrap_or(self.persisted.position),
             play_mode: self.ui.play_mode,
+            quality_prefs: self
+                .ui
+                .quality_prefs
+                .iter()
+                .map(|q| q.to_string())
+                .collect(),
+            fade_in_secs: self.ui.fade_in_secs,
+            fade_out_secs: self.ui.fade_out_secs,
+            playlist_pinned: self.ui.playlist_pinned,
+            fx_fab_auto_hide: self.ui.fx_fab_auto_hide,
         }
     }
 
