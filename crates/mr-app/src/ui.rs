@@ -413,6 +413,9 @@ pub struct UiState {
     /// `body.fx-fab-auto-hide`: the fab tucks off-screen until the pointer
     /// reaches the right edge (`mineradio-fx-fab-auto-hide`).
     pub fx_fab_auto_hide: bool,
+    /// `body.user-capsule-auto-hide`: the top-right cluster slides out until
+    /// the pointer nears the right edge (`mineradio-user-capsule-auto-hide-v1`).
+    pub capsule_auto_hide: bool,
     /// `mineradio-playback-quality-v1`: per-provider quality key, index by
     /// `Source` order (NE, QQ, KG, QS). Defaults `hires/lossless/lossless/
     /// standard` (`00-core-stores.js:113`).
@@ -2538,12 +2541,31 @@ fn draw_top_right(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, f
     if s.immersive {
         return;
     }
+    // `body.user-capsule-auto-hide #top-right { right:-96px; opacity:0 }`,
+    // peeking back at `right:18px` when the pointer nears the edge
+    // (`index.css:3809-3835`).
+    let pointer = ui.input(|i| i.pointer.hover_pos());
+    let near_edge = pointer
+        .map(|p| p.x > full.right() - 150.0 && p.y < full.top() + 140.0)
+        .unwrap_or(false);
+    let cluster_show = if s.capsule_auto_hide && !near_edge { 0.0 } else { 1.0 };
+    let cluster_anim = ui.ctx().animate_bool_with_time_and_easing(
+        egui::Id::new(("mineradio", "capsule-anim")),
+        cluster_show > 0.5,
+        0.18,
+        anim::ease_out_cubic,
+    );
+    if cluster_anim <= 0.01 {
+        return;
+    }
+    let painter = &painter_alpha(painter, cluster_anim);
+    let slide = (1.0 - cluster_anim) * 96.0;
     // `body.desktop-shell #top-right { top:58px; right:24px }` (`index.css:729`);
     // `#user-btn` min-width 58, height 44, radius 24, padding `0 16px`, gap 8,
     // 12px (`3775`); `#home-btn` is a 44px circle with a mint border that
     // turns pink while the home dashboard is active (`3853-3868`).
     let top = full.top() + 58.0;
-    let right = full.right() - 24.0;
+    let right = full.right() - 24.0 + slide;
     let user_h_px = 44.0;
     let user = Rect::from_min_size(
         Pos2::new(right - 128.0, top),
