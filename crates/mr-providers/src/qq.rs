@@ -94,6 +94,25 @@ impl QqProvider {
     /// Port of the guest path of `handleQQSongUrl`: request vkeys for every
     /// candidate filename and return the first `sip + purl`.
     pub async fn song_url(&self, track: &QqTrack) -> Result<String> {
+        let cookie = crate::accounts::load_provider_cookie(crate::Source::Qq).unwrap_or_default();
+        self.song_url_with_cookie(track, &cookie).await
+    }
+
+    /// `handleQQSongUrl` (`server.js:3622`): with a stored session the vkey
+    /// request carries `uin`, `loginflag:1` and `authst` (the playback key),
+    /// which is what unlocks VIP/high-quality purls.
+    pub async fn song_url_with_cookie(&self, track: &QqTrack, cookie: &str) -> Result<String> {
+        let map = crate::accounts::parse_cookie(cookie);
+        let uin = ["uin", "p_uin", "ptui_loginuin"]
+            .iter()
+            .find_map(|k| map.get(*k))
+            .map(|v| v.trim_start_matches('o').to_string())
+            .unwrap_or_else(|| "0".to_string());
+        let authst = ["qm_keyst", "qqmusic_key", "music_key", "p_skey"]
+            .iter()
+            .find_map(|k| map.get(*k))
+            .cloned()
+            .unwrap_or_default();
         let mid = track.mid.trim();
         if mid.is_empty() { return Err(anyhow!("QQ 歌曲缺少 mid")); }
         let mut media_ids = Vec::new();
@@ -107,19 +126,24 @@ impl QqProvider {
             }
         }
         let count = filenames.len();
+        let mut comm = json!({ "uin": uin, "format": "json", "ct": 24, "cv": 0 });
+        if !authst.is_empty() {
+            comm["authst"] = json!(authst);
+            comm["ct"] = json!(19);
+        }
         let payload = json!({
-            "comm": { "uin": "0", "format": "json", "ct": 24, "cv": 0 },
+            "comm": comm,
             "req_0": {
                 "module": "vkey.GetVkeyServer",
                 "method": "CgiGetVkey",
                 "param": {
                     "guid": qq_guid(), "songmid": vec![mid; count],
-                    "songtype": vec![0; count], "uin": "0", "loginflag": 1,
+                    "songtype": vec![0; count], "uin": uin, "loginflag": 1,
                     "platform": "20", "filename": filenames,
                 },
             },
         });
-        let json = self.musicu(payload).await.context("QQ vkey")?;
+        let json = self.musicu_with_cookie(payload, cookie).await.context("QQ vkey")?;
         let data = json.pointer("/req_0/data");
         let infos = data.and_then(|v| v.get("midurlinfo")).and_then(Value::as_array);
         let purl = infos.and_then(|list| list.iter().find_map(|info| {
@@ -183,6 +207,22 @@ impl QqProvider {
         let json: Value = serde_json::from_str(strip_jsonp(&text)).context("parse QQ legacy lyric JSON")?;
         let raw = json.get("lyric").and_then(Value::as_str).unwrap_or("");
         Ok(decode_qq_lyric(raw))
+    }
+
+    async fn musicu_with_cookie(&self, payload: Value, cookie: &str) -> Result<Value> {
+        let body = serde_json::to_string(&payload).context("serialize QQ musicu payload")?;
+        let mut request = self
+            .http
+            .post(QQ_MUSICU_URL)
+            .header(USER_AGENT, QQ_UA)
+            .header(CONTENT_TYPE, "application/json;charset=UTF-8")
+            .header(REFERER, QQ_REFERER)
+            .body(body);
+        if !cookie.trim().is_empty() {
+            request = request.header("Cookie", cookie);
+        }
+        let text = request.send().await.context("request failed")?.text().await?;
+        serde_json::from_str(&text).context("parse QQ musicu JSON")
     }
 
     async fn musicu(&self, payload: Value) -> Result<Value> {
