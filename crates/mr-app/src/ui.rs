@@ -547,6 +547,8 @@ impl UiState {
             mini_queue_next_request: None,
             playlist_open: false,
             fx_open: false,
+            fx_scroll: 0.0,
+            fx_scroll_tab: 0,
             fx_pinned: false,
             mini_queue_at: 0.0,
             foryou_offset: 0,
@@ -5595,10 +5597,23 @@ fn draw_fx_panel(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, fu
         Stroke::new(1.0, white_a(14)),
     );
 
-    let content = Rect::from_min_max(
+    // `#fx-panel { overflow-y:auto }`: the wheel scrolls the tab body.
+    if s.fx_scroll_tab != s.fx_tab {
+        s.fx_scroll_tab = s.fx_tab;
+        s.fx_scroll = 0.0;
+    }
+    let body = Rect::from_min_max(
         Pos2::new(rect.left() + 18.0, sep_y + 12.0),
         Pos2::new(rect.right() - 18.0, rect.bottom() - 16.0),
     );
+    if body.contains(ui.input(|i| i.pointer.hover_pos()).unwrap_or(Pos2::new(-1.0, -1.0))) {
+        let dy = ui.input(|i| i.smooth_scroll_delta.y);
+        if dy.abs() > 0.01 {
+            s.fx_scroll = (s.fx_scroll - dy * 0.6).max(0.0);
+        }
+    }
+    let content = body.translate(Vec2::new(0.0, -s.fx_scroll));
+    let painter = &painter.with_clip_rect(body.intersect(painter.clip_rect()));
     if s.fx_tab == 5 {
         draw_fx_system_tab(ui, painter, s, content);
         return;
