@@ -2074,7 +2074,15 @@ impl AppCore {
             self.ui.login_requested = false;
             if let Some(p) = &self.provider {
                 self.ui.login_status = "正在获取二维码…".to_string();
-                p.start_login_qr();
+                // Only NetEase has a pure-HTTP QR flow; the other platforms
+                // sign in through their cookie import (or the optional
+                // browser bridge for Qishui).
+                if self.ui.login_provider == 0 {
+                    p.start_login_qr();
+                } else {
+                    self.ui.login_status =
+                        "请在官方网页登录后复制 Cookie，切到 Cookie 导入粘贴保存".to_string();
+                }
             } else {
                 self.ui.toast("音源服务未启动");
             }
