@@ -149,6 +149,7 @@ async fn run() -> Result<()> {
             app.ui.playing = true;
             app.ui.diy = true;
             app.ui.fx_open = true;
+            app.ui.fx_pinned = true;
         }
         "playlist" => {
             app.seed_demo_queue();
@@ -160,8 +161,7 @@ async fn run() -> Result<()> {
         "upload" => {
             app.seed_demo_queue();
             app.force_main();
-            app.ui.home = false;
-            app.ui.playing = true;
+            app.ui.home = true;
             app.ui.diy = true;
             app.ui.search_focus = true;
             app.ui.upload_open = true;
@@ -180,6 +180,7 @@ async fn run() -> Result<()> {
             app.ui.playing = true;
             app.ui.diy = true;
             app.ui.fx_open = true;
+            app.ui.fx_pinned = true;
             app.ui.fx_tab = 2;
         }
         "fx-system" => {
@@ -189,6 +190,7 @@ async fn run() -> Result<()> {
             app.ui.playing = true;
             app.ui.diy = true;
             app.ui.fx_open = true;
+            app.ui.fx_pinned = true;
             app.ui.fx_tab = 5;
         }
         "login" => {
