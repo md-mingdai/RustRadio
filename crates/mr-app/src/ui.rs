@@ -5872,6 +5872,55 @@ fn fx_slider(
     changed
 }
 
+/// One `.fx-toggle` row: label on the left, a 34×18 switch on the right.
+/// Advances `y` by 44 px (the original slider row pitch).
+fn fx_toggle(
+    ui: &mut egui::Ui,
+    painter: &egui::Painter,
+    content: Rect,
+    y: &mut f32,
+    label: &str,
+    value: &mut bool,
+    id: &str,
+) -> bool {
+    let cy = *y;
+    if cy + 40.0 > content.bottom() {
+        return false;
+    }
+    let row = Rect::from_min_size(
+        Pos2::new(content.left(), cy + 2.0),
+        Vec2::new(content.width(), 36.0),
+    );
+    let resp = interact(ui, row, id, Sense::click());
+    let h = hover_amount(ui, &resp);
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    painter.rect_filled(row, corner(10), lerp_color(white_a(6), white_a(13), h));
+    text_l(painter, Pos2::new(row.left() + 10.0, row.center().y), label, 11.5, white_a(184));
+    // `.fx-toggle` switch: 34×18 track, 14px knob.
+    let track = Rect::from_center_size(Pos2::new(row.right() - 28.0, row.center().y), Vec2::new(34.0, 18.0));
+    let on = *value;
+    painter.rect_filled(
+        track,
+        corner(9),
+        if on {
+            Color32::from_rgba_unmultiplied(0, 245, 212, 138)
+        } else {
+            white_a(26)
+        },
+    );
+    let knob_x = if on { track.right() - 10.0 } else { track.left() + 10.0 };
+    painter.circle_filled(Pos2::new(knob_x, track.center().y), 7.0, if on { Color32::WHITE } else { white_a(200) });
+    if resp.clicked() {
+        *value = !*value;
+        *y += 40.0;
+        return true;
+    }
+    *y += 40.0;
+    false
+}
+
 /// Dedicated content for the 界面 / 歌词 / 动效 / 歌单架 pages.
 fn draw_fx_tab_content(
     ui: &mut egui::Ui,
@@ -5891,10 +5940,7 @@ fn draw_fx_tab_content(
             // shown as a plain number like the original.
             fx_slider(ui, painter, content, &mut cy, "控制台玻璃色差", &mut s.fx.glass_chroma, (30.0, 140.0), "fx-glassaberration");
             cy += 6.0;
-            let label = if s.immersive { "沉浸模式：开" } else { "沉浸模式：关" };
-            let r = Rect::from_min_size(Pos2::new(content.left(), cy), Vec2::new(content.width(), 30.0));
-            if pill(ui, painter, r, label, "fx-immersive", s.immersive, true).clicked() {
-                s.immersive = !s.immersive;
+            if fx_toggle(ui, painter, content, &mut cy, "沉浸模式", &mut s.immersive, "fx-immersive") {
                 s.toast(if s.immersive { "已进入沉浸模式" } else { "已退出沉浸模式" });
             }
         }
@@ -5902,11 +5948,7 @@ fn draw_fx_tab_content(
             // 歌词: offset + desktop overlay toggle.
             fx_slider(ui, painter, content, &mut cy, "歌词偏移", &mut s.lyric_timing_offset, (-5.0, 5.0), "fx-lyric-offset");
             cy += 6.0;
-            let label = if s.desktop_lyrics { "桌面歌词：开" } else { "桌面歌词：关" };
-            let r = Rect::from_min_size(Pos2::new(content.left(), cy), Vec2::new(content.width(), 30.0));
-            if pill(ui, painter, r, label, "fx-desktop-lyrics", s.desktop_lyrics, true).clicked() {
-                s.desktop_lyrics = !s.desktop_lyrics;
-            }
+            fx_toggle(ui, painter, content, &mut cy, "桌面歌词", &mut s.desktop_lyrics, "fx-desktop-lyrics");
         }
         3 => {
             // 动效: motion feel.
