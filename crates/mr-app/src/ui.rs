@@ -7013,7 +7013,7 @@ fn draw_drop_overlay(painter: &egui::Painter, s: &UiState, full: Rect) {
     // `#drop-overlay`: `rgba(0,0,0,.85)` + `blur(10px)`; the `.drop-text` box
     // is a 50×70 padded, 20px-radius dashed frame (`index.css:10904-10928`).
     painter.rect_filled(full, corner(0), black_a(217));
-    let text_w = 18.0 * 5.0 + 3.0 * 6.0 * 4.0;
+    let text_w: f32 = 18.0 * 5.0 + 3.0 * 6.0 * 4.0;
     let frame = Rect::from_center_size(
         full.center(),
         Vec2::new((text_w + 140.0).max(320.0), 18.0 + 100.0),

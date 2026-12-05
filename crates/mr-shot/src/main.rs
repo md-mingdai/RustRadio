@@ -157,6 +157,40 @@ async fn run() -> Result<()> {
             app.ui.playing = true;
             app.ui.playlist_open = true;
         }
+        "upload" => {
+            app.seed_demo_queue();
+            app.force_main();
+            app.ui.home = false;
+            app.ui.playing = true;
+            app.ui.diy = true;
+            app.ui.search_focus = true;
+            app.ui.upload_open = true;
+        }
+        "track-detail" => {
+            app.seed_demo_queue();
+            app.force_main();
+            app.ui.home = false;
+            app.ui.playing = true;
+            app.ui.track_detail_open = true;
+        }
+        "fx-lyrics" => {
+            app.seed_demo_queue();
+            app.force_main();
+            app.ui.home = false;
+            app.ui.playing = true;
+            app.ui.diy = true;
+            app.ui.fx_open = true;
+            app.ui.fx_tab = 2;
+        }
+        "fx-system" => {
+            app.seed_demo_queue();
+            app.force_main();
+            app.ui.home = false;
+            app.ui.playing = true;
+            app.ui.diy = true;
+            app.ui.fx_open = true;
+            app.ui.fx_tab = 5;
+        }
         "login" => {
             // Node-graph login modal over the home dashboard.
             app.seed_demo_queue();
