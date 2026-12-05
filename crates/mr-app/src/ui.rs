@@ -424,6 +424,15 @@ pub struct UiState {
     pub quality_change_request: bool,
     /// `#update-modal` (click the update ring or the "发现新版本" toast).
     pub update_modal_open: bool,
+    /// `#cover-crop-modal`: opened after dropping an image; commit applies
+    /// the cropped cover.
+    pub cover_crop_open: bool,
+    /// Zoom of the crop stage (`#cover-crop-zoom`, 1..3.2).
+    pub cover_crop_zoom: f32,
+    /// 使用封面 was pressed; the app applies the pending image.
+    pub cover_crop_commit_request: bool,
+    /// The image being cropped (already decoded to a texture).
+    pub cover_crop_texture: Option<egui::TextureHandle>,
     /// `#collect-modal` (collect button in the player bar).
     pub collect_modal_open: bool,
     pub collect_new_name: String,
@@ -648,6 +657,10 @@ impl UiState {
             quality_open: false,
             quality_change_request: false,
             update_modal_open: false,
+            cover_crop_open: false,
+            cover_crop_zoom: 1.0,
+            cover_crop_commit_request: false,
+            cover_crop_texture: None,
             collect_modal_open: false,
             collect_new_name: String::new(),
             local_beat_modal_open: false,
@@ -1096,6 +1109,9 @@ pub fn draw(ui: &mut egui::Ui, s: &mut UiState) {
     }
     if s.update_modal_open {
         draw_update_modal(ui, &painter, s, full);
+    }
+    if s.cover_crop_open {
+        draw_cover_crop_modal(ui, &painter, s, full);
     }
     if s.collect_modal_open {
         draw_collect_modal(ui, &painter, s, full);
@@ -6415,6 +6431,89 @@ fn modal_button(
         text_c(p, rect.center(), label, 12.5, ink());
     }
     resp.clicked()
+}
+
+/// `#cover-crop-modal` (`index.html:1650`): 720px card, 312px crop stage with
+/// a rule-of-thirds overlay, a 160px preview, 缩放 slider (1..3.2), and
+/// 取消 / 使用封面 (`index.css:9881-9975`).
+fn draw_cover_crop_modal(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, full: Rect) {
+    let Some((rect, anim)) = modal_shell(ui, painter, full, s.cover_crop_open, "cover-crop-modal-anim", "裁剪封面", 720.0, 520.0) else {
+        return;
+    };
+    s.hot_rects.push(rect);
+    if outside_click(ui, full, rect, "cover-crop-modal") {
+        s.cover_crop_open = false;
+    }
+    let p = &painter_alpha(painter, anim);
+    // `.cover-crop-layout`: `minmax(260px,312px) 1fr`, gap 24.
+    let stage = Rect::from_min_size(
+        Pos2::new(rect.left() + 28.0, rect.top() + 64.0),
+        Vec2::splat(312.0),
+    );
+    p.rect_filled(stage, corner(16), Color32::from_rgb(7, 7, 10));
+    p.rect_stroke(stage, corner(16), Stroke::new(1.0, white_a(20)), StrokeKind::Inside);
+    if let Some(tex) = &s.cover_crop_texture {
+        let side = stage.width() * s.cover_crop_zoom.clamp(1.0, 3.2);
+        let img = Rect::from_center_size(stage.center(), Vec2::splat(side));
+        let clipped = painter.with_clip_rect(stage.intersect(painter.clip_rect()));
+        clipped.image(
+            tex.id(),
+            img,
+            egui::Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+            Color32::WHITE,
+        );
+    } else {
+        text_c(p, stage.center(), "尚未选择图片", 12.0, muted());
+    }
+    // `.cover-crop-stage::before`: rule-of-thirds grid at `.15` white.
+    for t in [1.0f32 / 3.0, 2.0 / 3.0] {
+        let x = stage.left() + stage.width() * t;
+        let y = stage.top() + stage.height() * t;
+        p.line_segment([Pos2::new(x, stage.top()), Pos2::new(x, stage.bottom())], Stroke::new(1.0, white_a(38)));
+        p.line_segment([Pos2::new(stage.left(), y), Pos2::new(stage.right(), y)], Stroke::new(1.0, white_a(38)));
+    }
+    // Side: 160² preview + 缩放 slider.
+    let side_x = stage.right() + 24.0;
+    let preview = Rect::from_min_size(Pos2::new(side_x, stage.top()), Vec2::splat(160.0));
+    p.rect_filled(preview, corner(12), Color32::from_rgb(7, 7, 10));
+    p.rect_stroke(preview, corner(12), Stroke::new(1.0, white_a(20)), StrokeKind::Inside);
+    if let Some(tex) = &s.cover_crop_texture {
+        p.image(tex.id(), preview, egui::Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+    }
+    // `.cover-zoom-control`: label + range 1..3.2.
+    text_l(p, Pos2::new(side_x, stage.top() + 184.0), "缩放", 11.0, muted());
+    let slider = Rect::from_min_max(
+        Pos2::new(side_x + 36.0, stage.top() + 182.0),
+        Pos2::new((rect.right() - 28.0).max(side_x + 160.0), stage.top() + 188.0),
+    );
+    p.rect_filled(slider, corner(3), white_a(24));
+    let frac = ((s.cover_crop_zoom - 1.0) / 2.2).clamp(0.0, 1.0);
+    p.rect_filled(
+        Rect::from_min_max(slider.min, Pos2::new(slider.left() + slider.width() * frac, slider.bottom())),
+        corner(3),
+        white_a(190),
+    );
+    p.circle_filled(Pos2::new(slider.left() + slider.width() * frac, slider.center().y), 5.0, Color32::WHITE);
+    let sresp = interact(ui, slider.expand2(Vec2::new(0.0, 8.0)), "cover-zoom", Sense::click_and_drag());
+    if sresp.dragged() || sresp.clicked() {
+        if let Some(pos) = ui.input(|i| i.pointer.interact_pos()) {
+            let t = ((pos.x - slider.left()) / slider.width().max(1.0)).clamp(0.0, 1.0);
+            s.cover_crop_zoom = 1.0 + 2.2 * t;
+        }
+    }
+    text_l(p, Pos2::new(side_x, stage.top() + 220.0), "拖动图片调整位置", 10.0, white_a(110));
+    // 取消 / 使用封面.
+    let by = rect.bottom() - 56.0;
+    let cancel = Rect::from_min_size(Pos2::new(rect.right() - 28.0 - 96.0 - 10.0 - 96.0, by), Vec2::new(96.0, 34.0));
+    let commit = Rect::from_min_size(Pos2::new(rect.right() - 28.0 - 96.0, by), Vec2::new(96.0, 34.0));
+    if modal_button(ui, p, cancel, "取消", "cover-crop-cancel", false) {
+        s.cover_crop_open = false;
+        s.cover_crop_texture = None;
+    }
+    if modal_button(ui, p, commit, "使用封面", "cover-crop-commit", true) {
+        s.cover_crop_open = false;
+        s.cover_crop_commit_request = true;
+    }
 }
 
 /// `#collect-modal` (`index.html:1747`): current track, a new-playlist input,

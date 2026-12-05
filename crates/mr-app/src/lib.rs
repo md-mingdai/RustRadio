@@ -143,6 +143,10 @@ pub struct AppCore {
     last_persist_at: f64,
     /// Latest main-window client rect, fed by the eframe shell each frame.
     window_rect: Option<persist::WindowRect>,
+    /// Image bytes waiting in the cover-crop modal.
+    pending_cover: Option<Vec<u8>>,
+    /// egui context captured when the crop modal opened (for `apply_cover`).
+    pending_ctx: Option<egui::Context>,
     pub ui: UiState,
 }
 
@@ -297,6 +301,8 @@ impl AppCore {
             persisted: saved,
             last_persist_at: 0.0,
             window_rect: None,
+            pending_cover: None,
+            pending_ctx: None,
             ui,
         }
     }
@@ -1866,6 +1872,17 @@ impl AppCore {
                 p.play(track, quality);
             }
         }
+        if self.ui.cover_crop_commit_request {
+            self.ui.cover_crop_commit_request = false;
+            if let Some(bytes) = self.pending_cover.take() {
+                let ctx = self.pending_ctx.take();
+                if let Some(ctx) = ctx {
+                    self.apply_cover(&ctx, &bytes);
+                }
+                self.ui.toast("已应用自定义封面");
+            }
+            self.ui.cover_crop_texture = None;
+        }
         if self.ui.queue_clear_request {
             self.ui.queue_clear_request = false;
             self.ui.queue.clear();
@@ -2089,34 +2106,27 @@ impl AppCore {
                 audio.push(path);
             } else if matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "webp") {
                 // `05-upload-dragdrop.js` routes images to the cover-crop
-                // handoff; the native shell applies the image as the current
-                // cover directly.
+                // modal; committing there applies the image.
                 match std::fs::read(&path) {
-                    Ok(bytes) => {
-                        self.apply_cover(&ctx, &bytes);
-                        if let Some(url) = self
-                            .queue_provider
-                            .get(self.ui.active)
-                            .and_then(|t| t.cover_url.clone())
-                        {
-                            if let Ok(img) = image::load_from_memory(&bytes) {
-                                let thumb = img
-                                    .resize_to_fill(256, 256, image::imageops::FilterType::Lanczos3)
-                                    .to_rgba8();
-                                let color = egui::ColorImage::from_rgba_unmultiplied(
-                                    [thumb.width() as usize, thumb.height() as usize],
-                                    thumb.as_raw(),
-                                );
-                                let tex = ctx.load_texture(
-                                    "mineradio-cover",
-                                    color,
-                                    egui::TextureOptions::LINEAR,
-                                );
-                                self.ui.covers.insert(url, tex);
-                            }
+                    Ok(bytes) => match image::load_from_memory(&bytes) {
+                        Ok(img) => {
+                            let rgba = img.to_rgba8();
+                            let color = egui::ColorImage::from_rgba_unmultiplied(
+                                [rgba.width() as usize, rgba.height() as usize],
+                                rgba.as_raw(),
+                            );
+                            self.ui.cover_crop_texture = Some(ctx.load_texture(
+                                "mineradio-cover-crop",
+                                color,
+                                egui::TextureOptions::LINEAR,
+                            ));
+                            self.pending_cover = Some(bytes);
+                            self.pending_ctx = Some(ctx.clone());
+                            self.ui.cover_crop_zoom = 1.0;
+                            self.ui.cover_crop_open = true;
                         }
-                        self.ui.toast("已应用自定义封面");
-                    }
+                        Err(err) => self.ui.toast(format!("无法读取图片：{err}")),
+                    },
                     Err(err) => self.ui.toast(format!("无法读取图片：{err}")),
                 }
             } else {
