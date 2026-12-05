@@ -234,6 +234,11 @@ pub struct UiState {
     pub mini_queue_next_request: Option<usize>,
     pub playlist_open: bool,
     pub fx_open: bool,
+    /// Vertical scroll offset of the FX console content (`#fx-panel` has
+    /// `overflow-y:auto`, `index.css:11480`).
+    pub fx_scroll: f32,
+    /// Tab the scroll offset belongs to (reset on tab change).
+    pub fx_scroll_tab: usize,
     /// The console was pinned open by a fab click (survives pointer leave).
     pub fx_pinned: bool,
     /// Clock the mini queue opened (row stagger anchor).
