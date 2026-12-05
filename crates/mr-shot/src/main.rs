@@ -256,19 +256,37 @@ async fn run() -> Result<()> {
             app.ui.fx_tab = 5;
         }
         "login" => {
-            // Node-graph login modal over the home dashboard.
+            // Node-graph login modal over the home dashboard (graph unlocked,
+            // no drawer yet — the resting state from `login-3.png`).
             app.seed_demo_queue();
             app.force_main();
             app.ui.login_open = true;
-            app.ui.login_connected = true;
+            app.ui.login_easter_unlocked = true;
             app.ui.login_status = "拖动接口到 MR 接入口后开始登录。".to_string();
+        }
+        "login-gate" => {
+            // Locked easter gate (the default first-run state).
+            app.seed_demo_queue();
+            app.force_main();
+            app.ui.login_open = true;
+        }
+        "login-drawer" => {
+            app.seed_demo_queue();
+            app.force_main();
+            app.ui.login_open = true;
+            app.ui.login_easter_unlocked = true;
+            app.ui.login_drawer_open = true;
+            app.ui.login_connected_providers[0] = true;
+            app.ui.login_status = "等待扫码确认".to_string();
         }
         "login-cookie" => {
             app.seed_demo_queue();
             app.force_main();
             app.ui.login_open = true;
-            app.ui.login_connected = true;
+            app.ui.login_easter_unlocked = true;
+            app.ui.login_drawer_open = true;
             app.ui.login_mode = 1;
+            app.ui.provider_cookie_input = "MUSIC_U=...; __csrf=...".to_string();
             app.ui.login_status = "从 music.163.com 的登录会话导入。".to_string();
         }
         "shelf" => {
