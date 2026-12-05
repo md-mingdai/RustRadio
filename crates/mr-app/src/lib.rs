@@ -199,10 +199,9 @@ impl AppCore {
         // A stored NetEase cookie means the user is still signed in across
         // restarts (the provider loads it lazily when it needs it).
         ui.login_ok = mr_providers::has_stored_cookie();
-        if ui.login_ok {
-            ui.login_connected = true;
-            ui.login_connected_providers[0] = true;
-        }
+        // Restore every platform's session badge from its cookie file.
+        ui.login_connected_providers = mr_providers::stored_logins();
+        ui.login_connected = ui.login_connected_providers.iter().any(|v| *v);
         // Restore the previous session's queue so the next/prev and the
         // panels work immediately; playback resumes (paused, at the saved
         // position) once the shell enters the main stage.
@@ -2092,26 +2091,20 @@ impl AppCore {
         }
         if self.ui.provider_cookie_submit {
             self.ui.provider_cookie_submit = false;
-            // QQ / Kugou / Qishui cookie import is not implemented yet (their
-            // play paths are guest-only in this build); tell the user instead
-            // of silently accepting a cookie that does nothing.
-            let name = match self.ui.login_provider {
-                1 => "QQ 音乐",
-                2 => "酷狗音乐",
-                3 => "汽水音乐",
-                _ => "网易云",
+            let source = match self.ui.login_provider {
+                1 => mr_providers::Source::Qq,
+                2 => mr_providers::Source::Kugou,
+                3 => mr_providers::Source::Qishui,
+                _ => mr_providers::Source::Netease,
             };
-            if self.ui.login_provider == 0 {
-                let cookie = self.ui.provider_cookie_input.trim().to_string();
-                if !cookie.is_empty() {
-                    if let Some(p) = &self.provider {
-                        p.set_cookie(cookie);
-                        self.ui.login_status = "Cookie 已保存".to_string();
-                    }
+            let cookie = self.ui.provider_cookie_input.trim().to_string();
+            if !cookie.is_empty() {
+                if let Some(p) = &self.provider {
+                    // `/api/<provider>/login/cookie`: validate, store in the
+                    // per-provider file, and refresh that platform's status.
+                    p.set_provider_cookie(source, cookie);
+                    self.ui.login_status = "Cookie 已保存，正在验证…".to_string();
                 }
-            } else {
-                self.ui.login_status = format!("{name} 登录暂未接入，请使用网易云登录");
-                self.ui.toast(format!("{name} 登录暂未接入"));
             }
         }
         if std::mem::take(&mut self.ui.update_check_request) {
