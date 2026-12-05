@@ -6470,15 +6470,18 @@ fn draw_login_modal(
             panel_mix,
         );
     }
+    // `.dual-login-modal` background: two radial highlights over
+    // `rgba(6,7,10,.34)` — nearly opaque once the blur has nothing to
+    // sample, so the panel always reads as a solid card.
     panel(
         painter,
         rect,
         24,
         Color32::from_rgba_unmultiplied(
+            6,
+            7,
             10,
-            12,
-            16,
-            if over_dashboard { (246.0 * panel_mix) as u8 } else { (40.0 * panel_mix) as u8 },
+            if over_dashboard { (246.0 * panel_mix) as u8 } else { (231.0 * panel_mix) as u8 },
         ),
     );
 
