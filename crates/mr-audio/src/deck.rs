@@ -1087,10 +1087,10 @@ mod tests {
 
     #[test]
     fn rbj_highpass_matches_cookbook() {
-        let c = rbj_coeffs(FilterKind::Highpass, SRF, 20.0, 0.0, 0.7071);
+        let c = rbj_coeffs(FilterKind::Highpass, SRF, 20.0, 0.0, std::f32::consts::FRAC_1_SQRT_2);
         let w0 = 2.0 * PI * 20.0 / SRF;
         let cos = w0.cos();
-        let alpha = w0.sin() / (2.0 * 0.7071);
+        let alpha = w0.sin() / (2.0 * std::f32::consts::FRAC_1_SQRT_2);
         let a0 = 1.0 + alpha;
         assert_close(c.b0, (1.0 + cos) * 0.5 / a0, 1e-6);
         assert_close(c.b1, -(1.0 + cos) / a0, 1e-6);

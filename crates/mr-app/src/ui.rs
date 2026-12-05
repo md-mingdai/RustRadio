@@ -405,6 +405,9 @@ pub struct UiState {
     pub playlist_peek_leave_at: f64,
     /// `清空` in the queue toolbar (`clearQueue`); drained by the app.
     pub queue_clear_request: bool,
+    /// `body.fx-fab-auto-hide`: the fab tucks off-screen until the pointer
+    /// reaches the right edge (`mineradio-fx-fab-auto-hide`).
+    pub fx_fab_auto_hide: bool,
     /// `#track-detail-modal` (`openTrackDetailModal('song'|'artist'|'album')`).
     pub track_detail_open: bool,
     /// Which tab the detail modal shows: 0 歌曲, 1 歌手, 2 专辑.
@@ -601,6 +604,7 @@ impl UiState {
             playlist_peek_enter_at: 0.0,
             playlist_peek_leave_at: 0.0,
             queue_clear_request: false,
+            fx_fab_auto_hide: false,
             track_detail_open: false,
             track_detail_view: 0,
             account_announced: false,
@@ -3563,6 +3567,54 @@ fn draw_fx_fab(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, full
         s.fx_peek_leave_at = 0.0;
     }
     s.hot_rects.push(Rect::from_center_size(center, Vec2::splat(54.0)));
+
+    // `#fx-fab-hide-btn`: 18×28 pill at `right:84px bottom:37px`, revealed on
+    // fab hover (or when auto-hide is on), toggling `body.fx-fab-auto-hide`
+    // (`index.css:11572-11615`).
+    let hide_btn = Rect::from_min_size(
+        Pos2::new(full.right() - 84.0 - 18.0, full.bottom() - 37.0 - 28.0),
+        Vec2::new(18.0, 28.0),
+    );
+    let hide_resp = interact(ui, hide_btn, "fx-fab-hide", Sense::click());
+    let hide_anim = ui.ctx().animate_bool_with_time_and_easing(
+        egui::Id::new(("mineradio", "fx-fab-hide-anim")),
+        h > 0.3 || hide_resp.hovered() || s.fx_fab_auto_hide,
+        0.18,
+        anim::ease_out_cubic,
+    );
+    if hide_anim > 0.01 {
+        let hh = hover_amount(ui, &hide_resp);
+        let col = if s.fx_fab_auto_hide {
+            Color32::from_rgba_unmultiplied(0, 245, 212, 26)
+        } else {
+            lerp_color(white_a(9), Color32::from_rgba_unmultiplied(0, 245, 212, 26), hh)
+        };
+        painter.rect_filled(hide_btn, corner(9), Color32::from_rgba_unmultiplied(col.r(), col.g(), col.b(), (col.a() as f32 * hide_anim) as u8));
+        painter.rect_stroke(
+            hide_btn,
+            corner(9),
+            Stroke::new(1.0, white_a((20.0 * hide_anim) as u8)),
+            StrokeKind::Inside,
+        );
+        text_c(
+            painter,
+            hide_btn.center(),
+            "‹",
+            11.0,
+            Color32::from_rgba_unmultiplied(255, 255, 255, (if s.fx_fab_auto_hide { 255.0 } else { 87.0 }) as u8),
+        );
+        if hide_resp.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        if hide_resp.clicked() {
+            s.fx_fab_auto_hide = !s.fx_fab_auto_hide;
+            s.toast(if s.fx_fab_auto_hide {
+                "视觉控制台自动隐藏：开"
+            } else {
+                "视觉控制台自动隐藏：关"
+            });
+        }
+    }
 }
 
 /// Console rect used by the peek hit test (same geometry as `draw_fx_panel`).
@@ -6611,19 +6663,43 @@ fn draw_thumb(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, full:
     if resp.clicked() {
         s.home = false;
     }
+    // `#thumb-info`: `gap:4px`, max-width 250; title 13/500 `.92`, artist
+    // 11/300 `.45` ls .5 (`index.css:4972-5003`).
+    let title_resp = interact(
+        ui,
+        Rect::from_min_size(Pos2::new(art.right() + 14.0, art.center().y - 14.0), Vec2::new(250.0, 15.0)),
+        "thumb-title",
+        Sense::click(),
+    );
+    let artist_resp = interact(
+        ui,
+        Rect::from_min_size(Pos2::new(art.right() + 14.0, art.center().y + 1.0), Vec2::new(250.0, 14.0)),
+        "thumb-artist",
+        Sense::click(),
+    );
+    let title_hover = title_resp.hovered() as u8 as f32;
+    let artist_hover = artist_resp.hovered() as u8 as f32;
+    for r in [&title_resp, &artist_resp] {
+        if r.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        if r.clicked() {
+            s.track_detail_open = true;
+        }
+    }
     text_l(
         &p,
-        Pos2::new(art.right() + 14.0, art.center().y - 9.0),
-        truncate(&track.title, 230.0, 13.0),
+        Pos2::new(art.right() + 14.0, art.center().y - 8.0),
+        truncate(&track.title, 250.0, 13.0),
         13.0,
-        ink(),
+        lerp_color(white_a(235), Color32::from_rgb(255, 240, 191), title_hover),
     );
     text_l(
         &p,
-        Pos2::new(art.right() + 14.0, art.center().y + 9.0),
-        truncate(&track.artist, 230.0, 11.0),
+        Pos2::new(art.right() + 14.0, art.center().y + 10.0),
+        truncate(&track.artist, 250.0, 11.0),
         11.0,
-        muted(),
+        lerp_color(white_a(115), Color32::from_rgb(255, 240, 191), artist_hover),
     );
     s.hot_rects.push(Rect::from_min_max(art.min, Pos2::new(art.right() + 250.0, art.bottom())));
 }
