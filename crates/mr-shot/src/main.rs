@@ -225,11 +225,14 @@ async fn run() -> Result<()> {
             app.ui.shelf.center = 2.0;
         }
         "guide" => {
-            // First-run spotlight tour over the player stage.
+            // First-run spotlight tour over the player stage; the tour peeks
+            // the search bar open on its step (`setPeek(search, true)`).
             app.seed_demo_queue();
             app.force_main();
             app.ui.home = false;
             app.ui.playing = true;
+            app.ui.search_peek_enter_at = 1.0;
+            app.ui.search_peek_leave_at = 1.0e9;
             app.ui.guide_step = Some(1);
         }
         "guide-shelf" => {
