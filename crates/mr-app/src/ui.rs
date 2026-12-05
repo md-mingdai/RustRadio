@@ -7420,13 +7420,13 @@ fn draw_login_modal(
     // `.dual-login-modal` is content-sized: the graph is 4×46 + 3×9 + 22
     // top offset ≈ 233px, plus 24px padding top/bottom → ~280px; the drawer
     // adds ~180px when open (`index.css:7676-7687`, `8920-8970`).
-    let panel_h: f32 = if !s.login_easter_unlocked {
-        452.0
+    let panel_h: f32 = (if !s.login_easter_unlocked {
+        452.0f32
     } else if s.login_drawer_open {
         462.0
     } else {
         282.0
-    }
+    })
     .min(full.height() - 42.0);
     let rect = Rect::from_center_size(
         full.center() + Vec2::new(0.0, 26.0 * (1.0 - panel_mix)),
