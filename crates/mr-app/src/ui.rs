@@ -2857,11 +2857,19 @@ fn draw_home(
         }
         // `home-card-float`: 7.4 s cycle, -2px, delays -1.4/-2.6/-3.8 s; the
         // float freezes while hovered (`index.css:2832`).
+        // `home-card-float`: 7.4 s ease-in-out, 0 → -2px → 0, delays
+        // -1.4/-2.6/-3.8 s on cards 2-4 (`index.css:2809-2831`).
         let float = if hover > 0.05 {
             0.0
         } else {
-            let phase = s.now as f32 * (std::f32::consts::TAU / 7.4) - i as f32 * 1.2;
-            phase.sin() * 2.0
+            let delay = match i {
+                1 => 1.4,
+                2 => 2.6,
+                3 => 3.8,
+                _ => 0.0,
+            };
+            let phase = (s.now as f32 + delay) * (std::f32::consts::TAU / 7.4);
+            -(0.5 - 0.5 * phase.cos()) * 2.0
         };
         let draw_rect = lift_scale(
             r.translate(Vec2::new(0.0, float)),
