@@ -427,6 +427,8 @@ pub struct UiState {
     /// `#cover-crop-modal`: opened after dropping an image; commit applies
     /// the cropped cover.
     pub cover_crop_open: bool,
+    /// `#wallpaper-engine-modal` (Windows-only library browser).
+    pub wallpaper_modal_open: bool,
     /// Zoom of the crop stage (`#cover-crop-zoom`, 1..3.2).
     pub cover_crop_zoom: f32,
     /// 使用封面 was pressed; the app applies the pending image.
@@ -658,6 +660,7 @@ impl UiState {
             quality_change_request: false,
             update_modal_open: false,
             cover_crop_open: false,
+            wallpaper_modal_open: false,
             cover_crop_zoom: 1.0,
             cover_crop_commit_request: false,
             cover_crop_texture: None,
@@ -1112,6 +1115,9 @@ pub fn draw(ui: &mut egui::Ui, s: &mut UiState) {
     }
     if s.cover_crop_open {
         draw_cover_crop_modal(ui, &painter, s, full);
+    }
+    if s.wallpaper_modal_open {
+        draw_wallpaper_modal(ui, &painter, s, full);
     }
     if s.collect_modal_open {
         draw_collect_modal(ui, &painter, s, full);
@@ -6431,6 +6437,58 @@ fn modal_button(
         text_c(p, rect.center(), label, 12.5, ink());
     }
     resp.clicked()
+}
+
+/// `#wallpaper-engine-modal` (`index.html:1700`): the Windows Wallpaper
+/// Engine library browser. The native shell has no WE bridge yet, so the
+/// dialog explains the state and offers manual-root hints.
+fn draw_wallpaper_modal(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, full: Rect) {
+    let Some((rect, anim)) = modal_shell(ui, painter, full, s.wallpaper_modal_open, "wallpaper-modal-anim", "Wallpaper Engine", 640.0, 480.0) else {
+        return;
+    };
+    s.hot_rects.push(rect);
+    if outside_click(ui, full, rect, "wallpaper-modal") {
+        s.wallpaper_modal_open = false;
+    }
+    let p = &painter_alpha(painter, anim);
+    text_l(
+        p,
+        Pos2::new(rect.left() + 32.0, rect.top() + 72.0),
+        "等待识别本机 Wallpaper Engine 库",
+        12.0,
+        ink(),
+    );
+    text_l(
+        p,
+        Pos2::new(rect.left() + 32.0, rect.top() + 94.0),
+        if cfg!(windows) {
+            "未找到 steamapps/common/wallpaper_engine。可在下方手动添加库目录。"
+        } else {
+            "当前平台不支持 Wallpaper Engine 库（仅 Windows）。"
+        },
+        10.5,
+        muted(),
+    );
+    // Grid placeholder with 6 empty cards.
+    let grid = Rect::from_min_size(Pos2::new(rect.left() + 32.0, rect.top() + 116.0), Vec2::new(rect.width() - 64.0, 260.0));
+    for i in 0..6 {
+        let col = i % 3;
+        let row = i / 3;
+        let w = (grid.width() - 20.0) / 3.0;
+        let h = 120.0;
+        let r = Rect::from_min_size(
+            Pos2::new(grid.left() + col as f32 * (w + 10.0), grid.top() + row as f32 * (h + 10.0)),
+            Vec2::new(w, h),
+        );
+        p.rect_filled(r, corner(12), white_a(6));
+        p.rect_stroke(r, corner(12), Stroke::new(1.0, white_a(16)), StrokeKind::Inside);
+        text_c(p, r.center(), "无壁纸", 10.5, white_a(80));
+    }
+    let by = rect.bottom() - 54.0;
+    let close = Rect::from_min_size(Pos2::new(rect.right() - 32.0 - 96.0, by), Vec2::new(96.0, 34.0));
+    if modal_button(ui, p, close, "关闭", "wallpaper-close", false) {
+        s.wallpaper_modal_open = false;
+    }
 }
 
 /// `#cover-crop-modal` (`index.html:1650`): 720px card, 312px crop stage with
