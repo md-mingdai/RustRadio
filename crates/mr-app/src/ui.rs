@@ -408,6 +408,10 @@ pub struct UiState {
     /// `body.fx-fab-auto-hide`: the fab tucks off-screen until the pointer
     /// reaches the right edge (`mineradio-fx-fab-auto-hide`).
     pub fx_fab_auto_hide: bool,
+    /// `#user-modal` (account info, opened by the capsule when signed in).
+    pub user_modal_open: bool,
+    /// Active provider tab in the user modal: 0 NE, 1 QQ, 2 KG, 3 QS.
+    pub user_modal_provider: usize,
     /// `#track-detail-modal` (`openTrackDetailModal('song'|'artist'|'album')`).
     pub track_detail_open: bool,
     /// Which tab the detail modal shows: 0 歌曲, 1 歌手, 2 专辑.
@@ -605,6 +609,8 @@ impl UiState {
             playlist_peek_leave_at: 0.0,
             queue_clear_request: false,
             fx_fab_auto_hide: false,
+            user_modal_open: false,
+            user_modal_provider: 0,
             track_detail_open: false,
             track_detail_view: 0,
             account_announced: false,
@@ -1034,6 +1040,9 @@ pub fn draw(ui: &mut egui::Ui, s: &mut UiState) {
     }
     if s.track_detail_open {
         draw_track_detail_modal(ui, &painter, s, full);
+    }
+    if s.user_modal_open {
+        draw_user_modal(ui, &painter, s, full);
     }
 
     tick_pulses(s, &painter);
@@ -2533,14 +2542,193 @@ fn draw_top_right(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, f
         text_c(painter, vip.center(), "VIP", 9.0, champagne());
     }
     if user_resp.clicked() {
-        s.login_open = true;
         if s.login_ok {
-            // Signed in: refresh the profile instead of starting a new QR
-            // login. The modal offers 重新扫码登录 explicitly.
+            // `#user-btn` → `openUserModal()`: account info, not the login
+            // graph (`08-account/04-user-modal-logout.js`).
+            s.user_modal_open = true;
             s.account_refresh_request = true;
         } else {
+            s.login_open = true;
             s.login_requested = true;
             s.login_status = "正在获取二维码…".to_string();
+        }
+    }
+}
+
+/// `#user-modal` (`index.html:1617`): `.modal.dual-user-modal` (470px),
+/// provider chip, 72px avatar, name + VIP line, five platform tabs, four
+/// 补登 buttons, hint line, then 关闭 / 退出当前平台
+/// (`index.css:7670`, `04-user-modal-logout.js`).
+fn draw_user_modal(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, full: Rect) {
+    let anim = ui.ctx().animate_bool_with_time_and_easing(
+        egui::Id::new(("mineradio", "user-modal-anim")),
+        s.user_modal_open,
+        0.34,
+        anim::ease_out_cubic,
+    );
+    if anim <= 0.01 {
+        return;
+    }
+    painter.rect_filled(full, corner(0), black_a((199.0 * anim) as u8));
+    for i in 0..6 {
+        let t = i as f32 / 5.0;
+        painter.circle_filled(
+            Pos2::new(full.center().x, full.center().y - full.height() * 0.02),
+            full.height() * 0.34 * (1.0 - t),
+            Color32::from_rgba_unmultiplied(244, 210, 138, (5.0 * (1.0 - t) * anim) as u8),
+        );
+    }
+    let w = 470.0f32.min(full.width() - 44.0);
+    let h = 560.0f32.min(full.height() - 44.0);
+    let rect = Rect::from_center_size(
+        full.center() + Vec2::new(0.0, 18.0 * (1.0 - anim)),
+        Vec2::new(w, h) * (0.97 + 0.03 * anim),
+    );
+    s.hot_rects.push(rect);
+    if outside_click(ui, full, rect, "user-modal") {
+        s.user_modal_open = false;
+    }
+    let p = &painter_alpha(painter, anim);
+    // `.modal`: `180deg rgba(24,23,26,.96) → rgba(12,11,12,.92)`, champagne
+    // border `.16`, radius 18, padding 32 (`index.css:7642`).
+    p.rect_filled(rect, corner(18), Color32::from_rgba_unmultiplied(18, 17, 19, 247));
+    p.rect_stroke(rect, corner(18), Stroke::new(1.0, Color32::from_rgba_unmultiplied(244, 210, 138, 41)), StrokeKind::Inside);
+    text_c(p, Pos2::new(rect.center().x, rect.top() + 34.0), "账号信息", 18.0, Color32::from_rgba_unmultiplied(255, 255, 255, 242));
+
+    let providers = [
+        ("netease", "网易云音乐", Color32::from_rgb(236, 65, 65)),
+        ("qq", "QQ 音乐", Color32::from_rgb(49, 194, 124)),
+        ("kugou", "酷狗音乐", Color32::from_rgb(43, 145, 255)),
+        ("qishui", "汽水音乐", Color32::from_rgb(255, 122, 90)),
+    ];
+    let pi = s.user_modal_provider.min(3);
+    let (_, pname, pcol) = providers[pi];
+    // `.account-provider-chip`: pill with the provider dot + name.
+    let chip = Rect::from_center_size(Pos2::new(rect.center().x, rect.top() + 66.0), Vec2::new(118.0, 24.0));
+    p.rect_filled(chip, corner(12), Color32::from_rgba_unmultiplied(pcol.r(), pcol.g(), pcol.b(), 26));
+    p.circle_filled(Pos2::new(chip.left() + 12.0, chip.center().y), 3.5, pcol);
+    text_c(p, chip.center() + Vec2::new(5.0, 0.0), pname, 10.5, Color32::from_rgba_unmultiplied(255, 255, 255, 209));
+    // 72px avatar.
+    let av = Rect::from_center_size(Pos2::new(rect.center().x, rect.top() + 124.0), Vec2::splat(72.0));
+    match &s.account_avatar {
+        Some(tex) => rounded_texture(ui, tex, av, 36),
+        None => {
+            p.circle_filled(av.center(), 36.0, Color32::from_rgba_unmultiplied(255, 255, 255, 26));
+            p.circle_filled(av.center() + Vec2::new(-9.0, -11.0), 14.0, white_a(170));
+            p.circle_filled(av.center() + Vec2::new(6.0, 14.0), 20.0, white_a(120));
+        }
+    }
+    let nick = s.account_nickname.clone().unwrap_or_else(|| "Mineradio 用户".to_string());
+    text_c(p, Pos2::new(rect.center().x, rect.top() + 180.0), nick, 15.0, ink());
+    let vip = if s.account_vip { "SVIP 会员 · 已连接" } else { "未开通会员" };
+    text_c(p, Pos2::new(rect.center().x, rect.top() + 202.0), vip, 11.0, white_a(128));
+    // `.user-platform-tabs`: five pills.
+    let tabs = ["网易云", "QQ 音乐", "酷狗音乐", "汽水音乐", "我两个都要"];
+    let tab_w = 78.0;
+    let gap = 6.0;
+    let total = tab_w * 5.0 + gap * 4.0;
+    let mut tx = rect.center().x - total * 0.5;
+    for (i, tab) in tabs.iter().enumerate() {
+        let r = Rect::from_min_size(Pos2::new(tx, rect.top() + 222.0), Vec2::new(tab_w, 26.0));
+        tx += tab_w + gap;
+        let active = i < 4 && s.user_modal_provider == i;
+        let resp = interact(ui, r, &format!("user-provider-{i}"), Sense::click());
+        let h = hover_amount(ui, &resp);
+        if resp.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        p.rect_filled(
+            r,
+            corner(13),
+            if active {
+                Color32::from_rgba_unmultiplied(0, 245, 212, 26)
+            } else {
+                lerp_color(white_a(8), white_a(16), h)
+            },
+        );
+        p.rect_stroke(
+            r,
+            corner(13),
+            Stroke::new(
+                1.0,
+                if active {
+                    Color32::from_rgba_unmultiplied(0, 245, 212, 87)
+                } else {
+                    white_a(26)
+                },
+            ),
+            StrokeKind::Inside,
+        );
+        text_c(p, r.center(), tab, 10.5, if active { Color32::WHITE } else { white_a(166) });
+        if resp.clicked() && i < 4 {
+            s.user_modal_provider = i;
+        }
+    }
+    // 补登 buttons: the ones without a session, laid out 2×2.
+    let add_labels = ["补登网易云", "补登 QQ 音乐", "补登酷狗音乐", "登录汽水音乐"];
+    for (i, label) in add_labels.iter().enumerate() {
+        let col = i % 2;
+        let row = i / 2;
+        let r = Rect::from_min_size(
+            Pos2::new(rect.center().x - 172.0 + col as f32 * 176.0, rect.top() + 264.0 + row as f32 * 40.0),
+            Vec2::new(168.0, 32.0),
+        );
+        let connected = s.login_connected_providers[i.min(3)];
+        let resp = interact_enabled(ui, r, &format!("user-add-{i}"), Sense::click(), !connected);
+        let h = hover_amount(ui, &resp);
+        if resp.hovered() && !connected {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        p.rect_filled(r, corner(8), white_a((13.0 + if connected { 0.0 } else { 18.0 * h }) as u8));
+        p.rect_stroke(r, corner(8), Stroke::new(1.0, white_a(38)), StrokeKind::Inside);
+        let label = if connected { "已连接" } else { *label };
+        text_c(p, r.center(), label, 12.0, if connected { white_a(110) } else { ink() });
+        if resp.clicked() {
+            s.user_modal_open = false;
+            s.login_open = true;
+            s.login_provider = i.min(3);
+            s.login_requested = true;
+        }
+    }
+    text_l(
+        p,
+        Pos2::new(rect.left() + 32.0, rect.top() + 356.0),
+        "QQ 音乐真实登录暂未接入，当前先预览双平台账号交互。",
+        10.5,
+        white_a(110),
+    );
+    // `.btn-row`: 关闭 + 退出当前平台 (primary).
+    let close = Rect::from_min_size(Pos2::new(rect.center().x - 172.0, rect.bottom() - 52.0), Vec2::new(160.0, 34.0));
+    let logout = Rect::from_min_size(Pos2::new(rect.center().x + 12.0, rect.bottom() - 52.0), Vec2::new(160.0, 34.0));
+    let cresp = interact(ui, close, "user-close", Sense::click());
+    let ch = hover_amount(ui, &cresp);
+    p.rect_filled(close, corner(8), white_a((13.0 + 18.0 * ch) as u8));
+    p.rect_stroke(close, corner(8), Stroke::new(1.0, white_a(38)), StrokeKind::Inside);
+    text_c(p, close.center(), "关闭", 12.5, ink());
+    if cresp.clicked() {
+        s.user_modal_open = false;
+    }
+    let lresp = interact(ui, logout, "user-logout", Sense::click());
+    let lh = hover_amount(ui, &lresp);
+    p.rect_filled(
+        logout,
+        corner(8),
+        lerp_color(Color32::from_rgba_unmultiplied(0, 245, 212, 31), Color32::from_rgba_unmultiplied(0, 245, 212, 51), lh),
+    );
+    p.rect_stroke(logout, corner(8), Stroke::new(1.0, Color32::from_rgba_unmultiplied(0, 245, 212, 97)), StrokeKind::Inside);
+    text_c(p, logout.center(), "退出当前平台", 12.5, Color32::from_rgb(234, 255, 251));
+    if lresp.clicked() {
+        // Double-confirm within 5 s (original `confirmLogout`).
+        match s.logout_armed_at {
+            Some(at) if s.now - at <= 5.0 => {
+                s.logout_request = true;
+                s.logout_armed_at = None;
+                s.user_modal_open = false;
+            }
+            _ => {
+                s.logout_armed_at = Some(s.now);
+                s.toast("再次点击「退出当前平台」确认退出");
+            }
         }
     }
 }
