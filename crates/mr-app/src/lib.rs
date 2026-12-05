@@ -290,6 +290,8 @@ impl AppCore {
             cover_changed_at: None,
             preset_burst: 0.0,
             listen_frame_secs: 0.0,
+            listen_track_secs: 0.0,
+            listen_track_progress: 0.0,
             last_frame_dt: 0.0,
             last_preset: 0,
             desktop_lyrics: Arc::new(AtomicBool::new(false)),
@@ -2286,6 +2288,8 @@ impl AppCore {
         // 80%/50%)" eligibility spirit in-session).
         if playing {
             self.listen_frame_secs += self.last_frame_dt;
+            self.listen_track_secs += self.last_frame_dt;
+            self.listen_track_progress = position;
             if self.listen_frame_secs >= 1.0 {
                 self.ui.listen_today_secs += self.listen_frame_secs as u32;
                 self.listen_frame_secs = 0.0;
@@ -2403,6 +2407,28 @@ impl AppCore {
     /// (original `audio.onended` handler): single mode replays, shuffle
     /// jumps to a random other row, loop goes to the next track.
     fn handle_track_end(&mut self) {
+        // `finalizeListenSession` (`02-listen-stats.js:224-233`): a play only
+        // counts toward 今日歌曲 when it ran >=45 s, reached half the track,
+        // or >=30 s with an unknown duration.
+        let duration = self
+            .audio
+            .as_ref()
+            .map(|e| e.duration())
+            .unwrap_or(0.0);
+        let listened = self.listen_track_secs;
+        let progress = if duration > 0.5 {
+            (self.listen_track_progress / duration).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let counted = listened >= 45.0
+            || (duration > 0.5 && progress >= 0.5)
+            || (duration <= 0.5 && listened >= 30.0);
+        if counted {
+            self.ui.listen_today_count += 1;
+        }
+        self.listen_track_secs = 0.0;
+        self.listen_track_progress = 0.0;
         let Some(engine) = self.audio.as_ref() else {
             return;
         };
