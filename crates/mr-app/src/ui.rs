@@ -4793,8 +4793,12 @@ fn draw_player(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, full
     );
     x -= time_w;
     let cluster_gap = if s.diy { 13.0 } else { 12.0 };
+    // `body.immersive-mode` hides the mini-queue popover and keeps only the
+    // immersive / lyrics toggles on the right (`index.css:7446-7480`).
     let mut buttons: Vec<&str> = vec!["fullscreen", "immersive", "hide", "volume", "lyrics-timing"];
-    if !s.diy {
+    if s.immersive {
+        buttons.retain(|n| *n == "immersive" || *n == "lyrics-timing");
+    } else if !s.diy {
         buttons.retain(|n| *n != "fullscreen" && *n != "hide");
     }
     let mut volume_btn = Rect::NOTHING;
