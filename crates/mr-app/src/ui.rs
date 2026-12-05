@@ -3130,6 +3130,8 @@ fn draw_home_hero(
             Color32::from_rgba_unmultiplied(76, 100, 255, (1.2 * (1.0 - t)) as u8),
         );
     }
+    // `.home-hero` border: `color-mix(accent 22%, rgba(255,255,255,.085))`.
+    painter.rect_stroke(rect, corner(28), Stroke::new(1.0, Color32::from_rgba_unmultiplied(0, 245, 212, 40)), StrokeKind::Inside);
     // `::before`: repeating 42px vertical grid + bottom darkening
     // (`index.css:17441`).
     let mut x = rect.left();
