@@ -2780,6 +2780,45 @@ fn draw_top_right(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, f
         s.home = !s.home;
     }
 
+    // `#user-btn.login-eye-avatar`: signed-out is a 48px circle showing the
+    // compact ink-blob eyes (`index.html:319-324`, `index.css:4297-4315`).
+    let signed_in = s.account_nickname.is_some() || s.login_ok;
+    if !signed_in {
+        let eye = Rect::from_center_size(Pos2::new(right - 24.0, top + 22.0), Vec2::splat(48.0));
+        s.hot_rects.push(eye);
+        let resp = interact(ui, eye, "user", Sense::click());
+        let h = hover_amount(ui, &resp);
+        painter.circle_filled(eye.center(), 24.0, Color32::from_rgba_unmultiplied(255, 255, 255, (7.0 + 10.0 * h) as u8));
+        painter.circle_stroke(
+            eye.center(),
+            24.0,
+            Stroke::new(1.0, white_a((36.0 + 36.0 * h) as u8)),
+        );
+        // `.login-easter-eyes.compact`: 31×24, two blobs (11×17 / 8×12).
+        let big = Rect::from_center_size(eye.center() + Vec2::new(-5.5, 0.0), Vec2::new(11.0, 17.0));
+        let small = Rect::from_center_size(eye.center() + Vec2::new(6.5, 1.0), Vec2::new(8.0, 12.0));
+        for (r, rot) in [(big, -7.0f32), (small, 8.0)] {
+            let steps = 24;
+            let mut pts = Vec::new();
+            for k in 0..steps {
+                let a = k as f32 / steps as f32 * std::f32::consts::TAU;
+                let local = Vec2::new(a.cos() * r.width() * 0.5, a.sin() * r.height() * 0.5);
+                let (sn, cs) = rot.to_radians().sin_cos();
+                pts.push(r.center() + Vec2::new(local.x * cs - local.y * sn, local.x * sn + local.y * cs));
+            }
+            painter.add(egui::Shape::convex_polygon(pts, white_a(235), Stroke::NONE));
+        }
+        if resp.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        if resp.clicked() {
+            s.login_open = true;
+            s.login_requested = true;
+            s.login_status = "正在获取二维码…".to_string();
+        }
+        return;
+    }
+
     let user_resp = interact(ui, user, "user", Sense::click());
     let user_h = hover_amount(ui, &user_resp);
     // `.top-account-pill::before`: `--saved-button-glass-bg` with the
