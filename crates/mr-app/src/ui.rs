@@ -239,6 +239,9 @@ pub struct UiState {
     pub fx_scroll: f32,
     /// Tab the scroll offset belongs to (reset on tab change).
     pub fx_scroll_tab: usize,
+    /// `#fx-console-search` query; matching rows get highlighted and
+    /// non-matching groups collapse.
+    pub fx_search: String,
     /// The console was pinned open by a fab click (survives pointer leave).
     pub fx_pinned: bool,
     /// Clock the mini queue opened (row stagger anchor).
@@ -568,6 +571,7 @@ impl UiState {
             fx_open: false,
             fx_scroll: 0.0,
             fx_scroll_tab: 0,
+            fx_search: String::new(),
             fx_pinned: false,
             mini_queue_at: 0.0,
             foryou_offset: 0,
@@ -5609,12 +5613,54 @@ fn draw_fx_panel(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, fu
         s.fx_pinned = false;
     }
 
+    // `.fx-console-toolbar` search row: 22px icon + input + two 27px tool
+    // buttons, min-height 34, radius 11 (`index.css:16984-17060`).
+    let search_row = Rect::from_min_size(
+        Pos2::new(rect.left() + 16.0, rect.top() + 58.0),
+        Vec2::new(rect.width() - 32.0, 34.0),
+    );
+    painter.rect_filled(search_row, corner(11), white_a(6));
+    painter.rect_stroke(search_row, corner(11), Stroke::new(1.0, white_a(18)), StrokeKind::Inside);
+    text_c(painter, Pos2::new(search_row.left() + 15.0, search_row.center().y), "⌕", 17.0, white_a(112));
+    let edit = Rect::from_min_max(
+        Pos2::new(search_row.left() + 28.0, search_row.top() + 4.0),
+        Pos2::new(search_row.right() - 110.0, search_row.bottom() - 4.0),
+    );
+    let search_resp = ui.put(
+        edit,
+        egui::TextEdit::singleline(&mut s.fx_search)
+            .frame(egui::Frame::default().fill(Color32::TRANSPARENT).inner_margin(egui::Margin::ZERO))
+            .hint_text("搜索功能，如：粒子、缓存、歌词")
+            .text_color(Color32::from_rgba_unmultiplied(255, 255, 255, 224))
+            .font(FontId::proportional(11.5))
+            .vertical_align(egui::Align::Center)
+            .desired_width(edit.width()),
+    );
+    let _ = search_resp;
+    let undo = Rect::from_min_size(
+        Pos2::new(search_row.right() - 106.0, search_row.center().y - 13.5),
+        Vec2::new(50.0, 27.0),
+    );
+    let history = Rect::from_min_size(
+        Pos2::new(search_row.right() - 52.0, search_row.center().y - 13.5),
+        Vec2::new(50.0, 27.0),
+    );
+    for (r, glyph, label, id) in [
+        (undo, "↶", "撤销", "fx-undo"),
+        (history, "◷", "历史", "fx-history"),
+    ] {
+        let resp = interact(ui, r, id, Sense::click());
+        let h = hover_amount(ui, &resp);
+        painter.rect_filled(r, corner(8), lerp_color(white_a(8), white_a(18), h));
+        painter.rect_stroke(r, corner(8), Stroke::new(1.0, white_a(20)), StrokeKind::Inside);
+        text_c(painter, r.center(), format!("{glyph} {label}"), 9.5, white_a(140));
+    }
     // `.fx-panel-tabs`: a 6-column grid, padding 5, radius 14,
     // `rgba(0,0,0,.50)` over blur 18, gap 5; buttons height 30 r10 11px/700,
     // active white on accent `.15` (`index.css:16324-16363`).
     let tabs = ["常用", "界面", "歌词", "动效", "歌单架", "系统"];
     let track = Rect::from_min_size(
-        Pos2::new(rect.left() + 16.0, rect.top() + 62.0),
+        Pos2::new(rect.left() + 16.0, rect.top() + 100.0),
         Vec2::new(rect.width() - 32.0, 40.0),
     );
     painter.rect_filled(track, corner(14), Color32::from_rgba_unmultiplied(0, 0, 0, (128.0 * mix) as u8));
@@ -5652,7 +5698,7 @@ fn draw_fx_panel(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, fu
             s.fx_tab = i;
         }
     }
-    let sep_y = rect.top() + 114.0;
+    let sep_y = rect.top() + 152.0;
     painter.line_segment(
         [Pos2::new(rect.left() + 18.0, sep_y), Pos2::new(rect.right() - 18.0, sep_y)],
         Stroke::new(1.0, white_a(14)),
