@@ -7396,10 +7396,10 @@ fn draw_login_modal(
     let scale = 0.965 + 0.035 * panel_mix;
     // `.dual-login-modal { width: fit-content; min-width: min(610px,…);
     // max-width: min(720px,…); padding: 24px 30px 26px; radius 24 }`.
-    let content_w = if s.login_easter_unlocked { 620.0 } else { 660.0 };
+    let content_w: f32 = if s.login_easter_unlocked { 620.0 } else { 660.0 };
     let panel_w = content_w.min(full.width() - 44.0);
-    let graph_h = if s.login_drawer_open { 300.0 } else { 300.0 };
-    let panel_h = if s.login_easter_unlocked {
+    let graph_h: f32 = 300.0;
+    let panel_h: f32 = if s.login_easter_unlocked {
         graph_h + 210.0
     } else {
         452.0
@@ -7896,7 +7896,9 @@ fn draw_login_drawer(
                 Color32::WHITE,
             );
         }
-        (0, None) => text_c(painter, qr.center(), "二维码加载中…", 11.0, Color32::from_rgb(40, 44, 50)),
+        (0, None) => {
+            text_c(painter, qr.center(), "二维码加载中…", 11.0, Color32::from_rgb(40, 44, 50));
+        }
         _ => {
             // `.qq-login-mark`: official-window card inside the shell.
             painter.rect_filled(qr.shrink(1.0), corner(12), Color32::from_rgba_unmultiplied(191, 214, 107, 26));
