@@ -2701,8 +2701,9 @@ fn draw_user_modal(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, 
             Color32::from_rgba_unmultiplied(244, 210, 138, (5.0 * (1.0 - t) * anim) as u8),
         );
     }
+    // `.dual-user-modal`: 470px wide, content-height card (`index.css:7670`).
     let w = 470.0f32.min(full.width() - 44.0);
-    let h = 560.0f32.min(full.height() - 44.0);
+    let h = 470.0f32.min(full.height() - 44.0);
     let rect = Rect::from_center_size(
         full.center() + Vec2::new(0.0, 18.0 * (1.0 - anim)),
         Vec2::new(w, h) * (0.97 + 0.03 * anim),
@@ -2727,12 +2728,12 @@ fn draw_user_modal(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, 
     let pi = s.user_modal_provider.min(3);
     let (_, pname, pcol) = providers[pi];
     // `.account-provider-chip`: pill with the provider dot + name.
-    let chip = Rect::from_center_size(Pos2::new(rect.center().x, rect.top() + 66.0), Vec2::new(118.0, 24.0));
+    let chip = Rect::from_center_size(Pos2::new(rect.center().x, rect.top() + 62.0), Vec2::new(118.0, 24.0));
     p.rect_filled(chip, corner(12), Color32::from_rgba_unmultiplied(pcol.r(), pcol.g(), pcol.b(), 26));
     p.circle_filled(Pos2::new(chip.left() + 12.0, chip.center().y), 3.5, pcol);
     text_c(p, chip.center() + Vec2::new(5.0, 0.0), pname, 10.5, Color32::from_rgba_unmultiplied(255, 255, 255, 209));
     // 72px avatar.
-    let av = Rect::from_center_size(Pos2::new(rect.center().x, rect.top() + 124.0), Vec2::splat(72.0));
+    let av = Rect::from_center_size(Pos2::new(rect.center().x, rect.top() + 120.0), Vec2::splat(72.0));
     match &s.account_avatar {
         Some(tex) => rounded_texture(ui, tex, av, 36),
         None => {
@@ -2742,9 +2743,9 @@ fn draw_user_modal(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, 
         }
     }
     let nick = s.account_nickname.clone().unwrap_or_else(|| "Mineradio 用户".to_string());
-    text_c(p, Pos2::new(rect.center().x, rect.top() + 180.0), nick, 15.0, ink());
+    text_c(p, Pos2::new(rect.center().x, rect.top() + 174.0), nick, 15.0, ink());
     let vip = if s.account_vip { "SVIP 会员 · 已连接" } else { "未开通会员" };
-    text_c(p, Pos2::new(rect.center().x, rect.top() + 202.0), vip, 11.0, white_a(128));
+    text_c(p, Pos2::new(rect.center().x, rect.top() + 196.0), vip, 11.0, white_a(128));
     // `.user-platform-tabs`: five pills.
     let tabs = ["网易云", "QQ 音乐", "酷狗音乐", "汽水音乐", "我两个都要"];
     let tab_w = 78.0;
@@ -2752,7 +2753,7 @@ fn draw_user_modal(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, 
     let total = tab_w * 5.0 + gap * 4.0;
     let mut tx = rect.center().x - total * 0.5;
     for (i, tab) in tabs.iter().enumerate() {
-        let r = Rect::from_min_size(Pos2::new(tx, rect.top() + 222.0), Vec2::new(tab_w, 26.0));
+        let r = Rect::from_min_size(Pos2::new(tx, rect.top() + 214.0), Vec2::new(tab_w, 26.0));
         tx += tab_w + gap;
         let active = i < 4 && s.user_modal_provider == i;
         let resp = interact(ui, r, &format!("user-provider-{i}"), Sense::click());
@@ -2793,7 +2794,7 @@ fn draw_user_modal(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, 
         let col = i % 2;
         let row = i / 2;
         let r = Rect::from_min_size(
-            Pos2::new(rect.center().x - 172.0 + col as f32 * 176.0, rect.top() + 264.0 + row as f32 * 40.0),
+            Pos2::new(rect.center().x - 172.0 + col as f32 * 176.0, rect.top() + 256.0 + row as f32 * 40.0),
             Vec2::new(168.0, 32.0),
         );
         let connected = s.login_connected_providers[i.min(3)];
@@ -2815,14 +2816,14 @@ fn draw_user_modal(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, 
     }
     text_l(
         p,
-        Pos2::new(rect.left() + 32.0, rect.top() + 356.0),
+        Pos2::new(rect.left() + 32.0, rect.top() + 348.0),
         "QQ 音乐真实登录暂未接入，当前先预览双平台账号交互。",
         10.5,
         white_a(110),
     );
     // `.btn-row`: 关闭 + 退出当前平台 (primary).
-    let close = Rect::from_min_size(Pos2::new(rect.center().x - 172.0, rect.bottom() - 52.0), Vec2::new(160.0, 34.0));
-    let logout = Rect::from_min_size(Pos2::new(rect.center().x + 12.0, rect.bottom() - 52.0), Vec2::new(160.0, 34.0));
+    let close = Rect::from_min_size(Pos2::new(rect.center().x - 104.0, rect.bottom() - 46.0), Vec2::new(96.0, 32.0));
+    let logout = Rect::from_min_size(Pos2::new(rect.center().x + 8.0, rect.bottom() - 46.0), Vec2::new(96.0, 32.0));
     let cresp = interact(ui, close, "user-close", Sense::click());
     let ch = hover_amount(ui, &cresp);
     p.rect_filled(close, corner(8), white_a((13.0 + 18.0 * ch) as u8));
