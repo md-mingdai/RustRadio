@@ -1793,9 +1793,9 @@ fn vinyl_art(painter: &egui::Painter, rect: Rect, radius: u8) {
         painter,
         rect,
         radius,
-        Color32::from_rgb(4, 195, 171),
-        Color32::from_rgb(13, 118, 161),
-        Color32::from_rgb(9, 30, 40),
+        Color32::from_rgb(22, 96, 90),
+        Color32::from_rgb(14, 60, 78),
+        Color32::from_rgb(8, 22, 30),
     );
     let c = rect.center();
     let disc_r = rect.width().min(rect.height()) * 0.5 - rect.width() * 0.167;
@@ -3502,11 +3502,30 @@ fn draw_home_card(
         Pos2::new(rect.right() - art_sz - art_off, rect.bottom() - art_sz - art_off),
         Vec2::splat(art_sz),
     );
-    let has_art = art_track.is_some();
-    match art_track {
-        Some(track) => track_art(ui, painter, s, art, &track, art_rad as u8),
-        // `.home-card-art:not(.has-cover)::before` — the vinyl disc sleeve.
-        None => vinyl_art(painter, art, art_rad as u8),
+    // `.home-card-art:not(.has-cover)::before` — the vinyl disc sleeve. A
+    // queued track without a cached texture still gets the placeholder (the
+    // original only swaps in art once `has-cover` is set).
+    let has_art = art_track
+        .as_ref()
+        .map(|t| {
+            t.cover_url
+                .as_ref()
+                .map(|u| s.covers.contains_key(u))
+                .unwrap_or(false)
+        })
+        .unwrap_or(false);
+    if has_art {
+        let track = art_track.unwrap();
+        track_art(ui, painter, s, art, &track, art_rad as u8);
+    } else {
+        if let Some(t) = &art_track {
+            if let Some(url) = &t.cover_url {
+                if !s.cover_requests.iter().any(|u| u == url) {
+                    s.cover_requests.push(url.clone());
+                }
+            }
+        }
+        vinyl_art(painter, art, art_rad as u8);
     }
     if variant == 2 && !has_art {
         painter.circle_filled(art.center(), art.width() * 0.18, white_a(120));
