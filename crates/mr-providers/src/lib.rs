@@ -14,6 +14,7 @@ use ncm_api_rs::{ApiClient, Query};
 use reqwest::header::{REFERER, SET_COOKIE, USER_AGENT};
 use serde_json::{json, Value};
 
+pub mod accounts;
 pub mod kugou;
 pub mod qishui;
 pub mod qishui_audio;
@@ -149,6 +150,11 @@ pub enum ProviderEvent {
         bytes: Vec<u8>,
         cover: Option<Vec<u8>>,
     },
+    /// Status of a provider session, shaped like the original per-provider
+    /// status object.
+    ProviderStatus(accounts::ProviderLoginStatus),
+    /// A per-provider cookie was stored (`LoginOk` for that platform).
+    ProviderLoginOk(Source),
     Error(String),
 }
 
@@ -179,6 +185,15 @@ enum ProviderCmd {
     PlaylistSongs { id: String },
     LoginQr,
     SetCookie(String),
+    /// Per-provider cookie import (`ProviderCmd::SetProviderCookie`).
+    SetProviderCookie {
+        source: Source,
+        cookie: String,
+    },
+    /// Status of one provider session (reads the per-provider cookie file).
+    ProviderStatus(Source),
+    /// Signs one provider out.
+    ProviderLogout(Source),
     Logout,
 }
 
@@ -309,6 +324,21 @@ impl ProviderHandle {
 
     pub fn set_cookie(&self, cookie: String) {
         let _ = self.tx.send(ProviderCmd::SetCookie(cookie));
+    }
+
+    /// Imports a cookie for one platform (`/api/<provider>/login/cookie`).
+    pub fn set_provider_cookie(&self, source: Source, cookie: String) {
+        let _ = self.tx.send(ProviderCmd::SetProviderCookie { source, cookie });
+    }
+
+    /// Requests one platform's login status.
+    pub fn provider_status(&self, source: Source) {
+        let _ = self.tx.send(ProviderCmd::ProviderStatus(source));
+    }
+
+    /// Signs one platform out (`/api/<provider>/logout`).
+    pub fn provider_logout(&self, source: Source) {
+        let _ = self.tx.send(ProviderCmd::ProviderLogout(source));
     }
 
     /// Signs out: clears the in-memory jar, the stored cookie file and the
@@ -556,6 +586,52 @@ impl Netease {
                 self.saved_cookie = header;
                 if let Some(ev) = ev {
                     let _ = ev.send(ProviderEvent::LoginOk);
+                }
+            }
+            ProviderCmd::SetProviderCookie { source, cookie } => {
+                let header = cookie.trim().to_string();
+                if !accounts::cookie_logged_in(source, &header) {
+                    if let Some(ev) = ev {
+                        let _ = ev.send(ProviderEvent::Error(match source {
+                            Source::Netease => "Cookie 缺少 MUSIC_U，请从 music.163.com 登录后复制完整 Cookie".to_string(),
+                            Source::Qq => "QQ Cookie 缺少 uin 或 qm_keyst，请从 y.qq.com 登录后复制完整 Cookie".to_string(),
+                            Source::Kugou => "酷狗 Cookie 缺少 userid/token，请从 kugou.com 登录后复制完整 Cookie".to_string(),
+                            Source::Qishui => "汽水 Cookie 缺少 sessionid，请从 qishui.com 登录后复制完整 Cookie".to_string(),
+                        }));
+                    }
+                    return Ok(());
+                }
+                accounts::save_provider_cookie(source, &header);
+                if source == Source::Netease {
+                    // Keep the native client's jar in step with the file.
+                    self.cookie_jar = accounts::parse_cookie(&header);
+                    self.client.set_cookie(self.cookie_header());
+                    save_cookie(&header);
+                    self.saved_cookie = self.cookie_header();
+                }
+                let status = accounts::provider_status(&self.http, source).await;
+                if let Some(ev) = ev {
+                    let _ = ev.send(ProviderEvent::ProviderLoginOk(source));
+                    let _ = ev.send(ProviderEvent::ProviderStatus(status));
+                }
+            }
+            ProviderCmd::ProviderStatus(source) => {
+                let status = accounts::provider_status(&self.http, source).await;
+                if let Some(ev) = ev {
+                    let _ = ev.send(ProviderEvent::ProviderStatus(status));
+                }
+            }
+            ProviderCmd::ProviderLogout(source) => {
+                accounts::clear_provider_cookie(source);
+                if source == Source::Netease {
+                    self.cookie_jar.clear();
+                    self.client.set_cookie(String::new());
+                    self.saved_cookie.clear();
+                    self.last_user_id = None;
+                }
+                let status = accounts::provider_status(&self.http, source).await;
+                if let Some(ev) = ev {
+                    let _ = ev.send(ProviderEvent::ProviderStatus(status));
                 }
             }
             ProviderCmd::Logout => {
@@ -1755,9 +1831,26 @@ fn store_accounts(list: &[SavedAccount]) {
 /// shell uses this at startup to restore the visible login state without
 /// waiting for a provider round-trip.
 pub fn has_stored_cookie() -> bool {
-    load_cookie()
+    accounts::load_provider_cookie(Source::Netease)
         .map(|c| c.contains("MUSIC_U="))
         .unwrap_or(false)
+}
+
+/// Which providers have a cookie file that carries a signed-in session
+/// (startup restore of the login graph / capsule).
+pub fn stored_logins() -> [bool; 4] {
+    [
+        has_stored_cookie(),
+        accounts::load_provider_cookie(Source::Qq)
+            .map(|c| accounts::cookie_logged_in(Source::Qq, &c))
+            .unwrap_or(false),
+        accounts::load_provider_cookie(Source::Kugou)
+            .map(|c| accounts::cookie_logged_in(Source::Kugou, &c))
+            .unwrap_or(false),
+        accounts::load_provider_cookie(Source::Qishui)
+            .map(|c| accounts::cookie_logged_in(Source::Qishui, &c))
+            .unwrap_or(false),
+    ]
 }
 
 /// Persists the Cookie header atomically (tmp + rename) so an interrupted
