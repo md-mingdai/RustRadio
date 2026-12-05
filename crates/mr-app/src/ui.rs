@@ -3090,11 +3090,13 @@ fn draw_home_hero(
     // `.daily-review-card`: `160deg rgba(26,31,41,.38) → rgba(4,6,10,.88)`
     // (`index.css:17416`) — a light slate top falling to near-black, painted
     // as 24 bands since egui has no gradient fill.
-    let steps = 24;
+    let steps = 20;
     for i in 0..steps {
         let t0 = i as f32 / steps as f32;
         let t1 = (i + 1) as f32 / steps as f32;
         let lerp = |a: f32, b: f32, t: f32| a + (b - a) * t;
+        // `rgba(26,31,41,.38)` at the top to `rgba(4,6,10,.88)` at the
+        // bottom — the alpha is what makes it read as a slate card.
         let col = Color32::from_rgba_unmultiplied(
             lerp(26.0, 4.0, t0) as u8,
             lerp(31.0, 6.0, t0) as u8,
@@ -3110,21 +3112,22 @@ fn draw_home_hero(
             col,
         );
     }
-    // Two radial accents: mint `.18` top-left, blue `.17` top-right.
-    for i in 0..12 {
-        let t = i as f32 / 11.0;
+    // Two radial accents: mint `.18` top-left, blue `.17` top-right, both
+    // fading to transparent by ~64% of their radius.
+    for i in 0..10 {
+        let t = i as f32 / 9.0;
         painter.circle_filled(
             Pos2::new(rect.left() + rect.width() * 0.20, rect.top() + rect.height() * 0.12),
-            rect.width() * 0.62 * (1.0 - t),
-            Color32::from_rgba_unmultiplied(0, 245, 212, (6.0 * (1.0 - t)) as u8),
+            rect.width() * 0.52 * (1.0 - t),
+            Color32::from_rgba_unmultiplied(0, 245, 212, (2.0 * (1.0 - t)) as u8),
         );
     }
     for i in 0..10 {
         let t = i as f32 / 9.0;
         painter.circle_filled(
             Pos2::new(rect.right() - rect.width() * 0.04, rect.top() + rect.height() * 0.04),
-            rect.width() * 0.44 * (1.0 - t),
-            Color32::from_rgba_unmultiplied(76, 100, 255, (7.0 * (1.0 - t)) as u8),
+            rect.width() * 0.36 * (1.0 - t),
+            Color32::from_rgba_unmultiplied(76, 100, 255, (2.0 * (1.0 - t)) as u8),
         );
     }
     // `::before`: repeating 42px vertical grid + bottom darkening
