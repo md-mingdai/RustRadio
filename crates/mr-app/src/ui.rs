@@ -417,6 +417,8 @@ pub struct UiState {
     /// A new quality level was picked; the app re-resolves the current track
     /// (`applyPlaybackQualityToCurrentTrack`).
     pub quality_change_request: bool,
+    /// `#update-modal` (click the update ring or the "发现新版本" toast).
+    pub update_modal_open: bool,
     /// `#user-modal` (account info, opened by the capsule when signed in).
     pub user_modal_open: bool,
     /// Active provider tab in the user modal: 0 NE, 1 QQ, 2 KG, 3 QS.
@@ -621,6 +623,7 @@ impl UiState {
             quality_prefs: ["hires", "lossless", "lossless", "standard"],
             quality_open: false,
             quality_change_request: false,
+            update_modal_open: false,
             user_modal_open: false,
             user_modal_provider: 0,
             track_detail_open: false,
@@ -1055,6 +1058,9 @@ pub fn draw(ui: &mut egui::Ui, s: &mut UiState) {
     }
     if s.user_modal_open {
         draw_user_modal(ui, &painter, s, full);
+    }
+    if s.update_modal_open {
+        draw_update_modal(ui, &painter, s, full);
     }
 
     tick_pulses(s, &painter);
@@ -1772,10 +1778,12 @@ fn draw_titlebar(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, fu
         Stroke::new(1.3, upd_col),
     );
     if upd_resp.clicked() {
-        // The ring is the manual update-check trigger; the "发现新版本" toast
-        // and the 系统 tab carry the "open releases" action once a newer
-        // version is known.
-        s.update_check_request = true;
+        // `#update-entry` → `openUpdatePanel()`: the release modal; checking
+        // happens from the 系统 tab.
+        s.update_modal_open = true;
+        if !s.update_checked && !s.update_checking {
+            s.update_check_request = true;
+        }
     }
 
     let help_resp = interact(ui, help, "help", Sense::click());
@@ -6131,6 +6139,159 @@ fn fx_system_card(
 // track detail modal
 // ---------------------------------------------------------------------------
 
+/// `#update-modal` (`index.html:1817`): `.update-panel-inner` 28/30/24
+/// padding, champagne kicker, 38px version, hero line, update list,
+/// primary "查看更新页面" (44px, radius 13) + 取消, footnote
+/// (`index.css:4696-4920`).
+fn draw_update_modal(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, full: Rect) {
+    let anim = ui.ctx().animate_bool_with_time_and_easing(
+        egui::Id::new(("mineradio", "update-modal-anim")),
+        s.update_modal_open,
+        0.34,
+        anim::ease_out_cubic,
+    );
+    if anim <= 0.01 {
+        return;
+    }
+    painter.rect_filled(full, corner(0), black_a((199.0 * anim) as u8));
+    for i in 0..6 {
+        let t = i as f32 / 5.0;
+        painter.circle_filled(
+            Pos2::new(full.center().x, full.center().y - full.height() * 0.02),
+            full.height() * 0.34 * (1.0 - t),
+            Color32::from_rgba_unmultiplied(244, 210, 138, (5.0 * (1.0 - t) * anim) as u8),
+        );
+    }
+    let w = 420.0f32.min(full.width() - 44.0);
+    let h = 470.0f32.min(full.height() - 44.0);
+    let rect = Rect::from_center_size(
+        full.center() + Vec2::new(0.0, 18.0 * (1.0 - anim)),
+        Vec2::new(w, h) * (0.97 + 0.03 * anim),
+    );
+    s.hot_rects.push(rect);
+    if outside_click(ui, full, rect, "update-modal") {
+        s.update_modal_open = false;
+    }
+    let p = &painter_alpha(painter, anim);
+    p.rect_filled(rect, corner(18), Color32::from_rgba_unmultiplied(20, 19, 21, 248));
+    p.rect_stroke(rect, corner(18), Stroke::new(1.0, Color32::from_rgba_unmultiplied(244, 210, 138, 41)), StrokeKind::Inside);
+    let pad = 30.0;
+    // `.update-kicker`: 9.5px / 760 / ls .18em, champagne `.62`.
+    text_l(
+        p,
+        Pos2::new(rect.left() + pad, rect.top() + 34.0),
+        "MINERADIO",
+        9.5,
+        Color32::from_rgba_unmultiplied(244, 210, 138, 158),
+    );
+    // `.update-version`: 38px / 760, `rgba(255,246,225,.97)`.
+    let version = s
+        .update_available
+        .clone()
+        .unwrap_or_else(|| format!("v{}", env!("CARGO_PKG_VERSION")));
+    painter.text(
+        Pos2::new(rect.left() + pad, rect.top() + 52.0),
+        Align2::LEFT_TOP,
+        version,
+        FontId::proportional(38.0),
+        Color32::from_rgba_unmultiplied(255, 246, 225, 247),
+    );
+    p.line_segment(
+        [
+            Pos2::new(rect.left() + pad, rect.top() + 112.0),
+            Pos2::new(rect.right() - pad, rect.top() + 112.0),
+        ],
+        Stroke::new(1.0, white_a(19)),
+    );
+    // `.update-hero-main`: 13.5px / 560, `rgba(255,244,218,.82)`.
+    let hero = if s.update_available.is_some() {
+        "发现新版本。更新通过浏览器打开下载页，软件不会在本地下载或应用补丁。"
+    } else if s.update_checking {
+        "正在从 GitHub 获取最新版本…"
+    } else {
+        "请以本次发布公告中的最新网盘链接为准。"
+    };
+    let hero_galley = painter.layout(
+        hero.to_string(),
+        FontId::proportional(13.5),
+        Color32::from_rgba_unmultiplied(255, 244, 218, 209),
+        rect.width() - pad * 2.0,
+    );
+    painter.galley(Pos2::new(rect.left() + pad, rect.top() + 128.0), hero_galley.clone(), Color32::from_rgba_unmultiplied(255, 244, 218, 209));
+    let mut y = rect.top() + 128.0 + hero_galley.size().y + 20.0;
+    // `.update-list`: rows with a 34px icon column.
+    let rows: Vec<(String, String)> = if let Some(latest) = s.update_available.clone() {
+        vec![
+            ("↓".to_string(), format!("下载 Mineradio {latest}")),
+            ("✎".to_string(), "查看本次发布说明".to_string()),
+        ]
+    } else {
+        vec![("✓".to_string(), format!("当前版本 v{}", env!("CARGO_PKG_VERSION")))]
+    };
+    for (icon, label) in rows.iter() {
+        if y + 40.0 > rect.bottom() - 100.0 {
+            break;
+        }
+        text_c(p, Pos2::new(rect.left() + pad + 17.0, y + 20.0), icon, 14.0, champagne());
+        text_l(p, Pos2::new(rect.left() + pad + 46.0, y + 20.0), label, 12.5, ink());
+        p.line_segment(
+            [Pos2::new(rect.left() + pad, y + 40.0), Pos2::new(rect.right() - pad, y + 40.0)],
+            Stroke::new(1.0, white_a(14)),
+        );
+        y += 41.0;
+    }
+    // `.update-actions`: `1fr 76px` gap 10; primary 44px r13 champagne.
+    let actions_y = rect.bottom() - 76.0;
+    let primary = Rect::from_min_size(
+        Pos2::new(rect.left() + pad, actions_y),
+        Vec2::new(rect.width() - pad * 2.0 - 86.0, 44.0),
+    );
+    let cancel = Rect::from_min_size(
+        Pos2::new(primary.right() + 10.0, actions_y),
+        Vec2::new(76.0, 44.0),
+    );
+    let presp = interact(ui, primary, "update-primary", Sense::click());
+    let ph = hover_amount(ui, &presp);
+    if presp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    p.rect_filled(
+        primary,
+        corner(13),
+        lerp_color(
+            Color32::from_rgba_unmultiplied(244, 210, 138, 27),
+            Color32::from_rgba_unmultiplied(244, 210, 138, 38),
+            ph,
+        ),
+    );
+    p.rect_stroke(primary, corner(13), Stroke::new(1.0, Color32::from_rgba_unmultiplied(244, 210, 138, (87.0 + 61.0 * ph) as u8)), StrokeKind::Inside);
+    let label = if s.update_available.is_some() { "查看更新页面" } else { "重新检查" };
+    text_c(p, primary.center(), label, 13.0, Color32::from_rgba_unmultiplied(255, 244, 214, 245));
+    if presp.clicked() {
+        if s.update_available.is_some() {
+            s.update_open_request = true;
+        } else {
+            s.update_check_request = true;
+        }
+    }
+    let cresp = interact(ui, cancel, "update-cancel", Sense::click());
+    let ch = hover_amount(ui, &cresp);
+    p.rect_filled(cancel, corner(13), white_a((10.0 + 16.0 * ch) as u8));
+    p.rect_stroke(cancel, corner(13), Stroke::new(1.0, white_a(31)), StrokeKind::Inside);
+    text_c(p, cancel.center(), "取消", 12.5, ink());
+    if cresp.clicked() {
+        s.update_modal_open = false;
+    }
+    // `.update-footnote`: 9.5px, `.36`, centred.
+    text_c(
+        p,
+        Pos2::new(rect.center().x, rect.bottom() - 18.0),
+        "将在浏览器打开下载页面，软件不会在本地下载或应用补丁。",
+        9.5,
+        white_a(92),
+    );
+}
+
 /// `#track-detail-modal` (`index.html:1807`): a centred `.modal` card
 /// (`index.css:7642`: gradient `rgba(24,23,26,.96) → rgba(12,11,12,.92)`,
 /// champagne border `.16`, radius 18, padding 32, max-width 380) with the
@@ -6958,7 +7119,7 @@ fn draw_toast(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, full:
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         }
         if resp.clicked() {
-            s.update_open_request = true;
+            s.update_modal_open = true;
             s.toast = None;
             s.update_toast = false;
         }
