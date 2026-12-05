@@ -96,10 +96,14 @@ impl KugouProvider {
             ("forceDown", "0".to_string()),
             ("vip", "65530".to_string()),
         ];
-        let resp = self.http.get(KUGOU_PLAY_MOBILE).query(&query)
+        let cookie = crate::accounts::load_provider_cookie(crate::Source::Kugou).unwrap_or_default();
+        let mut request = self.http.get(KUGOU_PLAY_MOBILE).query(&query)
             .header(USER_AGENT, KUGOU_UA)
-            .header(REFERER, KUGOU_MOBILE_REFERER)
-            .send().await.context("Kugou playInfo request")?;
+            .header(REFERER, KUGOU_MOBILE_REFERER);
+        if !cookie.trim().is_empty() {
+            request = request.header("Cookie", cookie.clone());
+        }
+        let resp = request.send().await.context("Kugou playInfo request")?;
         let json = json_body(resp, "Kugou playInfo").await?;
         if let Some(url) = pick_play_url(&json) {
             return Ok(url);
@@ -131,10 +135,13 @@ impl KugouProvider {
         for (key, value) in &params {
             url.query_pairs_mut().append_pair(key, value);
         }
-        let resp = self.http.get(url)
+        let mut request = self.http.get(url)
             .header(USER_AGENT, KUGOU_UA)
-            .header(REFERER, KUGOU_REFERER)
-            .send().await.context("Kugou play web request")?;
+            .header(REFERER, KUGOU_REFERER);
+        if !cookie.trim().is_empty() {
+            request = request.header("Cookie", cookie);
+        }
+        let resp = request.send().await.context("Kugou play web request")?;
         let json = json_body(resp, "Kugou play web").await?;
         if let Some(url) = pick_play_url(&json) {
             return Ok(url);
