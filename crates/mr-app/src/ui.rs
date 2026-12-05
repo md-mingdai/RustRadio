@@ -3955,23 +3955,43 @@ fn draw_player(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, full
     // `rgba(0,0,0,.10)`, with the inset white rims from
     // `--saved-panel-glass-shadow`. The whole element sits at opacity .91.
     if mix > 0.02 {
-        // `#bottom-bar.visible` sits at opacity .91; the rise-in multiplies it.
-        glass(
-            s,
-            rect,
-            bar_r,
-            [0.0, 0.0, 0.0, 0.10 * mix],
-            1.8,
-            1.16,
-            mix,
-            0.0,
-            0.91 * mix,
-        );
-        painter.rect_filled(
-            rect,
-            corner(bar_r as u8),
-            Color32::from_rgba_unmultiplied(3, 4, 6, (14.0 * mix) as u8),
-        );
+        if s.immersive {
+            // `body.immersive-mode #bottom-bar.visible`: radial highlight +
+            // `112deg` gradient over `blur(46px) saturate(1.36)`
+            // (`index.css:7367`).
+            glass(s, rect, 22.0, [0.06, 0.07, 0.08, 0.45 * mix], 1.36, 1.0, mix, 46.0, mix);
+            painter.rect_filled(
+                rect,
+                corner(22),
+                Color32::from_rgba_unmultiplied(4, 6, 9, (150.0 * mix) as u8),
+            );
+            for i in 0..8 {
+                let t = i as f32 / 7.0;
+                painter.circle_filled(
+                    Pos2::new(rect.left() + rect.width() * 0.20, rect.top()),
+                    rect.height() * 0.9 * (1.0 - t),
+                    Color32::from_rgba_unmultiplied(255, 255, 255, (5.0 * (1.0 - t) * mix) as u8),
+                );
+            }
+        } else {
+            // `#bottom-bar.visible` sits at opacity .91; the rise-in multiplies it.
+            glass(
+                s,
+                rect,
+                bar_r,
+                [0.0, 0.0, 0.0, 0.10 * mix],
+                1.8,
+                1.16,
+                mix,
+                0.0,
+                0.91 * mix,
+            );
+            painter.rect_filled(
+                rect,
+                corner(bar_r as u8),
+                Color32::from_rgba_unmultiplied(3, 4, 6, (14.0 * mix) as u8),
+            );
+        }
     } else {
         painter.rect_filled(rect, corner(bar_r as u8), Color32::from_rgba_unmultiplied(6, 8, 11, 200));
     }
@@ -4254,7 +4274,9 @@ fn draw_player(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, full
     let left_names: &[&str] = if s.immersive { &[] } else { &["heart", "collect"] };
     let grid_gap = (full.width() * 0.017).clamp(8.0, 18.0);
     let content_w = w - PLAYER_PAD_X * 2.0;
-    let transport_w = 5.0 * 36.0 + 58.0 + 5.0 * 13.0;
+    let transport_w = 5.0 * (if s.immersive { 40.0 } else { 36.0 })
+        + (if s.immersive { 64.0 } else { 58.0 })
+        + 5.0 * (if s.immersive { 9.0 } else { 13.0 });
     let actions_w = ((content_w - 2.0 * grid_gap - transport_w) * 0.5).max(200.0);
     let mut lx = rect.left() + PLAYER_PAD_X + actions_w;
     for name in left_names.iter().rev() {
@@ -4294,14 +4316,17 @@ fn draw_player(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, full
     // gap 13)
     let center = Pos2::new(rect.center().x, cluster_y);
     let order = ["mode", "cuefield", "prev", "play", "next", "list"];
-    let btn = 36.0;
-    let gap = 13.0;
-    let total = 5.0 * btn + 58.0 + 5.0 * gap;
+    // `body.immersive-mode .ctrl-btn` 40px / `#play-btn` 64px
+    // (`index.css:7449-7461`).
+    let btn = if s.immersive { 40.0 } else { 36.0 };
+    let play_sz = if s.immersive { 64.0 } else { 58.0 };
+    let gap = if s.immersive { 9.0 } else { 13.0 };
+    let total = 5.0 * btn + play_sz + 5.0 * gap;
     let mut x = center.x - total * 0.5;
     let mut queue_btn = Rect::NOTHING;
     for name in order.iter() {
         let is_play = *name == "play";
-        let sz = if is_play { 58.0 } else { btn };
+        let sz = if is_play { play_sz } else { btn };
         let r = Rect::from_center_size(Pos2::new(x + sz * 0.5, center.y), Vec2::splat(sz));
         x += sz + gap;
         let resp = interact(ui, r, &format!("player-{name}"), Sense::click());
