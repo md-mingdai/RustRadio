@@ -3098,10 +3098,10 @@ fn draw_home_hero(
         // `rgba(26,31,41,.38)` at the top to `rgba(4,6,10,.88)` at the
         // bottom — the alpha is what makes it read as a slate card.
         let col = Color32::from_rgba_unmultiplied(
-            lerp(26.0, 4.0, t0) as u8,
-            lerp(31.0, 6.0, t0) as u8,
-            lerp(41.0, 10.0, t0) as u8,
-            lerp(97.0, 224.0, t0) as u8,
+            lerp(44.0, 5.0, t0) as u8,
+            lerp(45.0, 7.0, t0) as u8,
+            lerp(49.0, 11.0, t0) as u8,
+            lerp(150.0, 224.0, t0) as u8,
         );
         painter.rect_filled(
             Rect::from_min_max(
@@ -3119,7 +3119,7 @@ fn draw_home_hero(
         painter.circle_filled(
             Pos2::new(rect.left() + rect.width() * 0.20, rect.top() + rect.height() * 0.12),
             rect.width() * 0.52 * (1.0 - t),
-            Color32::from_rgba_unmultiplied(0, 245, 212, (2.0 * (1.0 - t)) as u8),
+            Color32::from_rgba_unmultiplied(0, 245, 212, (1.2 * (1.0 - t)) as u8),
         );
     }
     for i in 0..10 {
@@ -3127,7 +3127,7 @@ fn draw_home_hero(
         painter.circle_filled(
             Pos2::new(rect.right() - rect.width() * 0.04, rect.top() + rect.height() * 0.04),
             rect.width() * 0.36 * (1.0 - t),
-            Color32::from_rgba_unmultiplied(76, 100, 255, (2.0 * (1.0 - t)) as u8),
+            Color32::from_rgba_unmultiplied(76, 100, 255, (1.2 * (1.0 - t)) as u8),
         );
     }
     // `::before`: repeating 42px vertical grid + bottom darkening
@@ -3415,7 +3415,7 @@ fn draw_listening_card(
         painter.circle_filled(
             Pos2::new(rect.left() + rect.width() * 0.04, rect.top()),
             rect.width() * 0.42 * (1.0 - t),
-            Color32::from_rgba_unmultiplied(0, 245, 212, (2.0 * (1.0 - t)) as u8),
+            Color32::from_rgba_unmultiplied(0, 245, 212, (1.2 * (1.0 - t)) as u8),
         );
     }
     // `.home-listen-card { padding: 18px 20px }`, kicker 9.5/800/ls .18em.
