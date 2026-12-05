@@ -3087,23 +3087,44 @@ fn draw_home_hero(
         30.0,
         mix,
     );
-    panel(painter, rect, 28, Color32::from_rgba_unmultiplied(9, 10, 14, 120));
-    // `.daily-review-card`: two radial accents over a 160° dark gradient
-    // (`index.css:17416`).
+    // `.daily-review-card`: `160deg rgba(26,31,41,.38) → rgba(4,6,10,.88)`
+    // (`index.css:17416`) — a light slate top falling to near-black, painted
+    // as 24 bands since egui has no gradient fill.
+    let steps = 24;
+    for i in 0..steps {
+        let t0 = i as f32 / steps as f32;
+        let t1 = (i + 1) as f32 / steps as f32;
+        let lerp = |a: f32, b: f32, t: f32| a + (b - a) * t;
+        let col = Color32::from_rgba_unmultiplied(
+            lerp(26.0, 4.0, t0) as u8,
+            lerp(31.0, 6.0, t0) as u8,
+            lerp(41.0, 10.0, t0) as u8,
+            lerp(97.0, 224.0, t0) as u8,
+        );
+        painter.rect_filled(
+            Rect::from_min_max(
+                Pos2::new(rect.left(), rect.top() + rect.height() * t0),
+                Pos2::new(rect.right(), rect.top() + rect.height() * t1 + 1.0),
+            ),
+            corner(0),
+            col,
+        );
+    }
+    // Two radial accents: mint `.18` top-left, blue `.17` top-right.
+    for i in 0..12 {
+        let t = i as f32 / 11.0;
+        painter.circle_filled(
+            Pos2::new(rect.left() + rect.width() * 0.20, rect.top() + rect.height() * 0.12),
+            rect.width() * 0.62 * (1.0 - t),
+            Color32::from_rgba_unmultiplied(0, 245, 212, (6.0 * (1.0 - t)) as u8),
+        );
+    }
     for i in 0..10 {
         let t = i as f32 / 9.0;
         painter.circle_filled(
-            Pos2::new(rect.left() + rect.width() * 0.20, rect.top() + rect.height() * 0.12),
-            rect.width() * 0.52 * (1.0 - t),
-            Color32::from_rgba_unmultiplied(0, 245, 212, (3.0 * (1.0 - t)) as u8),
-        );
-    }
-    for i in 0..8 {
-        let t = i as f32 / 7.0;
-        painter.circle_filled(
             Pos2::new(rect.right() - rect.width() * 0.04, rect.top() + rect.height() * 0.04),
-            rect.width() * 0.36 * (1.0 - t),
-            Color32::from_rgba_unmultiplied(76, 100, 255, (17.0 * (1.0 - t)) as u8),
+            rect.width() * 0.44 * (1.0 - t),
+            Color32::from_rgba_unmultiplied(76, 100, 255, (7.0 * (1.0 - t)) as u8),
         );
     }
     // `::before`: repeating 42px vertical grid + bottom darkening
