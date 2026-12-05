@@ -287,7 +287,7 @@ async fn run() -> Result<()> {
             app.ui.login_drawer_open = true;
             app.ui.login_mode = 1;
             app.ui.provider_cookie_input = "MUSIC_U=...; __csrf=...".to_string();
-            app.ui.login_status = "从 music.163.com 的登录会话导入。".to_string();
+            app.ui.login_status = "等待保存 Cookie".to_string();
         }
         "shelf" => {
             app.seed_demo_queue();
