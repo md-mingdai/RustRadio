@@ -171,6 +171,63 @@ async fn run() -> Result<()> {
             app.ui.search_peek_leave_at = 1.0e9;
             app.ui.upload_open = true;
         }
+        "user-modal" => {
+            app.seed_demo_queue();
+            app.force_main();
+            app.ui.home = false;
+            app.ui.playing = true;
+            app.ui.login_ok = true;
+            app.ui.account_nickname = Some("Mineradio 用户".to_string());
+            app.ui.account_vip = true;
+            app.ui.login_connected_providers[0] = true;
+            app.ui.user_modal_open = true;
+        }
+        "collect" => {
+            app.seed_demo_queue();
+            app.force_main();
+            app.ui.home = false;
+            app.ui.playing = true;
+            app.ui.collect_modal_open = true;
+        }
+        "local-beat" => {
+            app.seed_demo_queue();
+            app.force_main();
+            app.ui.home = false;
+            app.ui.playing = true;
+            app.ui.local_beat_modal_open = true;
+        }
+        "custom-lyric" => {
+            app.seed_demo_queue();
+            app.force_main();
+            app.ui.home = false;
+            app.ui.playing = true;
+            app.ui.custom_lyric_modal_open = true;
+            app.ui.custom_lyric_input =
+                "[00:12.00] 第一行歌词\n[00:16.50] 第二行歌词\n".to_string();
+        }
+        "update" => {
+            app.seed_demo_queue();
+            app.force_main();
+            app.ui.home = false;
+            app.ui.playing = true;
+            app.ui.update_available = Some("2.3.0".to_string());
+            app.ui.update_modal_open = true;
+        }
+        "audio-output" => {
+            app.seed_demo_queue();
+            app.force_main();
+            app.ui.home = false;
+            app.ui.playing = true;
+            app.ui.audio_output_modal_open = true;
+        }
+        "quality" => {
+            app.seed_demo_queue();
+            app.force_main();
+            app.ui.home = false;
+            app.ui.playing = true;
+            app.ui.diy = true;
+            app.ui.quality_open = true;
+        }
         "track-detail" => {
             app.seed_demo_queue();
             app.force_main();
