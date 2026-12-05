@@ -96,7 +96,7 @@ impl KugouProvider {
             ("forceDown", "0".to_string()),
             ("vip", "65530".to_string()),
         ];
-        let cookie = crate::accounts::load_provider_cookie(crate::Source::Kugou).unwrap_or_default();
+        let cookie = stored_cookie();
         let mut request = self.http.get(KUGOU_PLAY_MOBILE).query(&query)
             .header(USER_AGENT, KUGOU_UA)
             .header(REFERER, KUGOU_MOBILE_REFERER);
@@ -255,6 +255,33 @@ fn strip_kugou_html(input: &str) -> String {
     out.replace("&quot;", "\"").replace("&apos;", "'").replace("&lt;", "<")
         .replace("&gt;", ">").replace("&nbsp;", " ").replace("&amp;", "&")
         .trim().to_string()
+}
+
+/// Reads `kugou-cookie.txt` next to the other provider files. Defined here
+/// (not via the crate root) so the `kugou_smoke` example can include this
+/// module standalone.
+fn stored_cookie() -> String {
+    let Some(base) = std::env::var_os("APPDATA")
+        .map(std::path::PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("XDG_CONFIG_HOME")
+                .map(std::path::PathBuf::from)
+                .or_else(|| {
+                    std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".config"))
+                })
+        })
+    else {
+        return String::new();
+    };
+    let dir = if cfg!(windows) {
+        base.join("RustRadio")
+    } else {
+        base.join("RustRadio")
+    };
+    std::fs::read_to_string(dir.join("kugou-cookie.txt"))
+        .ok()
+        .map(|s| s.trim().to_string())
+        .unwrap_or_default()
 }
 
 fn kugou_cloud_key(hash: &str) -> String {

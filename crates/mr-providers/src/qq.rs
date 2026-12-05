@@ -94,15 +94,14 @@ impl QqProvider {
     /// Port of the guest path of `handleQQSongUrl`: request vkeys for every
     /// candidate filename and return the first `sip + purl`.
     pub async fn song_url(&self, track: &QqTrack) -> Result<String> {
-        let cookie = crate::accounts::load_provider_cookie(crate::Source::Qq).unwrap_or_default();
-        self.song_url_with_cookie(track, &cookie).await
+        self.song_url_with_cookie(track, "").await
     }
 
     /// `handleQQSongUrl` (`server.js:3622`): with a stored session the vkey
     /// request carries `uin`, `loginflag:1` and `authst` (the playback key),
     /// which is what unlocks VIP/high-quality purls.
     pub async fn song_url_with_cookie(&self, track: &QqTrack, cookie: &str) -> Result<String> {
-        let map = crate::accounts::parse_cookie(cookie);
+        let map = parse_cookie_header(cookie);
         let uin = ["uin", "p_uin", "ptui_loginuin"]
             .iter()
             .find_map(|k| map.get(*k))
@@ -241,6 +240,20 @@ impl QqProvider {
         if !status.is_success() { return Err(anyhow!("HTTP {status}: {}", snippet(&text))); }
         Ok(text)
     }
+}
+
+/// Minimal `k=v; k=v` parser (the module is also included standalone by the
+/// `qq_smoke` example, so it must not depend on the crate root).
+fn parse_cookie_header(header: &str) -> std::collections::BTreeMap<String, String> {
+    let mut map = std::collections::BTreeMap::new();
+    for part in header.split(';') {
+        if let Some((k, v)) = part.trim().split_once('=') {
+            if !k.trim().is_empty() {
+                map.insert(k.trim().to_string(), v.trim().to_string());
+            }
+        }
+    }
+    map
 }
 
 /// Port of `qqSearchSign`. JS `hash[40]` is out of range and joins as an
