@@ -2413,7 +2413,9 @@ fn draw_search_results(
             12,
             12,
             18,
-            if over_dashboard { (0.88 * 255.0 * anim_mix) as u8 } else { 60 },
+            // Without a real backdrop blur the sheet must read opaque over
+            // the dashboard (the original blurs 40px behind .55 alpha).
+            if over_dashboard { (0.965 * 255.0 * anim_mix) as u8 } else { 60 },
         ),
     );
     painter.rect_stroke(
