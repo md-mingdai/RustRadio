@@ -1512,6 +1512,43 @@ impl AppCore {
                 mr_providers::ProviderEvent::QrStatus(status) => {
                     self.ui.login_status = status;
                 }
+                mr_providers::ProviderEvent::ProviderLoginOk(source) => {
+                    let idx = match source {
+                        mr_providers::Source::Netease => 0,
+                        mr_providers::Source::Qq => 1,
+                        mr_providers::Source::Kugou => 2,
+                        mr_providers::Source::Qishui => 3,
+                    };
+                    self.ui.login_connected_providers[idx] = true;
+                    self.ui.login_connected = true;
+                    if source == mr_providers::Source::Netease {
+                        self.ui.login_ok = true;
+                        self.ui.login_open = false;
+                        self.ui.qr_texture = None;
+                        self.ui.login_status.clear();
+                    } else {
+                        self.ui.login_status = "登录成功".to_string();
+                    }
+                    self.ui.provider_cookie_input.clear();
+                    self.ui.toast(format!("{} 登录成功", source.tag()));
+                }
+                mr_providers::ProviderEvent::ProviderStatus(status) => {
+                    let idx = match status.provider.as_str() {
+                        "qq" => 1,
+                        "kugou" => 2,
+                        "qishui" => 3,
+                        _ => 0,
+                    };
+                    self.ui.login_connected_providers[idx] = status.logged_in;
+                    if idx == 0 {
+                        self.ui.login_ok = status.logged_in;
+                    }
+                    if !status.logged_in && !status.has_cookie {
+                        // Nothing stored: keep the neutral "waiting" copy.
+                    } else if !status.message.is_empty() {
+                        self.ui.login_status = status.message.clone();
+                    }
+                }
                 mr_providers::ProviderEvent::LoginOk => {
                     self.ui.login_open = false;
                     self.ui.qr_texture = None;
