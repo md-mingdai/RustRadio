@@ -5028,31 +5028,35 @@ fn draw_lyrics(painter: &egui::Painter, s: &UiState, full: Rect, now: f64) {
             let size = active_size * scale;
             let glow1 = 22.0 * pulse * t_in;
             let glow2 = 40.0 * pulse * t_in;
+            // `.stage-lyric-line`: gradient `#F6FDFF → #A8F6FF → #7ECDFF`
+            // with cyan glow shadows (`index.css:16542-16560`). The 2D
+            // fallback stacks a wide cyan halo, a tight cyan halo and the
+            // near-white core.
             painter.text(
                 Pos2::new(x, y),
                 Align2::CENTER_CENTER,
                 text,
-                FontId::proportional(size + 4.0),
-                Color32::from_rgba_unmultiplied(255, 240, 184, glow1 as u8),
+                FontId::proportional(size + 6.0),
+                Color32::from_rgba_unmultiplied(115, 167, 255, (glow1 * 0.5) as u8),
             );
             painter.text(
                 Pos2::new(x, y),
                 Align2::CENTER_CENTER,
                 text,
-                FontId::proportional(size + 1.0),
-                Color32::from_rgba_unmultiplied(255, 240, 184, glow2 as u8),
+                FontId::proportional(size + 2.0),
+                Color32::from_rgba_unmultiplied(168, 246, 255, (glow2 * 0.9) as u8),
             );
             painter.text(
                 Pos2::new(x, y),
                 Align2::CENTER_CENTER,
                 text,
                 FontId::proportional(size),
-                Color32::from_rgba_unmultiplied(255, 248, 226, (255.0 * t_in) as u8),
+                Color32::from_rgba_unmultiplied(246, 253, 255, (255.0 * t_in) as u8),
             );
         } else {
             // Neighbours; the outgoing active line starts large and bright,
             // then recedes to neighbour size while fading out.
-            let a = if off.abs() == 1 { 120.0 } else { 54.0 };
+            let a = if off.abs() == 1 { 107.0 } else { 46.0 };
             if is_prev {
                 // `lyr-out`: flies to (+60, -40) and shrinks to .78 while the
                 // new line takes over.
