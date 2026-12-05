@@ -136,6 +136,8 @@ async fn run() -> Result<()> {
             // the warm-up frames run, then the results panel is captured.
             app.seed_demo_queue();
             app.force_main();
+            app.ui.search_peek_enter_at = 1.0;
+            app.ui.search_peek_leave_at = 1.0e9;
             app.ui.home = true;
             app.ui.search = "gasolina".to_string();
             app.ui.search_focus = true;
@@ -161,9 +163,12 @@ async fn run() -> Result<()> {
         "upload" => {
             app.seed_demo_queue();
             app.force_main();
-            app.ui.home = true;
+            app.ui.home = false;
+            app.ui.playing = true;
             app.ui.diy = true;
             app.ui.search_focus = true;
+            app.ui.search_peek_enter_at = 1.0;
+            app.ui.search_peek_leave_at = 1.0e9;
             app.ui.upload_open = true;
         }
         "track-detail" => {

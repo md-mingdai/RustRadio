@@ -369,9 +369,9 @@ pub struct UiState {
     /// Pointer left the FX zone; console closes when this passes.
     fx_peek_leave_at: f64,
     /// Pointer entered the top search hot zone; the bar peeks open.
-    search_peek_enter_at: f64,
+    pub search_peek_enter_at: f64,
     /// Pointer left; the bar retracts when this passes (170 ms).
-    search_peek_leave_at: f64,
+    pub search_peek_leave_at: f64,
     /// Rects of interactive panels this frame (rebuilt every draw).
     pub hot_rects: Vec<Rect>,
     /// The capsule play button asked for a play/pause toggle; consumed by the
@@ -811,10 +811,11 @@ impl UiState {
         // Search chrome: always visible on the home dashboard; on the stage
         // it peeks in when the pointer reaches the top 66px band or hovers
         // the bar, and retracts 170 ms after the pointer leaves.
+        // `#search-area` starts at `top:-76px` and only peeks in on the top
+        // band / focus / results — including over the home dashboard
+        // (`index.css:1775-1793`, `02-peek-panels-upload.js:413-421`).
         let search_target = if self.immersive {
             0.0
-        } else if self.home {
-            1.0
         } else if self.search_peek_enter_at > 0.0
             && self.now < self.search_peek_leave_at
         {
@@ -3217,7 +3218,9 @@ fn draw_home_card(
         painter.circle_filled(art.center(), art.width() * 0.18, white_a(120));
     }
     let pad = 20.0;
-    let text_w = (rect.width() - art_sz - art_off - pad - 8.0).max(60.0);
+    // `.home-card-featured .home-card-title { max-width: calc(100% - 142px) }`,
+    // `.home-card-quick … calc(100% - 78px)` (`index.css:17559-17580`).
+    let text_w = (rect.width() - if featured { 142.0 } else { 78.0 }).max(60.0);
     // `.home-card-label`: 9.5px, `.42` (`index.css:2775`).
     text_l(painter, Pos2::new(rect.left() + pad, rect.top() + 18.0), label, 9.5, white_a(107));
     let title_size = if featured { 24.0 } else { 18.0 };
