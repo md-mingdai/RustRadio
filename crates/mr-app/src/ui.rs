@@ -7683,7 +7683,12 @@ fn draw_login_graph(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState,
         text_l(painter, Pos2::new(logo.right() + 8.0, row.center().y), names[i], 13.0, white_a(235));
         // `.login-provider-state-badge`: champagne 34px pill when connected.
         if connected {
-            let badge = Rect::from_center_size(Pos2::new(row.right() - 118.0, row.center().y), Vec2::new(34.0, 15.0));
+            // `.login-provider-state-badge`: grid column 4, right-aligned,
+            // min-width 34, gradient champagne pill, 8.5px/900.
+            let badge = Rect::from_min_size(
+                Pos2::new(row.right() - 156.0, row.center().y - 7.5),
+                Vec2::new(34.0, 15.0),
+            );
             painter.rect_filled(badge, corner(3), Color32::from_rgb(244, 210, 138));
             text_c(painter, badge.center(), "VIP", 8.5, Color32::from_rgb(32, 19, 3));
         }
