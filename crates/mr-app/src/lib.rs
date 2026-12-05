@@ -994,7 +994,8 @@ impl AppCore {
                     }
                 }
             }
-            self.handle_dropped_files(ui);
+            let ctx = ui.ctx().clone();
+            self.handle_dropped_files(ui, &ctx);
             self.sync_ui_from_audio();
             self.sync_lyrics_ui();
 
@@ -2008,7 +2009,7 @@ impl AppCore {
         }
     }
 
-    fn handle_dropped_files(&mut self, ui: &egui::Ui) {
+    fn handle_dropped_files(&mut self, ui: &egui::Ui, ctx: &egui::Context) {
         let dropped: Vec<PathBuf> = ui.input(|i| {
             i.raw
                 .dropped_files
@@ -2026,7 +2027,37 @@ impl AppCore {
             if matches!(ext.as_str(), "mp3" | "flac" | "wav" | "ogg" | "m4a" | "aac" | "opus") {
                 audio.push(path);
             } else if matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "webp") {
-                self.ui.toast("自定义封面将在后续版本接入");
+                // `05-upload-dragdrop.js` routes images to the cover-crop
+                // handoff; the native shell applies the image as the current
+                // cover directly.
+                match std::fs::read(&path) {
+                    Ok(bytes) => {
+                        self.apply_cover(&ctx, &bytes);
+                        if let Some(url) = self
+                            .queue_provider
+                            .get(self.ui.active)
+                            .and_then(|t| t.cover_url.clone())
+                        {
+                            if let Ok(img) = image::load_from_memory(&bytes) {
+                                let thumb = img
+                                    .resize_to_fill(256, 256, image::imageops::FilterType::Lanczos3)
+                                    .to_rgba8();
+                                let color = egui::ColorImage::from_rgba_unmultiplied(
+                                    [thumb.width() as usize, thumb.height() as usize],
+                                    thumb.as_raw(),
+                                );
+                                let tex = ctx.load_texture(
+                                    "mineradio-cover",
+                                    color,
+                                    egui::TextureOptions::LINEAR,
+                                );
+                                self.ui.covers.insert(url, tex);
+                            }
+                        }
+                        self.ui.toast("已应用自定义封面");
+                    }
+                    Err(err) => self.ui.toast(format!("无法读取图片：{err}")),
+                }
             } else {
                 self.ui.toast("不支持的文件类型");
             }
