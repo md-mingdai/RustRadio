@@ -5688,19 +5688,27 @@ fn fx_slider(
     id: &str,
 ) -> bool {
     let cy = *y;
-    if cy + 28.0 > content.bottom() {
+    if cy + 44.0 > content.bottom() {
         return false;
     }
+    // `.fx-slider`: min-height 44, margin `8 0`, padding `9 10`, radius 12,
+    // border `.06`, `rgba(255,255,255,.030)` (`index.css:12332`).
+    let row = Rect::from_min_size(
+        Pos2::new(content.left(), cy + 4.0),
+        Vec2::new(content.width(), 40.0),
+    );
+    painter.rect_filled(row, corner(12), white_a(8));
+    painter.rect_stroke(row, corner(12), Stroke::new(1.0, white_a(15)), StrokeKind::Inside);
     text_l(
         painter,
-        Pos2::new(content.left(), cy + 12.0),
+        Pos2::new(content.left() + 10.0, cy + 24.0),
         label,
-        10.5,
-        white_a(180),
+        11.5,
+        white_a(184),
     );
     let track = Rect::from_min_max(
-        Pos2::new(content.left() + 88.0, cy + 9.0),
-        Pos2::new(content.right() - 52.0, cy + 15.0),
+        Pos2::new(content.left() + 104.0, cy + 21.0),
+        Pos2::new(content.right() - 58.0, cy + 27.0),
     );
     let resp = interact(ui, track.expand2(Vec2::new(0.0, 8.0)), id, Sense::click_and_drag());
     let mut changed = false;
@@ -5739,12 +5747,12 @@ fn fx_slider(
     };
     text_r(
         painter,
-        Pos2::new(content.right(), cy + 12.0),
+        Pos2::new(content.right() - 10.0, cy + 24.0),
         shown,
-        9.5,
-        muted(),
+        10.0,
+        white_a(140),
     );
-    *y += 32.0;
+    *y += 48.0;
     changed
 }
 
@@ -5810,8 +5818,23 @@ fn draw_fx_tab_content(
         if cy + 26.0 > content.bottom() {
             break;
         }
+        // `.fx-section-label`: 10px / 700 / ls 1.2 uppercase mint `.56` with
+        // a fading hairline to the right (`index.css:11857`).
         cy += 8.0;
-        text_l(painter, Pos2::new(content.left(), cy + 8.0), *group_name, 10.0, white_a(120));
+        let label_rect = text_l(
+            painter,
+            Pos2::new(content.left(), cy + 8.0),
+            *group_name,
+            10.0,
+            Color32::from_rgba_unmultiplied(0, 245, 212, 143),
+        );
+        painter.line_segment(
+            [
+                Pos2::new(label_rect.right() + 8.0, cy + 8.0),
+                Pos2::new(content.right(), cy + 8.0),
+            ],
+            Stroke::new(1.0, Color32::from_rgba_unmultiplied(0, 245, 212, 24)),
+        );
         cy += 20.0;
         for &(label, kind) in items.iter() {
             if cy + 28.0 > content.bottom() {
@@ -6133,8 +6156,23 @@ fn draw_fx_system_tab(
         if cy + 26.0 > content.bottom() {
             break;
         }
+        // `.fx-section-label`: 10px / 700 / ls 1.2 uppercase mint `.56` with
+        // a fading hairline to the right (`index.css:11857`).
         cy += 8.0;
-        text_l(painter, Pos2::new(content.left(), cy + 8.0), *group_name, 10.0, white_a(120));
+        let label_rect = text_l(
+            painter,
+            Pos2::new(content.left(), cy + 8.0),
+            *group_name,
+            10.0,
+            Color32::from_rgba_unmultiplied(0, 245, 212, 143),
+        );
+        painter.line_segment(
+            [
+                Pos2::new(label_rect.right() + 8.0, cy + 8.0),
+                Pos2::new(content.right(), cy + 8.0),
+            ],
+            Stroke::new(1.0, Color32::from_rgba_unmultiplied(0, 245, 212, 24)),
+        );
         cy += 20.0;
         for &(label, kind) in items.iter() {
             if cy + 28.0 > content.bottom() {
