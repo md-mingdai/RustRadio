@@ -2825,7 +2825,7 @@ fn draw_home(
     let right_w = free - hero_w;
     let hero = Rect::from_min_size(container.min, Vec2::new(hero_w, container.height()));
     let right_x = hero.right() + gap;
-    draw_home_hero(ui, painter, s, hero, enabled);
+    draw_home_hero(ui, painter, s, hero, full, enabled);
 
     // `.home-quick-grid`: `minmax(320px,1.75fr) repeat(3,minmax(145px,1fr))`,
     // gap 13; featured min-height 176, quick cards 158
@@ -2971,6 +2971,7 @@ fn draw_home_hero(
     painter: &egui::Painter,
     s: &mut UiState,
     rect: Rect,
+    full: Rect,
     enabled: bool,
 ) {
     // `.home-hero`: gradient `rgba(33,29,34,.64) → rgba(9,10,14,.76) →
@@ -3044,18 +3045,18 @@ fn draw_home_hero(
         (content.to_string(), tag.to_string())
     });
     // `.daily-review-card` is bottom-aligned: `justify-content: flex-end`,
-    // padding `clamp(24px, 3vw, 40px)`.
-    let pad = (rect.width() * 0.03).clamp(24.0, 40.0);
+    // padding `clamp(24px, 3vw, 40px)` — vw is the *viewport*, not the card.
+    let pad = (full.width() * 0.03).clamp(24.0, 40.0);
     let wrap_w = (rect.width() - pad * 2.0).max(180.0);
     // Measure the quote first so the whole stack can be bottom-anchored.
     let quote_galley = painter.layout(
         format!("“{}”", q.0),
-        FontId::proportional((rect.width() * 0.022).clamp(21.0, 34.0)),
+        FontId::proportional((full.width() * 0.022).clamp(21.0, 34.0)),
         ink(),
         wrap_w,
     );
     let quote_h = quote_galley.size().y;
-    let clock_size = (rect.width() * 0.05).clamp(42.0, 68.0);
+    let clock_size = (full.width() * 0.05).clamp(42.0, 68.0);
     let clock_h = clock_size * 1.0;
     let date_h = 11.0 + 7.0;
     let source_h = 12.0 + 12.0;
