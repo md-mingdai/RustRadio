@@ -6121,6 +6121,60 @@ fn draw_fx_system_tab(
             muted(),
         );
     }
+    y += 26.0;
+    // The rest of the 系统 tab (`启动与退出` / `播放输出` / `性能与后台` /
+    // `内存管理` / `缓存与存储` / `实验功能`), same data-driven rows as the
+    // other tabs.
+    let mut cy = y + 6.0;
+    for (group_name, items) in FX_GROUPS[5] {
+        if cy + 26.0 > content.bottom() {
+            break;
+        }
+        cy += 8.0;
+        text_l(painter, Pos2::new(content.left(), cy + 8.0), *group_name, 10.0, white_a(120));
+        cy += 20.0;
+        for &(label, kind) in items.iter() {
+            if cy + 28.0 > content.bottom() {
+                break;
+            }
+            let key = format!("5-{label}");
+            match kind {
+                Kind::Slider => {
+                    let id = format!("fx-extra-{key}");
+                    let mut value = *s.fx.extra.get(&key).unwrap_or(&0.5);
+                    fx_slider(ui, painter, content, &mut cy, label, &mut value, (0.0, 1.0), &id);
+                    s.fx.extra.insert(key, value);
+                }
+                Kind::Toggle => {
+                    let on = s.fx.extra.get(&key).copied().unwrap_or(1.0) > 0.5;
+                    let r = Rect::from_min_size(
+                        Pos2::new(content.left(), cy + 2.0),
+                        Vec2::new(content.width(), 26.0),
+                    );
+                    let label_txt = format!("{label}：{}", if on { "开" } else { "关" });
+                    if pill(ui, painter, r, &label_txt, &format!("fx-extra-{key}"), on, true).clicked() {
+                        s.fx.extra.insert(key, if on { 0.0 } else { 1.0 });
+                    }
+                    cy += 30.0;
+                }
+                Kind::Color | Kind::Seg => {
+                    text_l(painter, Pos2::new(content.left(), cy + 12.0), label, 10.5, white_a(180));
+                    let value = s.fx.extra.get(&key).copied().unwrap_or(0.5);
+                    let track = Rect::from_min_max(
+                        Pos2::new(content.left() + 88.0, cy + 9.0),
+                        Pos2::new(content.right() - 52.0, cy + 15.0),
+                    );
+                    painter.rect_filled(track, corner(3), white_a(24));
+                    painter.rect_filled(
+                        Rect::from_min_max(track.min, Pos2::new(track.left() + track.width() * value, track.bottom())),
+                        corner(3),
+                        white_a(190),
+                    );
+                    cy += 32.0;
+                }
+            }
+        }
+    }
 }
 
 /// One row of the 系统 tab, styled like a preset card.
