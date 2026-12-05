@@ -123,6 +123,10 @@ pub struct AppCore {
     cover_changed_at: Option<f64>,
     preset_burst: f32,
     listen_frame_secs: f32,
+    /// Seconds of the *current* track listened (session eligibility).
+    listen_track_secs: f64,
+    /// Playhead of the current track when the last frame sampled it.
+    listen_track_progress: f64,
     last_frame_dt: f32,
     last_preset: u32,
     pub(crate) desktop_lyrics: Arc<AtomicBool>,
