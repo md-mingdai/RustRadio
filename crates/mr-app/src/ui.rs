@@ -5150,18 +5150,50 @@ fn draw_fx_panel(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, fu
         s.fx_pinned = false;
     }
 
+    // `.fx-panel-tabs`: a 6-column grid, padding 5, radius 14,
+    // `rgba(0,0,0,.50)` over blur 18, gap 5; buttons height 30 r10 11px/700,
+    // active white on accent `.15` (`index.css:16324-16363`).
     let tabs = ["常用", "界面", "歌词", "动效", "歌单架", "系统"];
-    let tab_w = 54.0;
+    let track = Rect::from_min_size(
+        Pos2::new(rect.left() + 16.0, rect.top() + 62.0),
+        Vec2::new(rect.width() - 32.0, 40.0),
+    );
+    painter.rect_filled(track, corner(14), Color32::from_rgba_unmultiplied(0, 0, 0, (128.0 * mix) as u8));
+    painter.rect_stroke(track, corner(14), Stroke::new(1.0, white_a(19)), StrokeKind::Inside);
+    let tab_w = (track.width() - 10.0 - 5.0 * 5.0) / 6.0;
     for (i, tab) in tabs.iter().enumerate() {
         let r = Rect::from_min_size(
-            Pos2::new(rect.left() + 18.0 + i as f32 * (tab_w + 5.0), rect.top() + 66.0),
-            Vec2::new(tab_w, 24.0),
+            Pos2::new(track.left() + 5.0 + i as f32 * (tab_w + 5.0), track.top() + 5.0),
+            Vec2::new(tab_w, 30.0),
         );
-        if pill(ui, painter, r, tab, &format!("fx-tab-{i}"), s.fx_tab == i, true).clicked() {
+        let resp = interact(ui, r, &format!("fx-tab-{i}"), Sense::click());
+        let h = hover_amount(ui, &resp);
+        if resp.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        let active = s.fx_tab == i;
+        if active {
+            painter.rect_filled(r, corner(10), Color32::from_rgba_unmultiplied(0, 245, 212, 38));
+            painter.rect_stroke(r, corner(10), Stroke::new(1.0, Color32::from_rgba_unmultiplied(0, 245, 212, 61)), StrokeKind::Inside);
+        } else if h > 0.005 {
+            painter.rect_filled(r, corner(10), white_a((14.0 * h) as u8));
+        }
+        text_c(
+            painter,
+            r.center(),
+            tab,
+            11.0,
+            if active {
+                Color32::WHITE
+            } else {
+                lerp_color(Color32::from_rgba_unmultiplied(255, 255, 255, 133), Color32::WHITE, h)
+            },
+        );
+        if resp.clicked() {
             s.fx_tab = i;
         }
     }
-    let sep_y = rect.top() + 100.0;
+    let sep_y = rect.top() + 114.0;
     painter.line_segment(
         [Pos2::new(rect.left() + 18.0, sep_y), Pos2::new(rect.right() - 18.0, sep_y)],
         Stroke::new(1.0, white_a(14)),
@@ -5191,7 +5223,7 @@ fn draw_fx_panel(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, fu
         let col = i % cols;
         let row = i / cols;
         let r = Rect::from_min_size(
-            Pos2::new(content.left() + col as f32 * (cw + 10.0), content.top() + row as f32 * (ch + 8.0)),
+            Pos2::new(content.left() + col as f32 * (cw + 10.0), content.top() + row as f32 * (ch + 10.0)),
             Vec2::new(cw, ch),
         );
         if r.bottom() > content.bottom() {
@@ -5263,7 +5295,7 @@ fn draw_fx_panel(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, fu
             s.selected_preset = preset_id;
             s.toast(format!("已选择视觉预设：{name}"));
         }
-        y += ch + 8.0;
+        y += ch + 10.0;
         let _ = row;
     }
 
