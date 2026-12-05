@@ -7949,7 +7949,10 @@ fn draw_toast(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, full:
 /// title/artist beside it). Only shown when the player bar is hidden or the
 /// stage is immersive, like the original's idle thumbnail.
 fn draw_thumb(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, full: Rect) {
-    let show = s.playing && (s.immersive || s.player_mix.value() < 0.55);
+    // `#thumb-wrap` gets `.visible` when playback starts and stays until
+    // immersive mode hides it (`13-playback-start-audio.js:1100`,
+    // `index.css:7341`).
+    let show = s.playing && !s.immersive;
     let anim = ui.ctx().animate_bool_with_time_and_easing(
         egui::Id::new(("mineradio", "thumb-anim")),
         show,
