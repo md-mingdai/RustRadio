@@ -408,6 +408,15 @@ pub struct UiState {
     /// `body.fx-fab-auto-hide`: the fab tucks off-screen until the pointer
     /// reaches the right edge (`mineradio-fx-fab-auto-hide`).
     pub fx_fab_auto_hide: bool,
+    /// `mineradio-playback-quality-v1`: per-provider quality key, index by
+    /// `Source` order (NE, QQ, KG, QS). Defaults `hires/lossless/lossless/
+    /// standard` (`00-core-stores.js:113`).
+    pub quality_prefs: [&'static str; 4],
+    /// `#quality-popover` is open (click the quality pill in the player bar).
+    pub quality_open: bool,
+    /// A new quality level was picked; the app re-resolves the current track
+    /// (`applyPlaybackQualityToCurrentTrack`).
+    pub quality_change_request: bool,
     /// `#user-modal` (account info, opened by the capsule when signed in).
     pub user_modal_open: bool,
     /// Active provider tab in the user modal: 0 NE, 1 QQ, 2 KG, 3 QS.
@@ -609,6 +618,9 @@ impl UiState {
             playlist_peek_leave_at: 0.0,
             queue_clear_request: false,
             fx_fab_auto_hide: false,
+            quality_prefs: ["hires", "lossless", "lossless", "standard"],
+            quality_open: false,
+            quality_change_request: false,
             user_modal_open: false,
             user_modal_provider: 0,
             track_detail_open: false,
@@ -4116,9 +4128,8 @@ fn draw_player(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, full
         .size()
         .x
     };
-    if !s.immersive && !s.diy {
-        // `body.simple-mode #quality-control { display:none }` (`index.css:2273`).
-    } else if !s.immersive {
+    let mut quality_btn = Rect::NOTHING;
+    if !s.immersive && s.diy {
         // `#quality-btn` short label (`playbackQualityShortLabel`): 母带 /
         // 臻音 / SQ / HQ / STD for NetEase, "QQ SQ" etc. for the others.
         let label = quality_short_label(s.quality_label.as_deref(), &track.source);
@@ -4127,9 +4138,96 @@ fn draw_player(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, full
             Pos2::new(art.right() + 12.0 + title_w + 8.0, cluster_y - 21.0),
             Vec2::new(w, 15.0),
         );
-        painter.rect_filled(q, corner(4), Color32::from_rgba_unmultiplied(86, 224, 255, 19));
+        quality_btn = q.expand(3.0);
+        let qresp = interact(ui, quality_btn, "quality-btn", Sense::click());
+        let qh = hover_amount(ui, &qresp);
+        if qresp.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        painter.rect_filled(
+            q,
+            corner(4),
+            Color32::from_rgba_unmultiplied(86, 224, 255, (19.0 + 18.0 * qh) as u8),
+        );
         painter.rect_stroke(q, corner(4), Stroke::new(1.0, Color32::from_rgba_unmultiplied(86, 224, 255, 77)), StrokeKind::Inside);
         text_c(painter, q.center(), &label, 8.0, Color32::from_rgb(201, 245, 255));
+        if qresp.clicked() {
+            s.quality_open = !s.quality_open;
+        }
+    }
+    // `#quality-popover`: 238px, radius 14, `bottom:46px`, option list with
+    // title + sub per level (`index.css:5965-6010`).
+    if s.quality_open && quality_btn != Rect::NOTHING {
+        let options: &[(&str, &str)] = match track.source {
+            "QQ" | "KG" => &[
+                ("hires", "Hi-Res FLAC"),
+                ("lossless", "无损 FLAC"),
+                ("exhigh", "320k MP3"),
+                ("standard", "128k MP3"),
+            ],
+            "QS" => &[("standard", "汽水匹配源")],
+            _ => &[
+                ("jymaster", "超清母带 · SVIP"),
+                ("hires", "高清臻音"),
+                ("lossless", "无损 SQ"),
+                ("exhigh", "极高 HQ"),
+                ("standard", "标准"),
+            ],
+        };
+        let pop_h = 10.0 + options.len() as f32 * 30.0 + 10.0;
+        let pop = Rect::from_min_size(
+            Pos2::new(
+                (quality_btn.center().x - 119.0).clamp(full.left() + 8.0, full.right() - 246.0),
+                rect.top() - 46.0 - pop_h,
+            ),
+            Vec2::new(238.0, pop_h),
+        );
+        if outside_click(ui, full, pop, "quality-pop") {
+            s.quality_open = false;
+        }
+        glass(s, pop, 14.0, [0.047, 0.047, 0.063, 0.82], 1.16, 1.0, 0.4, 24.0, 1.0);
+        painter.rect_filled(pop, corner(14), Color32::from_rgba_unmultiplied(10, 10, 14, 209));
+        painter.rect_stroke(pop, corner(14), Stroke::new(1.0, white_a(26)), StrokeKind::Inside);
+        let current = s.quality_label.as_deref().unwrap_or("");
+        let provider_idx = match track.source {
+            "QQ" => 1,
+            "KG" => 2,
+            "QS" => 3,
+            _ => 0,
+        };
+        let mut y = pop.top() + 10.0;
+        for (key, sub) in options {
+            let r = Rect::from_min_size(
+                Pos2::new(pop.left() + 8.0, y),
+                Vec2::new(pop.width() - 16.0, 28.0),
+            );
+            y += 30.0;
+            let resp = interact(ui, r, &format!("quality-opt-{key}"), Sense::click());
+            let h = hover_amount(ui, &resp);
+            let active = *key == current || (current.is_empty() && s.quality_prefs[provider_idx] == *key);
+            if resp.hovered() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            }
+            painter.rect_filled(
+                r,
+                corner(8),
+                if active {
+                    Color32::from_rgba_unmultiplied(86, 224, 255, 20)
+                } else {
+                    lerp_color(white_a(0), white_a(12), h)
+                },
+            );
+            text_l(painter, Pos2::new(r.left() + 10.0, r.center().y), *sub, 11.0, if active { Color32::from_rgb(201, 245, 255) } else { ink() });
+            if active {
+                text_r(painter, Pos2::new(r.right() - 10.0, r.center().y), "✓", 10.0, Color32::from_rgb(201, 245, 255));
+            }
+            if resp.clicked() {
+                s.quality_prefs[provider_idx] = key;
+                s.quality_open = false;
+                s.quality_change_request = true;
+                s.toast(format!("音质已切换：{sub}"));
+            }
+        }
     }
     // Left group: heart + collect sit at the right edge of the actions
     // column (`.control-cluster.actions` is `flex` with `.control-track

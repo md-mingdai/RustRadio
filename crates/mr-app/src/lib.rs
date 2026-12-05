@@ -287,6 +287,17 @@ impl AppCore {
         }
     }
 
+    /// Quality key for a track's provider (`mineradio-playback-quality-v1`
+    /// defaults: NE hires / QQ lossless / KG lossless / QS standard).
+    fn quality_for(&self, track: &mr_providers::Track) -> &'static str {
+        match track.source {
+            mr_providers::Source::Qq => self.ui.quality_prefs[1],
+            mr_providers::Source::Kugou => self.ui.quality_prefs[2],
+            mr_providers::Source::Qishui => self.ui.quality_prefs[3],
+            mr_providers::Source::Netease => self.ui.quality_prefs[0],
+        }
+    }
+
     /// Points the player-bar cover at the current track: the provider's
     /// embedded cover when it arrived, else the disk-cached URL art, else the
     /// demo placeholder.
@@ -540,7 +551,7 @@ impl AppCore {
         let next = (self.ui.active + 1) % self.ui.queue.len();
         if let Some(track) = self.queue_provider.get(next).cloned() {
             if let Some(p) = &self.provider {
-                p.prefetch(track, "exhigh");
+                p.prefetch(track, self.quality_for(&track));
             }
         }
     }
@@ -1152,7 +1163,7 @@ impl AppCore {
                     self.ui.home = false;
                     self.ui.shelf.preview_playing = true;
                     if let Some(p) = &self.provider {
-                        p.play(track, "exhigh");
+                        p.play(track, self.quality_for(&track));
                     }
                 }
             }
@@ -1811,6 +1822,20 @@ impl AppCore {
             self.ui.play_toggle_request = false;
             self.toggle_play_pause();
         }
+        // `applyPlaybackQualityToCurrentTrack` (`P00:269-320`): re-resolve the
+        // active track at the new level, keeping the queue position.
+        if self.ui.quality_change_request {
+            self.ui.quality_change_request = false;
+            let active = self.ui.active;
+            if let (Some(p), Some(track)) = (
+                &self.provider,
+                self.queue_provider.get(active).cloned(),
+            ) {
+                let quality = self.quality_for(&track);
+                self.ui.track_loading = true;
+                p.play(track, quality);
+            }
+        }
         if self.ui.queue_clear_request {
             self.ui.queue_clear_request = false;
             self.ui.queue.clear();
@@ -1925,7 +1950,7 @@ impl AppCore {
             if let Some(track) = self.search_provider_tracks.get(idx).cloned() {
                 if let Some(p) = &self.provider {
                     self.ui.toast("正在解析音源…");
-                    p.play(track, "exhigh");
+                    p.play(track, self.quality_for(&track));
                 }
             }
         }
@@ -1944,7 +1969,7 @@ impl AppCore {
                 self.ui.home = false;
                 if let Some(p) = &self.provider {
                     self.ui.track_loading = true;
-                    p.play(track, "exhigh");
+                    p.play(track, self.quality_for(&track));
                 }
             }
         }
@@ -2268,7 +2293,7 @@ impl AppCore {
                     .cloned()
                 {
                     if let Some(p) = &self.provider {
-                        p.play(track, "exhigh");
+                        p.play(track, self.quality_for(&track));
                     } else {
                         self.ui.track_loading = false;
                     }
@@ -2364,7 +2389,7 @@ impl AppCore {
             if self.restoring {
                 if let Some(track) = self.queue_provider.get(self.ui.active).cloned() {
                     if let Some(p) = &self.provider {
-                        p.play(track, "exhigh");
+                        p.play(track, self.quality_for(&track));
                     }
                 } else {
                     self.restoring = false;
