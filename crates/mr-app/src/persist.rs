@@ -62,6 +62,8 @@ pub struct PersistedState {
     pub playlist_pinned: bool,
     /// `mineradio-fx-fab-auto-hide`.
     pub fx_fab_auto_hide: bool,
+    /// `mineradio-user-capsule-auto-hide-v1`.
+    pub capsule_auto_hide: bool,
 }
 
 fn default_quality_prefs() -> Vec<String> {
@@ -99,6 +101,7 @@ impl Default for PersistedState {
             fade_out_secs: 0.40,
             playlist_pinned: false,
             fx_fab_auto_hide: false,
+            capsule_auto_hide: false,
         }
     }
 }

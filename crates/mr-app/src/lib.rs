@@ -186,6 +186,7 @@ impl AppCore {
         ui.fade_out_secs = saved.fade_out_secs.clamp(0.0, 3.0);
         ui.playlist_pinned = saved.playlist_pinned;
         ui.fx_fab_auto_hide = saved.fx_fab_auto_hide;
+        ui.capsule_auto_hide = saved.capsule_auto_hide;
         if saved.listen_today == persist::today() {
             ui.listen_today_secs = saved.listen_secs;
             ui.listen_today_count = saved.listen_count;
@@ -413,6 +414,7 @@ impl AppCore {
             fade_out_secs: self.ui.fade_out_secs,
             playlist_pinned: self.ui.playlist_pinned,
             fx_fab_auto_hide: self.ui.fx_fab_auto_hide,
+            capsule_auto_hide: self.ui.capsule_auto_hide,
         }
     }
 
