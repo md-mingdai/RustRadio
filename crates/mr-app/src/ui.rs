@@ -658,6 +658,7 @@ impl UiState {
             playlist_peek_leave_at: 0.0,
             queue_clear_request: false,
             fx_fab_auto_hide: false,
+            capsule_auto_hide: false,
             quality_prefs: ["hires", "lossless", "lossless", "standard"],
             quality_open: false,
             quality_change_request: false,
