@@ -2292,7 +2292,7 @@ impl AppCore {
         // 80%/50%)" eligibility spirit in-session).
         if playing {
             self.listen_frame_secs += self.last_frame_dt;
-            self.listen_track_secs += self.last_frame_dt;
+            self.listen_track_secs += self.last_frame_dt as f64;
             self.listen_track_progress = position;
             if self.listen_frame_secs >= 1.0 {
                 self.ui.listen_today_secs += self.listen_frame_secs as u32;
