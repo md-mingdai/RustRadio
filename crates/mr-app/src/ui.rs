@@ -8236,21 +8236,6 @@ fn draw_guide(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, full:
         corner(0),
         scrim,
     );
-    // Champagne / pink wash from the top-left, fading out by mid-screen.
-    let wash = Rect::from_min_max(full.min, Pos2::new(full.right(), full.top() + full.height() * 0.40));
-    for i in 0..10 {
-        let t = i as f32 / 9.0;
-        painter.rect_filled(
-            wash,
-            corner(0),
-            Color32::from_rgba_unmultiplied(244, 210, 138, (2.0 * (1.0 - t)) as u8),
-        );
-        painter.rect_filled(
-            wash.shrink(t * 40.0),
-            corner(0),
-            Color32::from_rgba_unmultiplied(255, 83, 103, (1.4 * (1.0 - t)) as u8),
-        );
-    }
 
     // `.visual-guide-ring`: 1.5px `rgba(255,255,255,.74)` border, an outer
     // pink halo (`0 0 0 7px rgba(255,83,103,.13)` + `0 0 42px
