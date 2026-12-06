@@ -7583,8 +7583,8 @@ fn draw_login_modal(
     // a 30px action row + 14 = 228; the manual-cookie panel adds a 137px
     // panel + 8px gap → 373. Card = 24 (pad) + 225 (graph) + 18 (margin) +
     // drawer + 26 (pad).
-    let panel_h: f32 = match (s.login_drawer_open, s.login_mode) {
-        (true, 1) => 663.0,
+    let panel_h = match (s.login_drawer_open, s.login_mode) {
+        (true, 1) => 663.0f32,
         (true, _) => 517.0,
         _ => 272.0,
     }
