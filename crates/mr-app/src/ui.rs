@@ -7627,8 +7627,8 @@ fn draw_login_graph(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState,
         gradient_rect_h(
             painter,
             row,
-            Color32::from_rgba_unmultiplied(255, 255, 255, 10 + lift),
-            Color32::from_rgba_unmultiplied(255, 255, 255, 3 + lift),
+            Color32::from_rgba_unmultiplied(255, 255, 255, 6 + lift),
+            Color32::from_rgba_unmultiplied(255, 255, 255, 2 + lift),
         );
         if selected {
             painter.rect_filled(row, corner(13), white_a(6));
@@ -7671,8 +7671,8 @@ fn draw_login_graph(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState,
         }
         // `.provider-logo`: 31×31 r10, white `.14` fill, initials 10px/950.
         let logo = Rect::from_center_size(Pos2::new(row.left() + 49.0, row.center().y), Vec2::splat(31.0));
-        painter.rect_filled(logo, corner(10), white_a(46));
-        painter.rect_stroke(logo, corner(10), Stroke::new(1.0, white_a(22)), StrokeKind::Inside);
+        painter.rect_filled(logo, corner(10), white_a(40));
+        painter.rect_stroke(logo, corner(10), Stroke::new(1.0, white_a(20)), StrokeKind::Inside);
         text_c(painter, logo.center(), logos[i], 10.0, white_a(235));
         let name_w = if connected { 60.0 } else { 90.0 };
         text_l(
