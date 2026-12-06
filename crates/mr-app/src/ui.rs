@@ -907,6 +907,10 @@ impl UiState {
         // (`index.css:1775-1793`, `02-peek-panels-upload.js:413-421`).
         let search_target = if self.immersive {
             0.0
+        } else if !self.search.trim().is_empty() || self.search_focus {
+            // A typed query (or an active field) pins the bar and its
+            // results open even after the pointer leaves the peek band.
+            1.0
         } else if self.search_peek_enter_at > 0.0
             && self.now < self.search_peek_leave_at
         {
@@ -3556,9 +3560,13 @@ fn draw_home_hero(
     let pad = (full.width() * 0.03).clamp(24.0, 40.0);
     let wrap_w = (rect.width() - pad * 2.0).max(180.0);
     // Measure the quote first so the whole stack can be bottom-anchored.
+    // Hot comments can be arbitrarily long; keep the hero at three lines so
+    // the bottom-anchored stack never spills past the card.
+    let quote_size = (full.width() * 0.022).clamp(21.0, 34.0);
+    let quote_text = format!("“{}”", truncate(&q.0, wrap_w * 2.7, quote_size));
     let quote_galley = painter.layout(
-        format!("“{}”", q.0),
-        FontId::proportional((full.width() * 0.022).clamp(21.0, 34.0)),
+        quote_text,
+        FontId::proportional(quote_size),
         ink(),
         wrap_w,
     );
@@ -6061,6 +6069,7 @@ fn draw_playlist_panel(
                 text_c(outer, back.center(), "‹ 返回歌单", 11.0, white_a(210));
                 if br.clicked() {
                     s.shelf.detail = None;
+                    s.shelf.detail_id = None;
                     s.playlist_scroll = 0.0;
                     s.playlist_scroll_target = 0.0;
                 }
@@ -6117,6 +6126,7 @@ fn draw_playlist_panel(
                     );
                     if resp.clicked() {
                         s.shelf.detail = Some(i);
+                        s.shelf.detail_id = Some(pl.id.clone());
                         s.shelf.load_playlist = Some(pl.id.clone());
                         s.playlist_scroll = 0.0;
                         s.playlist_scroll_target = 0.0;

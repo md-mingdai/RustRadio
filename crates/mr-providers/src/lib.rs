@@ -519,7 +519,10 @@ impl Netease {
                 }
             }
             ProviderCmd::PlaylistSongs { id } => {
-                let tracks = self.playlist_songs(&id).await.unwrap_or_default();
+                let tracks = self.playlist_songs(&id).await.unwrap_or_else(|err| {
+                    tracing::warn!(?err, %id, "playlist songs fetch failed");
+                    Vec::new()
+                });
                 if let Some(ev) = ev {
                     let _ = ev.send(ProviderEvent::PlaylistSongs { id, tracks });
                 }
@@ -1230,7 +1233,14 @@ impl Netease {
     /// the public personalized playlist feed so the shelf is never empty.
     async fn user_playlists(&mut self) -> Result<Vec<PlaylistSummary>> {
         let csrf = self.ensure_csrf();
-        let uid = self.last_user_id.clone().unwrap_or_default();
+        let mut uid = self.last_user_id.clone().unwrap_or_default();
+        // The signed-in uid lives in the profile; fetch it first so the panel
+        // lists the user's own playlists instead of the recommendation block.
+        if uid.is_empty() && self.cookie_jar.contains_key("MUSIC_U") {
+            if let Ok(Some(info)) = self.account().await {
+                uid = info.user_id;
+            }
+        }
         let mut out: Vec<PlaylistSummary> = Vec::new();
         if !uid.is_empty() {
             let v = self
@@ -1303,20 +1313,38 @@ impl Netease {
 
     /// Songs of one playlist (`/api/v6/playlist/detail`).
     async fn playlist_songs(&mut self, id: &str) -> Result<Vec<Track>> {
-        let v = self
-            .weapi_post(
+        let csrf = self.ensure_csrf();
+        // `/api/v6/playlist/detail` caps at `n` tracks; the v3 alias is a
+        // fallback for lists the v6 route refuses while signed out.
+        let mut last_err = None;
+        for (path, payload) in [
+            (
                 "/api/v6/playlist/detail",
+                json!({ "id": id, "n": 1000, "s": 8, "csrf_token": csrf.clone() }),
+            ),
+            (
+                "/api/v3/playlist/detail",
                 json!({ "id": id, "n": 1000, "s": 8 }),
-                &[],
-            )
-            .await?;
-        let songs = v
-            .pointer("/playlist/tracks")
-            .or_else(|| v.pointer("/playlist/songs"))
-            .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default();
-        Ok(songs.iter().filter_map(parse_track).collect())
+            ),
+        ] {
+            match self.weapi_post(path, payload, &[]).await {
+                Ok(v) => {
+                    let songs = v
+                        .pointer("/playlist/tracks")
+                        .or_else(|| v.pointer("/playlist/songs"))
+                        .and_then(Value::as_array)
+                        .cloned()
+                        .unwrap_or_default();
+                    let tracks: Vec<Track> = songs.iter().filter_map(parse_track).collect();
+                    if !tracks.is_empty() {
+                        return Ok(tracks);
+                    }
+                    last_err = Some(anyhow!("{path} 返回空歌曲列表"));
+                }
+                Err(err) => last_err = Some(err),
+            }
+        }
+        Err(last_err.unwrap_or_else(|| anyhow!("歌单歌曲获取失败")))
     }
 
     /// Signed-in account profile: `/api/nickname/get` first, then the

@@ -1457,15 +1457,16 @@ impl AppCore {
                     }
                 }
                 mr_providers::ProviderEvent::PlaylistSongs { id, tracks } => {
-                    if self.ui.shelf.detail.is_some()
-                        && self
-                            .ui
-                            .shelf
-                            .playlists
-                            .get(self.ui.shelf.detail.unwrap_or(0))
-                            .map(|p| p.id == id)
-                            .unwrap_or(false)
-                    {
+                    let opened = self.ui.shelf.detail_id.as_deref() == Some(id.as_str())
+                        || (self.ui.shelf.detail.is_some()
+                            && self
+                                .ui
+                                .shelf
+                                .playlists
+                                .get(self.ui.shelf.detail.unwrap_or(0))
+                                .map(|p| p.id == id)
+                                .unwrap_or(false));
+                    if opened {
                         self.ui.shelf.tracks = tracks
                             .iter()
                             .map(|t| crate::shelf::ShelfTrack {

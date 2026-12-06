@@ -117,6 +117,9 @@ pub struct ShelfState {
     pub center: f32,
     /// Playlist whose second-level detail panel is showing.
     pub detail: Option<usize>,
+    /// NetEase id of the opened playlist; the song response matches on this
+    /// rather than on the row index (a refreshed list can reorder rows).
+    pub detail_id: Option<String>,
     pub layout: ShelfLayout,
     pub playlists: Vec<ShelfPlaylist>,
     /// Demo "试听" transport inside the detail panel.
@@ -166,6 +169,7 @@ impl ShelfState {
             pinned: false,
             center: 0.0,
             detail: None,
+            detail_id: None,
             layout: ShelfLayout::Side,
             playlists: demo_playlists(),
             preview_playing: false,
@@ -207,6 +211,7 @@ impl ShelfState {
         self.open = false;
         self.pinned = false;
         self.detail = None;
+        self.detail_id = None;
         self.wheel_accum = 0.0;
         self.drag_accum = 0.0;
     }
@@ -322,6 +327,7 @@ pub fn draw(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut ShelfState, full
     }
     if !s.open {
         s.detail = None;
+        s.detail_id = None;
         if s.open_anim.value() < 0.01 {
             return;
         }
@@ -506,8 +512,10 @@ pub fn draw(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut ShelfState, full
                 s.selected_track = None;
                 // Real playlist: ask the shell to fetch its songs.
                 s.tracks.clear();
+                s.detail_id = None;
                 if let Some(pl) = s.playlists.get(idx) {
                     if !pl.id.is_empty() {
+                        s.detail_id = Some(pl.id.clone());
                         s.load_playlist = Some(pl.id.clone());
                     }
                 }
@@ -740,6 +748,7 @@ fn draw_detail(
     );
     if close_resp.clicked() {
         s.detail = None;
+        s.detail_id = None;
     }
     text_l(
         painter,
@@ -834,15 +843,21 @@ fn draw_detail(
     let detail_age = s.detail_anim.elapsed();
     let rows_owned: Vec<ShelfTrack>;
     let rows: &[ShelfTrack] = if s.tracks.is_empty() {
-        rows_owned = DEMO_TRACKS
-            .iter()
-            .map(|(t, a, d)| ShelfTrack {
-                title: (*t).to_string(),
-                artist: (*a).to_string(),
-                duration: *d,
-                cover_url: None,
-            })
-            .collect();
+        if s.detail_id.is_some() {
+            // A real sheet is open: never pass the demo rows off as its songs;
+            // the fetch result replaces this empty state when it lands.
+            rows_owned = Vec::new();
+        } else {
+            rows_owned = DEMO_TRACKS
+                .iter()
+                .map(|(t, a, d)| ShelfTrack {
+                    title: (*t).to_string(),
+                    artist: (*a).to_string(),
+                    duration: *d,
+                    cover_url: None,
+                })
+                .collect();
+        }
         &rows_owned
     } else {
         &s.tracks
@@ -962,10 +977,28 @@ fn draw_detail(
         y += 50.0;
     }
 
+    if rows.is_empty() {
+        text_c(
+            painter,
+            Pos2::new(rect.center().x, play.bottom() + 46.0),
+            if s.detail_id.is_some() {
+                "正在加载歌单…"
+            } else {
+                "暂无歌曲"
+            },
+            10.0,
+            Color32::from_rgba_unmultiplied(138, 144, 153, (190.0 * a) as u8),
+        );
+    }
+    let footer = if s.detail_id.is_some() {
+        "点击任意歌曲播放"
+    } else {
+        "演示歌单 · 点击任意歌曲试听"
+    };
     text_c(
         painter,
         Pos2::new(rect.center().x, rect.bottom() - 18.0),
-        "演示歌单 · 点击任意歌曲试听",
+        footer,
         9.0,
         Color32::from_rgba_unmultiplied(138, 144, 153, (170.0 * a) as u8),
     );
