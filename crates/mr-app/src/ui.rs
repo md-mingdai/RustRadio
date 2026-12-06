@@ -8077,16 +8077,33 @@ fn draw_login_drawer(
 
     // `.login-auth-drawer .qr-shell`: 156px, r12, centred in the 168 col.
     let qr = Rect::from_min_size(Pos2::new(col2_x + 6.0, body_top), Vec2::splat(156.0));
-    painter.rect_filled(qr, corner(12), Color32::WHITE);
-    painter.rect_stroke(
-        qr,
-        corner(12),
-        Stroke::new(1.0, Color32::from_rgba_unmultiplied(244, 210, 138, 46)),
-        StrokeKind::Inside,
-    );
     // `.qr-shell.web-login-preview`: QQ/KG always show the official-window
-    // card, NetEase once the manual cookie panel opens.
+    // card, NetEase once the manual cookie panel opens — a dark lime-tinted
+    // card, not the white QR sheet.
     let preview = s.login_provider != 0 || s.login_mode == 1;
+    if preview {
+        painter.rect_filled(qr, corner(12), white_a(9));
+        radial_glow(
+            painter,
+            qr.center() + Vec2::new(0.0, -12.0),
+            qr.width() * 0.46,
+            Color32::from_rgba_unmultiplied(191, 214, 107, 56),
+        );
+        painter.rect_stroke(
+            qr,
+            corner(12),
+            Stroke::new(1.0, Color32::from_rgba_unmultiplied(191, 214, 107, 66)),
+            StrokeKind::Inside,
+        );
+    } else {
+        painter.rect_filled(qr, corner(12), Color32::WHITE);
+        painter.rect_stroke(
+            qr,
+            corner(12),
+            Stroke::new(1.0, Color32::from_rgba_unmultiplied(244, 210, 138, 46)),
+            StrokeKind::Inside,
+        );
+    }
     match (preview, &s.qr_texture) {
         (false, Some(tex)) => {
             painter.image(
@@ -8100,9 +8117,8 @@ fn draw_login_drawer(
             text_c(painter, qr.center(), "二维码加载中…", 11.0, Color32::from_rgb(40, 44, 50));
         }
         _ => {
-            // `.qr-shell.web-login-preview` + `#qq-web-login-card`: the
-            // official-window card replaces the QR for the bridge providers.
-            painter.rect_filled(qr.shrink(1.0), corner(12), Color32::from_rgba_unmultiplied(191, 214, 107, 26));
+            // `#qq-web-login-card .qq-login-mark`: the official-window card
+            // replaces the QR for the bridge providers.
             text_c(
                 painter,
                 qr.center() + Vec2::new(0.0, -10.0),
