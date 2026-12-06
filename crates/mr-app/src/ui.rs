@@ -7589,11 +7589,24 @@ fn draw_login_graph(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState,
         let h = hover_amount(ui, &resp);
         let selected = s.login_provider == i;
         let connected = s.login_connected_providers[i];
-        // `linear-gradient(90deg, rgba(255,255,255,.042), rgba(255,255,255,.014))`.
-        let base = lerp_color(Color32::from_rgba_unmultiplied(255, 255, 255, 10), Color32::from_rgba_unmultiplied(255, 255, 255, 16), h);
-        painter.rect_filled(row, corner(13), base);
+        // `linear-gradient(90deg, rgba(255,255,255,.042), rgba(255,255,255,.014))`
+        // — the row lightens toward its left edge (sampled 41 → 32).
+        let n = 16;
+        for k in 0..n {
+            let t0 = k as f32 / n as f32;
+            let t1 = (k + 1) as f32 / n as f32;
+            let a = (11.0 + 5.0 * (1.0 - t0) + 5.0 * h) as u8;
+            painter.rect_filled(
+                Rect::from_min_max(
+                    Pos2::new(row.left() + row.width() * t0, row.top()),
+                    Pos2::new(row.left() + row.width() * t1 + 1.0, row.bottom()),
+                ),
+                if k == 0 || k == n - 1 { corner(13) } else { corner(0) },
+                white_a(a),
+            );
+        }
         if selected {
-            painter.rect_filled(row, corner(13), white_a(7));
+            painter.rect_filled(row, corner(13), white_a(6));
         }
         painter.rect_stroke(
             row,
