@@ -1191,6 +1191,7 @@ impl AppCore {
             }
             if let Some(idx) = self.ui.shelf.play_track.take() {
                 if let Some(track) = self.shelf_tracks_provider.get(idx).cloned() {
+                    let ghost = self.ui.queue.get(self.ui.active).cloned();
                     // Make the opened playlist the queue and play the row.
                     self.queue_provider = self.shelf_tracks_provider.clone();
                     self.ui.queue = self
@@ -1211,10 +1212,14 @@ impl AppCore {
                         .collect();
                     self.queue_from_provider = true;
                     self.ui.active = idx.min(self.ui.queue.len().saturating_sub(1));
+                    self.last_active = self.ui.active;
                     self.ui.playing = true;
                     self.ui.home = false;
                     self.ui.shelf.preview_playing = true;
+                    self.ui.switch_ghost = ghost;
+                    self.ui.op_toast(format!("正在解析音源：{}", track.title));
                     if let Some(p) = &self.provider {
+                        self.pending_track = Some(track.id.clone());
                         {
                         let quality = self.quality_for(&track);
                         p.play(track, quality);
@@ -2078,6 +2083,11 @@ impl AppCore {
             if let Some(p) = &self.provider {
                 self.ui.toast("正在切换账号…");
                 p.switch_account(&uid);
+            }
+        }
+        if std::mem::take(&mut self.ui.playlists_request) {
+            if let Some(p) = &self.provider {
+                p.playlists();
             }
         }
         if self.ui.daily_request {

@@ -258,6 +258,11 @@ pub struct UiState {
     /// Pointer last interacted with the controls; the hide delay runs from it.
     controls_awake_at: f64,
     pub playlist_tab: usize,
+    /// Ask the app for the signed-in user's playlists (panel/library open).
+    pub playlists_request: bool,
+    /// Playlist-panel scroll offset for the song-list tabs.
+    pub playlist_scroll: f32,
+    pub playlist_scroll_target: f32,
     pub fx_tab: usize,
     pub selected_preset: u32,
     /// Cuefield automix toggle (capsule playbar).
@@ -596,6 +601,9 @@ impl UiState {
             controls_hidden: false,
             controls_awake_at: 0.0,
             playlist_tab: 0,
+            playlists_request: false,
+            playlist_scroll: 0.0,
+            playlist_scroll_target: 0.0,
             fx_tab: 0,
             selected_preset: 0,
             cuefield: false,
@@ -3374,6 +3382,7 @@ fn draw_home(
                 1 => {
                     s.playlist_open = true;
                     s.playlist_tab = 1;
+                    s.playlists_request = true;
                 }
                 _ => {
                     s.playlist_open = true;
@@ -5864,6 +5873,12 @@ fn draw_playlist_panel(
         );
         if resp.clicked() {
             s.playlist_tab = i;
+            s.playlist_scroll = 0.0;
+            s.playlist_scroll_target = 0.0;
+            if i == 1 {
+                // 我的歌单: pull the signed-in account's playlists.
+                s.playlists_request = true;
+            }
         }
     }
     // `.queue-toolbar`: sticky at `top:82px`, margin `0 -4px 8px`, padding
@@ -5912,18 +5927,186 @@ fn draw_playlist_panel(
         text_c(painter, Pos2::new(rect.center().x, list_top + 60.0), "登录后显示我的播客", 12.0, muted());
         return;
     }
-    let rows = if s.playlist_tab == 1 {
-        vec![
-            ("我的歌单", "55 首 · 云音乐私人雷达", 0.55),
-            ("你喜欢的歌曲重新上架", "36 首 · 幻想的旅人", 0.94),
-            ("6.30", "341 首 · 幻想的旅人", 0.08),
-            ("第二级", "264 首 · 幻想的旅人", 0.85),
-            ("第一级", "277 首 · 幻想的旅人", 0.02),
-            ("Burning Man", "3 首 · 幻想的旅人", 0.98),
-        ]
-    } else {
-        Vec::new()
-    };
+    // 我的歌单: the signed-in account's real playlists (`/api/user/playlist`);
+    // opening one loads its songs into the same panel (detail view).
+    if s.playlist_tab == 1 {
+        if s.shelf.playlists.is_empty() {
+            let signed_in = s.login_ok || s.account_nickname.is_some();
+            text_c(
+                painter,
+                Pos2::new(rect.center().x, list_top + 46.0),
+                if signed_in {
+                    "正在同步我的歌单…"
+                } else {
+                    "登录后同步你的歌单"
+                },
+                12.0,
+                muted(),
+            );
+            return;
+        }
+        // Local clones: the rows call `track_art(&mut s)` while iterating.
+        let playlists = s.shelf.playlists.clone();
+        let tracks = s.shelf.tracks.clone();
+        let detail = s.shelf.detail.filter(|d| *d < playlists.len());
+        let list_bottom = rect.bottom() - 18.0;
+        // Wheel scroll over the list.
+        let max_scroll = if detail.is_some() {
+            (tracks.len() as f32 * 62.0 - (list_bottom - list_top)).max(0.0)
+        } else {
+            (playlists.len() as f32 * 66.0 - (list_bottom - list_top)).max(0.0)
+        };
+        if rect.contains(ui.input(|i| i.pointer.hover_pos()).unwrap_or(Pos2::new(-1.0, -1.0))) {
+            let dy = ui.input(|i| i.smooth_scroll_delta.y);
+            if dy.abs() > 0.01 {
+                s.playlist_scroll_target =
+                    (s.playlist_scroll_target - dy * 0.7).clamp(0.0, max_scroll);
+            }
+        }
+        s.playlist_scroll_target = s.playlist_scroll_target.clamp(0.0, max_scroll);
+        let pdt = anim::frame_dt(ui);
+        s.playlist_scroll +=
+            (s.playlist_scroll_target - s.playlist_scroll) * (1.0 - (-pdt / 0.2 * 2.4).exp());
+        if (s.playlist_scroll_target - s.playlist_scroll).abs() < 0.4 {
+            s.playlist_scroll = s.playlist_scroll_target;
+        }
+        s.playlist_scroll = s.playlist_scroll.clamp(0.0, max_scroll);
+        let list_clip = Rect::from_min_max(
+            Pos2::new(rect.left() + 10.0, list_top),
+            Pos2::new(rect.right() - 10.0, list_bottom),
+        );
+        let outer = painter;
+        let pc = outer.with_clip_rect(list_clip.intersect(outer.clip_rect()));
+        let painter = &pc;
+        let mut y = list_top - s.playlist_scroll;
+        match detail {
+            Some(di) => {
+                let pl = playlists[di].clone();
+                for (i, t) in tracks.iter().enumerate() {
+                    if y + 62.0 < list_top {
+                        y += 62.0;
+                        continue;
+                    }
+                    if y > list_bottom {
+                        break;
+                    }
+                    let row = Rect::from_min_size(
+                        Pos2::new(rect.left() + 10.0, y),
+                        Vec2::new(rect.width() - 20.0, 56.0),
+                    );
+                    let resp = interact(ui, row, &format!("pl-song-{i}"), Sense::click());
+                    let rh = hover_anim(ui, &resp, HOVER_ROW_S);
+                    painter.rect_filled(row, corner(10), lerp_color(white_a(6), white_a(14), rh));
+                    painter.rect_stroke(row, corner(10), Stroke::new(1.0, white_a(10)), StrokeKind::Inside);
+                    if resp.hovered() {
+                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                    }
+                    let art = Rect::from_min_size(
+                        Pos2::new(row.left() + 8.0, row.center().y - 19.0),
+                        Vec2::splat(38.0),
+                    );
+                    cover_art(painter, art, 0.55, 8);
+                    text_l(
+                        painter,
+                        Pos2::new(art.right() + 10.0, row.center().y - 9.0),
+                        truncate(&t.title, row.width() - 90.0, 12.5),
+                        12.5,
+                        ink(),
+                    );
+                    text_l(
+                        painter,
+                        Pos2::new(art.right() + 10.0, row.center().y + 8.0),
+                        truncate(&t.artist, row.width() - 90.0, 10.5),
+                        10.5,
+                        white_a(107),
+                    );
+                    if resp.clicked() {
+                        s.shelf.play_track = Some(i);
+                        s.playlist_open = false;
+                    }
+                    y += 62.0;
+                }
+                if tracks.is_empty() {
+                    text_c(painter, Pos2::new(rect.center().x, list_top + 46.0), "正在加载歌单…", 12.0, muted());
+                }
+                // Back to the playlist list, in the tab row (outside the
+                // list clip).
+                let back = Rect::from_min_size(
+                    Pos2::new(rect.right() - 14.0 - 96.0, rect.top() + 64.0),
+                    Vec2::new(96.0, 26.0),
+                );
+                let br = interact(ui, back, "pl-back", Sense::click());
+                let bh = hover_amount(ui, &br);
+                outer.rect_filled(back, corner(13), lerp_color(white_a(10), white_a(20), bh));
+                text_c(outer, back.center(), "‹ 返回歌单", 11.0, white_a(210));
+                if br.clicked() {
+                    s.shelf.detail = None;
+                    s.playlist_scroll = 0.0;
+                    s.playlist_scroll_target = 0.0;
+                }
+            }
+            None => {
+                for (i, pl) in playlists.iter().enumerate() {
+                    if y + 62.0 < list_top {
+                        y += 66.0;
+                        continue;
+                    }
+                    if y > list_bottom {
+                        break;
+                    }
+                    let row = Rect::from_min_size(
+                        Pos2::new(rect.left() + 10.0, y),
+                        Vec2::new(rect.width() - 20.0, 62.0),
+                    );
+                    let resp = interact(ui, row, &format!("playlist-row-{i}"), Sense::click());
+                    let rh = hover_anim(ui, &resp, HOVER_ROW_S);
+                    if rh > 0.005 {
+                        painter.rect_filled(row, corner(12), white_a((10.0 * rh) as u8));
+                    }
+                    if resp.hovered() {
+                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                    }
+                    let art = Rect::from_min_size(
+                        Pos2::new(row.left() + 6.0, row.center().y - 22.0),
+                        Vec2::splat(44.0),
+                    );
+                    let demo = DemoTrack {
+                        title: pl.name.clone(),
+                        artist: String::new(),
+                        album: String::new(),
+                        duration: pl.count,
+                        hue: pl.hue,
+                        source: "NE",
+                        cover_url: pl.cover_url.clone(),
+                    };
+                    track_art(ui, painter, s, art, &demo, 10);
+                    text_l(
+                        painter,
+                        Pos2::new(art.right() + 10.0, row.center().y - 9.0),
+                        truncate(&pl.name, row.width() - 110.0, 12.5),
+                        12.5,
+                        ink(),
+                    );
+                    let creator = if pl.creator.is_empty() { "我" } else { pl.creator.as_str() };
+                    text_l(
+                        painter,
+                        Pos2::new(art.right() + 10.0, row.center().y + 9.0),
+                        truncate(&format!("{} 首 · {}", pl.count, creator), row.width() - 110.0, 9.5),
+                        9.5,
+                        muted(),
+                    );
+                    if resp.clicked() {
+                        s.shelf.detail = Some(i);
+                        s.shelf.load_playlist = Some(pl.id.clone());
+                        s.playlist_scroll = 0.0;
+                        s.playlist_scroll_target = 0.0;
+                    }
+                    y += 66.0;
+                }
+            }
+        }
+        return;
+    }
     if s.playlist_tab == 0 {
         // `.queue-item`: padding 8, gap 10, radius 10,
         // `rgba(255,255,255,.025)` + `.04` border, active mint `.075`/`.34`;
@@ -5972,27 +6155,6 @@ fn draw_playlist_panel(
                 s.home = false;
             }
             y += 62.0;
-        }
-    } else {
-        let mut y = list_top;
-        for (i, (title, sub, hue)) in rows.iter().enumerate() {
-            let row = Rect::from_min_size(Pos2::new(rect.left() + 10.0, y), Vec2::new(rect.width() - 20.0, 62.0));
-            let resp = interact(ui, row, &format!("playlist-row-{i}"), Sense::click());
-            let rh = hover_anim(ui, &resp, HOVER_ROW_S);
-            if rh > 0.005 {
-                painter.rect_filled(row, corner(12), white_a((10.0 * rh) as u8));
-            }
-            if resp.hovered() {
-                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-            }
-            let art = Rect::from_min_size(Pos2::new(row.left() + 6.0, row.center().y - 22.0), Vec2::splat(44.0));
-            cover_art(painter, art, *hue, 10);
-            text_l(painter, Pos2::new(art.right() + 10.0, row.center().y - 9.0), truncate(title, row.width() - 110.0, 12.5), 12.5, ink());
-            text_l(painter, Pos2::new(art.right() + 10.0, row.center().y + 9.0), truncate(sub, row.width() - 110.0, 9.5), 9.5, muted());
-            if resp.clicked() {
-                s.toast("歌单详情将在 M4 接入");
-            }
-            y += 66.0;
         }
     }
 }
