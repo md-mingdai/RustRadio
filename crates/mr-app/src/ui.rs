@@ -7563,10 +7563,17 @@ fn draw_login_modal(
     // `.dual-login-modal` is content-sized: the graph is 4×46 + 3×9 + 22
     // top offset ≈ 233px, plus 24px padding top/bottom → ~280px; the drawer
     // adds ~180px when open (`index.css:7676-7687`, `8920-8970`).
-    // Resting: 24 + 10 + 211 + 4 + 26 = 275px → measured 272. With the
-    // drawer: 24 + 211 + 18 + 222 + 26 ≈ 501px (`index.css:7676`, `8920`).
-    let panel_h: f32 = (if s.login_drawer_open { 501.0f32 } else { 272.0 })
-        .min(full.height() - 42.0);
+    // Resting: 24 + 10 + 211 + 4 + 26 = 275px → measured 272.
+    // Drawer (`#login-auth-drawer.show`): 14 padding + a 156px QR row + 14 +
+    // a 30px action row + 14 = 228; the manual-cookie panel adds a 137px
+    // panel + 8px gap → 373. Card = 24 (pad) + 225 (graph) + 18 (margin) +
+    // drawer + 26 (pad).
+    let panel_h: f32 = match (s.login_drawer_open, s.login_mode) {
+        (true, 1) => 663.0,
+        (true, _) => 517.0,
+        _ => 272.0,
+    }
+    .min(full.height() - 42.0);
     let rect = Rect::from_center_size(
         full.center() + Vec2::new(0.0, 26.0 * (1.0 - panel_mix)),
         Vec2::new(panel_w, panel_h) * scale,
@@ -7684,7 +7691,8 @@ fn draw_login_graph(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState,
     let row_h = 46.0;
     let row_gap = 9.0;
     let block_h = 4.0 * row_h + 3.0 * row_gap;
-    let graph_top = rect.top() + 31.0;
+    // `.login-details-open .login-node-graph { transform: translateY(-4px) }`
+    let graph_top = rect.top() + 31.0 - if s.login_drawer_open { 4.0 } else { 0.0 };
     let prov_cy = graph_top + block_h * 0.5;
     // `.login-node-graph::before`: 1px divider at `calc(50% + 8px)`, inset
     // 9px top/bottom, white .16 → accent .30 → white .12 at 58% opacity.
@@ -7947,13 +7955,14 @@ fn draw_login_graph(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState,
     if !s.login_drawer_open {
         return;
     }
-    let drawer_top = graph_top + block_h + 6.0;
+    // `.login-node-graph` bottom (4px graph padding) + 18px drawer margin.
+    let drawer_top = rect.top() + 264.0;
     draw_login_drawer(ui, painter, s, rect, drawer_top);
 }
 
-/// `#login-auth-drawer.show` (`index.css:8920-8970`): `1fr 168px` grid,
-/// padding 14, radius 15; copy + 156px QR on top, right-aligned action row
-/// at the bottom.
+/// `#login-auth-drawer.show` (`index.css:8920-8970`): full content width,
+/// `padding: 14px`, `grid-template-columns: minmax(0, 1fr) 168px; gap: 14px`,
+/// radius 15; copy + 156px QR in the body row and a right-aligned action row.
 fn draw_login_drawer(
     ui: &mut egui::Ui,
     painter: &egui::Painter,
@@ -7961,80 +7970,119 @@ fn draw_login_drawer(
     rect: Rect,
     top: f32,
 ) {
+    // `.login-auth-body { display: grid; justify-items: center; gap: 8px }`
+    // stacks the 156px shell and, with the manual cookie panel open, the
+    // 137px `.qq-cookie-panel` under it.
+    let body_h = if s.login_mode == 1 { 156.0 + 8.0 + 137.0 } else { 156.0 };
+    let drawer_h = 14.0 + body_h + 14.0 + 30.0 + 14.0;
     let drawer = Rect::from_min_size(
-        Pos2::new(rect.left() + 16.0, top),
-        Vec2::new(rect.width() - 32.0, (rect.bottom() - top - 20.0).max(200.0)),
+        Pos2::new(rect.left() + 30.0, top),
+        Vec2::new(rect.width() - 60.0, drawer_h),
     );
-    painter.rect_filled(drawer, corner(15), white_a(7));
+    // `linear-gradient(135deg, rgba(255,255,255,.035), rgba(255,255,255,.014))`
+    // + `inset 0 1px 0 rgba(255,255,255,.06)`, border `.075`.
+    rounded_gradient(painter, drawer, 15, |p| {
+        let t = (((p.x - drawer.left()) + (p.y - drawer.top())) / (drawer.width() + drawer.height()))
+            .clamp(0.0, 1.0);
+        white_a((9.0 - 5.5 * t).clamp(0.0, 255.0) as u8)
+    });
     painter.rect_stroke(drawer, corner(15), Stroke::new(1.0, white_a(19)), StrokeKind::Inside);
+
+    let body_top = drawer.top() + 14.0;
+    let col2_x = drawer.right() - 14.0 - 168.0;
     let px = drawer.left() + 14.0;
-    let py = drawer.top() + 12.0;
+    // The copy column is centred against the body row (`align-items: center`):
+    // h2 19 + 7 + desc 15 + 8 + status 22 = 72.
+    let copy_top = body_top + ((body_h - 72.0) * 0.5).max(0.0);
     let meta = ["网易云音乐", "QQ 音乐", "酷狗音乐", "汽水音乐"][s.login_provider.min(3)];
-    let title = if s.login_mode == 1 {
-        format!("导入{meta} Cookie")
+    let title = if s.login_provider == 3 {
+        "扫码登录汽水音乐".to_string()
     } else {
         format!("扫码登录{meta}")
     };
-    text_l(painter, Pos2::new(px, py + 9.0), title, 15.0, ink());
-    let desc = match (s.login_provider, s.login_mode) {
-        (0, 0) => "使用 网易云音乐 App 扫码，可同步歌单、红心与播客。",
-        (0, _) => "从 music.163.com 的登录会话导入。",
-        (1, 0) => "打开 QQ 音乐官方网页登录窗口扫码，成功后自动同步会话。",
-        (1, _) => "从 y.qq.com 的登录会话导入。",
-        (2, 0) => "打开 酷狗音乐官方网页登录窗口 登录，成功后自动同步会话。",
-        (2, _) => "从 kugou.com 的登录会话导入。",
-        (3, 0) => "使用已登录账号的 抖音 App 扫描官方二维码并确认。",
-        _ => "从 qishui.com 的登录会话导入。",
+    text_l(painter, Pos2::new(px, copy_top + 9.5), title, 15.0, ink());
+    // `#login-modal-desc` copy per provider (`03-login-modal-flows.js:990`).
+    let desc = match s.login_provider.min(3) {
+        1 => "打开 QQ 音乐官方网页登录窗口 扫码，成功后会自动同步账号会话。",
+        2 => "打开 酷狗音乐官方网页登录窗口 登录，成功后会自动同步账号会话。",
+        3 => "使用已登录账号的 抖音 App 扫描官方二维码并确认，登录后可同步我的喜欢、歌单。",
+        _ => "使用 网易云音乐 App 扫码，可同步歌单、红心与播客。",
     };
-    text_l(painter, Pos2::new(px, py + 30.0), desc, 11.0, white_a(122));
+    text_l(painter, Pos2::new(px, copy_top + 33.5), truncate(desc, 336.0, 11.0), 11.0, white_a(122));
     let status = if s.login_status.is_empty() {
         "拖动接口到 MR 接入口后开始登录。"
     } else {
         s.login_status.as_str()
     };
-    text_l(painter, Pos2::new(px, py + 50.0), status, 11.0, Color32::from_rgba_unmultiplied(244, 210, 138, 179));
-    let actions_y = drawer.bottom() - 42.0;
-    // QR shell: 156px white card, right column (official mode only).
-    if s.login_mode == 0 {
-        let qr = Rect::from_min_size(
-            Pos2::new(drawer.right() - 14.0 - 156.0, py),
-            Vec2::splat(156.0),
-        );
-        painter.rect_filled(qr, corner(12), Color32::WHITE);
-        painter.rect_stroke(qr, corner(12), Stroke::new(1.0, Color32::from_rgba_unmultiplied(244, 210, 138, 46)), StrokeKind::Inside);
-        match (s.login_provider, &s.qr_texture) {
-            (0, Some(tex)) => {
-                painter.image(
-                    tex.id(),
-                    qr.shrink(10.0),
-                    Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
-                    Color32::WHITE,
-                );
-            }
-            (0, None) => {
-                text_c(painter, qr.center(), "二维码加载中…", 11.0, Color32::from_rgb(40, 44, 50));
-            }
-            _ => {
-                painter.rect_filled(qr.shrink(1.0), corner(12), Color32::from_rgba_unmultiplied(191, 214, 107, 26));
-                text_c(painter, qr.center() + Vec2::new(0.0, -10.0), ["", "QQ", "KG", "QS"][s.login_provider.min(3)], 18.0, Color32::from_rgba_unmultiplied(243, 255, 209, 224));
-                text_c(painter, qr.center() + Vec2::new(0.0, 14.0), "打开官方登录窗口", 9.0, white_a(150));
-            }
+    text_l(
+        painter,
+        Pos2::new(px, copy_top + 60.0),
+        truncate(status, 336.0, 11.0),
+        11.0,
+        Color32::from_rgba_unmultiplied(244, 210, 138, 179),
+    );
+
+    // `.login-auth-drawer .qr-shell`: 156px, r12, centred in the 168 col.
+    let qr = Rect::from_min_size(Pos2::new(col2_x + 6.0, body_top), Vec2::splat(156.0));
+    painter.rect_filled(qr, corner(12), Color32::WHITE);
+    painter.rect_stroke(
+        qr,
+        corner(12),
+        Stroke::new(1.0, Color32::from_rgba_unmultiplied(244, 210, 138, 46)),
+        StrokeKind::Inside,
+    );
+    match (s.login_provider, &s.qr_texture) {
+        (0, Some(tex)) => {
+            painter.image(
+                tex.id(),
+                qr.shrink(10.0),
+                Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                Color32::WHITE,
+            );
         }
-    } else {
-        // Cookie textarea: full width above the action row.
-        let box_rect = Rect::from_min_size(
-            Pos2::new(px, py + 64.0),
-            Vec2::new(drawer.width() - 28.0, (actions_y - py - 64.0 - 8.0).max(48.0)),
+        (0, None) => {
+            text_c(painter, qr.center(), "二维码加载中…", 11.0, Color32::from_rgb(40, 44, 50));
+        }
+        _ => {
+            // `.qr-shell.web-login-preview` + `#qq-web-login-card`: the
+            // official-window card replaces the QR for the bridge providers.
+            painter.rect_filled(qr.shrink(1.0), corner(12), Color32::from_rgba_unmultiplied(191, 214, 107, 26));
+            text_c(
+                painter,
+                qr.center() + Vec2::new(0.0, -10.0),
+                ["", "QQ", "KG", "QS"][s.login_provider.min(3)],
+                18.0,
+                Color32::from_rgba_unmultiplied(243, 255, 209, 224),
+            );
+            text_c(painter, qr.center() + Vec2::new(0.0, 14.0), "打开官方登录窗口", 9.0, white_a(150));
+        }
+    }
+
+    // `.qq-cookie-panel.show`: 12 padding, r14, lime `.18` hairline.
+    if s.login_mode == 1 {
+        let panel = Rect::from_min_size(
+            Pos2::new(col2_x, body_top + 164.0),
+            Vec2::new(168.0, 137.0),
         );
-        painter.rect_filled(box_rect, corner(12), Color32::from_rgba_unmultiplied(16, 19, 24, 230));
-        painter.rect_stroke(box_rect, corner(12), Stroke::new(1.0, white_a(20)), StrokeKind::Inside);
-        let hint = match s.login_provider {
+        painter.rect_filled(panel, corner(14), white_a(9));
+        painter.rect_stroke(
+            panel,
+            corner(14),
+            Stroke::new(1.0, Color32::from_rgba_unmultiplied(191, 214, 107, 46)),
+            StrokeKind::Inside,
+        );
+        let input = Rect::from_min_size(
+            Pos2::new(panel.left() + 12.0, panel.top() + 12.0),
+            Vec2::new(144.0, 74.0),
+        );
+        painter.rect_filled(input, corner(10), Color32::from_rgba_unmultiplied(0, 0, 0, 56));
+        painter.rect_stroke(input, corner(10), Stroke::new(1.0, white_a(20)), StrokeKind::Inside);
+        let hint = match s.login_provider.min(3) {
             1 => "uin=...; qqmusic_key=...; qm_keyst=...",
             2 => "KuGoo=...; token=...; userid=...; kg_mid=...",
-            3 => "sessionid=...; sessionid_ss=...",
             _ => "MUSIC_U=...; __csrf=...",
         };
-        let edit_rect = box_rect.shrink(10.0);
+        let edit_rect = input.shrink2(Vec2::new(8.0, 6.0));
         let edit = egui::TextEdit::multiline(&mut s.provider_cookie_input)
             .frame(egui::Frame::default().fill(Color32::TRANSPARENT).inner_margin(egui::Margin::ZERO))
             .hint_text(hint)
@@ -8042,8 +8090,33 @@ fn draw_login_drawer(
             .font(FontId::proportional(11.0))
             .desired_width(edit_rect.width());
         ui.put(edit_rect, edit);
+        // `.qq-cookie-actions`: note on the left, 保存 Cookie on the right.
+        let note_y = input.bottom() + 9.0 + 13.0;
+        text_l(
+            painter,
+            Pos2::new(panel.left() + 12.0, note_y),
+            match s.login_provider.min(3) {
+                1 => "从 y.qq.com 的登录会话导入。",
+                2 => "从 kugou.com 的登录会话导入。",
+                _ => "从 music.163.com 的登录会话导入。",
+            },
+            10.0,
+            white_a(92),
+        );
+        let save = Rect::from_min_size(
+            Pos2::new(panel.right() - 12.0 - 72.0, note_y - 13.0),
+            Vec2::new(72.0, 26.0),
+        );
+        if modal_button(ui, painter, save, "保存 Cookie", "login-cookie-save", true)
+            && !s.provider_cookie_input.trim().is_empty()
+        {
+            s.provider_cookie_submit = true;
+            s.login_status = "正在验证 Cookie…".to_string();
+        }
     }
-    // Action row: 先搜索一首歌 / Cookie 导入 / 开始登录 (right aligned).
+
+    // `.login-auth-actions`: right-aligned action row spanning both columns.
+    let actions_y = drawer.bottom() - 14.0 - 30.0;
     let mut bx = drawer.right() - 14.0;
     let start_w = 92.0;
     let start = Rect::from_min_size(Pos2::new(bx - start_w, actions_y), Vec2::new(start_w, 30.0));
@@ -8060,14 +8133,8 @@ fn draw_login_drawer(
     if modal_button(ui, painter, toggle, toggle_label, "login-cookie-toggle", false) {
         s.login_mode = if s.login_mode == 1 { 0 } else { 1 };
     }
-    let start_label = if s.login_mode == 1 { "保存 Cookie" } else { "开始登录" };
-    if modal_button(ui, painter, start, start_label, "login-start", true) {
-        if s.login_mode == 1 {
-            if !s.provider_cookie_input.trim().is_empty() {
-                s.provider_cookie_submit = true;
-                s.login_status = "正在验证 Cookie…".to_string();
-            }
-        } else if s.login_provider == 0 {
+    if modal_button(ui, painter, start, "开始登录", "login-start", true) {
+        if s.login_provider == 0 {
             s.login_requested = true;
             s.login_status = "正在获取二维码…".to_string();
         } else {
