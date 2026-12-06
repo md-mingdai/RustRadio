@@ -2737,7 +2737,9 @@ fn draw_search_results(
     // only refract the 3D stage, so when the home dashboard (egui-drawn) sits
     // behind the sheet the sheet falls back to its own near-opaque fill
     // instead of showing an unrelated refraction.
-    let over_dashboard = s.home_mix.value() > 0.5;
+    // The dashboard is egui-drawn (no backdrop to refract): any frame that
+    // still has it behind must use the opaque fallback, not only mid-state.
+    let over_dashboard = s.home || s.home_mix.value() > 0.05;
     if !over_dashboard {
         glass(
             s,
@@ -5746,7 +5748,9 @@ fn draw_playlist_panel(
     // Over the home dashboard the glass would show an unrelated refraction
     // (egui content is not part of the backdrop), so it falls back to the
     // original's near-opaque panel fill there.
-    let over_dashboard = s.home_mix.value() > 0.5;
+    // The dashboard is egui-drawn (no backdrop to refract): any frame that
+    // still has it behind must use the opaque fallback, not only mid-state.
+    let over_dashboard = s.home || s.home_mix.value() > 0.05;
     if !over_dashboard {
         glass(
             s,
@@ -6218,7 +6222,9 @@ fn draw_fx_panel(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, fu
     }
     // `#fx-panel`: `--glass-bg` gradient over `blur(44px) saturate(1.34)`, with
     // the same dashboard fallback as the playlist panel.
-    let over_dashboard = s.home_mix.value() > 0.5;
+    // The dashboard is egui-drawn (no backdrop to refract): any frame that
+    // still has it behind must use the opaque fallback, not only mid-state.
+    let over_dashboard = s.home || s.home_mix.value() > 0.05;
     if !over_dashboard {
         glass(
             s,
