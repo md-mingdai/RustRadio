@@ -815,6 +815,40 @@ impl Netease {
         cookie_header_of(&self.cookie_jar)
     }
 
+    /// Plain (unencrypted) music.163.com JSON GET with the session cookie.
+    /// The weapi signer intermittently trips risk control on the account
+    /// routes (`code: -460`) while these public JSON endpoints answer fine,
+    /// so the shelf prefers this and keeps weapi as the fallback.
+    async fn get_json_plain(&mut self, url: &str) -> Result<Value> {
+        let mut req = self
+            .http
+            .get(url)
+            .header(REFERER, "https://music.163.com/")
+            .header(
+                USER_AGENT,
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36",
+            );
+        let cookie = self.cookie_header();
+        if !cookie.is_empty() {
+            req = req.header("Cookie", cookie);
+        }
+        let resp = req.send().await.context("netease plain GET")?;
+        for sc in resp.headers().get_all(SET_COOKIE) {
+            if let Ok(raw) = sc.to_str() {
+                if let Some(first) = raw.split(';').next() {
+                    if let Some((k, v)) = first.split_once('=') {
+                        let k = k.trim();
+                        if !k.is_empty() {
+                            self.cookie_jar.insert(k.to_string(), v.trim().to_string());
+                        }
+                    }
+                }
+            }
+        }
+        let v: Value = resp.json().await.context("netease plain GET json")?;
+        Ok(v)
+    }
+
     async fn login_qr(&mut self, ev: Option<Sender<ProviderEvent>>) -> Result<()> {
         let send = |event: ProviderEvent| {
             if let Some(tx) = &ev {
@@ -1242,28 +1276,13 @@ impl Netease {
             }
         }
         let mut out: Vec<PlaylistSummary> = Vec::new();
-        if !uid.is_empty() {
-            let v = self
-                .weapi_post(
-                    "/api/user/playlist",
-                    json!({
-                        "uid": uid,
-                        "limit": 100,
-                        "offset": 0,
-                        "includeVideo": true,
-                        "withCurrentUser": true,
-                        "csrf_token": csrf
-                    }),
-                    &[],
-                )
-                .await?;
-            let list = v
-                .pointer("/playlist")
-                .and_then(Value::as_array)
-                .cloned()
-                .unwrap_or_default();
-            for pl in &list {
-                let id = pl["id"].as_u64().map(|n| n.to_string()).unwrap_or_default();
+        let mut push_list = |out: &mut Vec<PlaylistSummary>, list: &[Value]| {
+            for pl in list {
+                let id = pl["id"]
+                    .as_u64()
+                    .map(|n| n.to_string())
+                    .or_else(|| pl["id"].as_str().map(str::to_string))
+                    .unwrap_or_default();
                 if id.is_empty() {
                     continue;
                 }
@@ -1278,6 +1297,39 @@ impl Netease {
                         .unwrap_or("")
                         .to_string(),
                 });
+            }
+        };
+        if !uid.is_empty() {
+            // 1) Plain JSON route (no signing, works with the session cookie).
+            let url = format!(
+                "https://music.163.com/api/user/playlist?uid={uid}&limit=100&offset=0"
+            );
+            if let Ok(v) = self.get_json_plain(&url).await {
+                if let Some(list) = v.get("playlist").and_then(Value::as_array) {
+                    push_list(&mut out, list);
+                }
+            }
+            // 2) weapi fallback.
+            if out.is_empty() {
+                if let Ok(v) = self
+                    .weapi_post(
+                        "/api/user/playlist",
+                        json!({
+                            "uid": uid,
+                            "limit": 100,
+                            "offset": 0,
+                            "includeVideo": true,
+                            "withCurrentUser": true,
+                            "csrf_token": csrf
+                        }),
+                        &[],
+                    )
+                    .await
+                {
+                    if let Some(list) = v.pointer("/playlist").and_then(Value::as_array) {
+                        push_list(&mut out, list);
+                    }
+                }
             }
         }
         // The recommendation block is a *guest* shelf; a signed-in account
@@ -1323,6 +1375,21 @@ impl Netease {
     /// Songs of one playlist (`/api/v6/playlist/detail`).
     async fn playlist_songs(&mut self, id: &str) -> Result<Vec<Track>> {
         let csrf = self.ensure_csrf();
+        // The plain JSON route answers without the weapi signature and is the
+        // one the reference server ends up on; weapi below is the fallback.
+        let url = format!("https://music.163.com/api/v6/playlist/detail?id={id}&n=1000");
+        if let Ok(v) = self.get_json_plain(&url).await {
+            let songs = v
+                .pointer("/playlist/tracks")
+                .or_else(|| v.pointer("/playlist/songs"))
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            let tracks: Vec<Track> = songs.iter().filter_map(parse_track).collect();
+            if !tracks.is_empty() {
+                return Ok(tracks);
+            }
+        }
         // `/api/v6/playlist/detail` caps at `n` tracks; the v3 alias is a
         // fallback for lists the v6 route refuses while signed out.
         let mut last_err = None;
