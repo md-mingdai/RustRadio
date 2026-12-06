@@ -612,6 +612,10 @@ impl AppCore {
     }
 
     /// Starts the background cuefield planning for a cross-track switch.
+    /// Planned-transition entry point. The switch no longer waits for it (the
+    /// source is installed immediately), so nothing calls it today; kept for
+    /// the optional crossfade path.
+    #[allow(dead_code)]
     fn begin_cuefield(
         &mut self,
         track: mr_providers::Track,
@@ -1353,22 +1357,10 @@ impl AppCore {
                     // Preview-only stream: the bar shows the trial banner and
                     // the queue keeps advancing (original `#trial-banner`).
                     self.ui.trial_track = trial.then(|| track.title.clone());
-                    // With Cuefield on and a track already playing, the switch
-                    // goes through the planned transition instead of a hard
-                    // cut (planning happens on a worker thread).
-                    if self.ui.cuefield
-                        && !self.cuefield.busy()
-                        && self.current_bytes.is_some()
-                        && self
-                            .audio
-                            .as_ref()
-                            .map(|e| e.has_track() && e.is_playing())
-                            .unwrap_or(false)
-                    {
-                        self.ui.track_loading = false;
-                        self.begin_cuefield(track, bytes, cover);
-                        continue;
-                    }
+                    // Cuefield must never hold the switch: as soon as the new
+                    // source resolves the track is installed. The planned
+                    // transition would need the analysis to finish *before*
+                    // this point, so it is not run at all here.
                     let Some(engine) = self.audio.as_mut() else {
                         self.ui.toast("没有可用的音频输出设备");
                         continue;

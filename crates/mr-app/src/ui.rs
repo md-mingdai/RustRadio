@@ -3895,20 +3895,23 @@ fn draw_listening_card(
                 Stroke::new(1.0, white_a(22)),
             );
         }
-        // `.home-listen-value`: 21px / 780, tabular numerals.
+        // `.home-listen-value`: 21px / 780, tabular numerals; the artist
+        // name is set smaller so it never overruns its column.
+        let v_size = if i == 2 { 14.5 } else { 21.0 };
+        let v_y = if i == 2 { metrics_y + 5.0 } else { metrics_y };
         painter.text(
-            Pos2::new(x, metrics_y),
+            Pos2::new(x, v_y),
             Align2::LEFT_TOP,
             v,
-            FontId::proportional(21.0),
+            FontId::proportional(v_size),
             if i == 2 && s.listen_today_count == 0 {
                 white_a(148)
             } else {
                 Color32::from_rgba_unmultiplied(255, 255, 255, 245)
             },
         );
-        // `.home-listen-label`: 10px / `.43`, margin-top 7.
-        text_l(painter, Pos2::new(x, metrics_y + 28.0), *l, 10.0, white_a(110));
+        // `.home-listen-label`: 10px / `.43`, clear of the 21px numerals.
+        text_l(painter, Pos2::new(x, metrics_y + 34.0), *l, 10.0, white_a(110));
     }
     if enabled && resp.clicked() {
         s.toast("听歌画像将在后续版本接入");
