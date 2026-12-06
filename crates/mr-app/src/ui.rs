@@ -7764,6 +7764,10 @@ fn draw_login_graph(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState,
         if selected {
             painter.rect_filled(row, corner(13), white_a(6));
         }
+        // `.external-on { background: linear-gradient(135deg, rgba(244,210,138,.09), rgba(255,255,255,.030)) }`
+        if s.login_external[i] {
+            painter.rect_filled(row, corner(13), Color32::from_rgba_unmultiplied(244, 210, 138, 12));
+        }
         painter.rect_stroke(
             row,
             corner(13),
@@ -7771,6 +7775,8 @@ fn draw_login_graph(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState,
                 1.0,
                 if connected {
                     Color32::from_rgba_unmultiplied(244, 210, 138, 77)
+                } else if s.login_external[i] {
+                    Color32::from_rgba_unmultiplied(244, 210, 138, 87)
                 } else {
                     white_a((13.0 + 18.0 * h) as u8)
                 },
