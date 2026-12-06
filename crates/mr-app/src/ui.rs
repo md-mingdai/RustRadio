@@ -246,6 +246,9 @@ pub struct UiState {
     pub fx_pinned: bool,
     /// Clock the mini queue opened (row stagger anchor).
     pub mini_queue_at: f64,
+    /// Mini queue scroll offset in pixels (wheel-eased).
+    pub mini_queue_scroll: f32,
+    pub mini_queue_scroll_target: f32,
     /// Rotation offset of the FOR YOU strip (换一首 advances it).
     pub foryou_offset: usize,
     /// Controls auto-hide is on (original `fx.controlsAutoHide`, default off).
@@ -269,6 +272,14 @@ pub struct UiState {
     pub queue: Vec<DemoTrack>,
     pub quote_index: usize,
     pub toast: Option<(String, f64)>,
+    /// Transient operation notice pinned to the bottom-right ("正在解析
+    /// 音源…" / "正在分析混音…"), separate from the top-centre `toast`.
+    pub op_toast: Option<(String, f64)>,
+    pub op_toast_start: f64,
+    /// While a track switch is still resolving the source, the player bar
+    /// keeps showing the previous title/artist (the original only swaps the
+    /// metadata once `playQueueAt` has the new audio).
+    pub switch_ghost: Option<DemoTrack>,
     /// Latest release version when the background check found a newer build
     /// (without the leading `v`); drives the glowing titlebar ring.
     pub update_available: Option<String>,
@@ -578,6 +589,8 @@ impl UiState {
             fx_search: String::new(),
             fx_pinned: false,
             mini_queue_at: 0.0,
+            mini_queue_scroll: 0.0,
+            mini_queue_scroll_target: 0.0,
             foryou_offset: 0,
             auto_hide_controls: false,
             controls_hidden: false,
@@ -595,6 +608,9 @@ impl UiState {
             queue: Vec::new(),
             quote_index: 0,
             toast: None,
+            op_toast: None,
+            op_toast_start: 0.0,
+            switch_ghost: None,
             update_available: None,
             update_checking: false,
             update_checked: false,
@@ -757,6 +773,17 @@ impl UiState {
     }
 
     /// Show the "发现新版本" toast; clicking it opens the releases page.
+    /// Bottom-right operation notice: short-lived, replaced in place, and
+    /// cleared by whoever finishes the operation.
+    pub fn op_toast(&mut self, msg: impl Into<String>) {
+        self.op_toast = Some((msg.into(), self.now + 2.6));
+        self.op_toast_start = self.now;
+    }
+
+    pub fn clear_op_toast(&mut self) {
+        self.op_toast = None;
+    }
+
     pub fn toast_update(&mut self, msg: impl Into<String>) {
         self.toast(msg);
         self.update_toast = true;
@@ -1152,6 +1179,7 @@ pub fn draw(ui: &mut egui::Ui, s: &mut UiState) {
     draw_cuefield_feedback(ui, &painter, s, full);
     draw_trial_banner(ui, &painter, s, full);
     draw_toast(ui, &painter, s, full);
+    draw_op_toast(&painter, s, full);
     draw_drop_overlay(&painter, s, full);
     draw_guide(ui, &painter, s, full);
 
@@ -1670,7 +1698,7 @@ fn track_art(
 ) {
     if let Some(url) = &track.cover_url {
         if let Some(tex) = s.covers.get(url) {
-            rounded_texture(ui, tex, rect, radius);
+            rounded_texture(painter, tex, rect, radius);
             return;
         }
         if !s.cover_requests.iter().any(|u| u == url) {
@@ -1680,11 +1708,54 @@ fn track_art(
     cover_art(painter, rect, track.hue, radius);
 }
 
-fn rounded_texture(ui: &egui::Ui, tex: &egui::TextureHandle, rect: Rect, radius: u8) {
-    let image = egui::Image::new(egui::load::SizedTexture::new(tex.id(), rect.size()))
-        .corner_radius(corner(radius))
-        .tint(Color32::WHITE);
-    image.paint_at(ui, rect);
+/// Rounded cover art as a textured triangle fan. `Image::paint_at` paints on
+/// the `Ui`'s own painter, so it escaped any `with_clip_rect` a caller had
+/// applied (the search sheet's scrolled rows showed covers spilling over the
+/// panel edge); building the mesh on the passed painter keeps the clip.
+fn rounded_texture(painter: &egui::Painter, tex: &egui::TextureHandle, rect: Rect, radius: u8) {
+    if rect.width() < 1.0 || rect.height() < 1.0 {
+        return;
+    }
+    let r = (radius as f32)
+        .min(rect.width() * 0.5)
+        .min(rect.height() * 0.5);
+    let size = rect.size();
+    let uv_at = |pos: Pos2| {
+        egui::pos2(
+            (pos.x - rect.left()) / size.x,
+            (pos.y - rect.top()) / size.y,
+        )
+    };
+    let mut mesh = egui::Mesh::with_texture(tex.id());
+    let mut idx: Vec<u32> = Vec::new();
+    let push = |mesh: &mut egui::Mesh, pos: Pos2| {
+        mesh.vertices.push(egui::epaint::Vertex {
+            pos,
+            uv: uv_at(pos),
+            color: Color32::WHITE,
+        });
+        (mesh.vertices.len() - 1) as u32
+    };
+    let center = push(&mut mesh, rect.center());
+    let arcs = [
+        (Pos2::new(rect.left() + r, rect.top() + r), std::f32::consts::PI, 1.5 * std::f32::consts::PI),
+        (Pos2::new(rect.right() - r, rect.top() + r), 1.5 * std::f32::consts::PI, 2.0 * std::f32::consts::PI),
+        (Pos2::new(rect.right() - r, rect.bottom() - r), 0.0, 0.5 * std::f32::consts::PI),
+        (Pos2::new(rect.left() + r, rect.bottom() - r), 0.5 * std::f32::consts::PI, std::f32::consts::PI),
+    ];
+    for (c, a0, a1) in arcs {
+        for i in 0..=6 {
+            let a = a0 + (a1 - a0) * i as f32 / 6.0;
+            idx.push(push(&mut mesh, Pos2::new(c.x + a.cos() * r, c.y + a.sin() * r)));
+        }
+    }
+    for w in idx.windows(2) {
+        mesh.add_triangle(center, w[0], w[1]);
+    }
+    if let (Some(first), Some(last)) = (idx.first(), idx.last()) {
+        mesh.add_triangle(center, *last, *first);
+    }
+    painter.add(egui::Shape::mesh(mesh));
 }
 
 /// Row/cell placeholder: `.queue-item img` / `.search-result img` /
@@ -2056,7 +2127,11 @@ fn draw_titlebar(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, fu
     if diy_resp.clicked() {
         s.diy = !s.diy;
         if !s.diy {
+            // Leaving DIY drops back to the album-cover visualizer (preset 0,
+            // the original `leaveDiyMode` restores the cover stage) and closes
+            // the console.
             s.fx_open = false;
+            s.selected_preset = 0;
         }
         s.toast(if s.diy { "DIY 玩家模式已开启" } else { "已切回简约模式" });
     }
@@ -2946,7 +3021,7 @@ fn draw_top_right(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, f
     let av_rect = Rect::from_center_size(av, Vec2::splat(26.0));
     match &s.account_avatar {
         Some(tex) => {
-            rounded_texture(ui, tex, av_rect, 13);
+            rounded_texture(painter, tex, av_rect, 13);
             painter.circle_stroke(av, 13.0, Stroke::new(1.0, white_a(40)));
         }
         None => {
@@ -3038,7 +3113,7 @@ fn draw_user_modal(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, 
     // 72px avatar.
     let av = Rect::from_center_size(Pos2::new(rect.center().x, rect.top() + 120.0), Vec2::splat(72.0));
     match &s.account_avatar {
-        Some(tex) => rounded_texture(ui, tex, av, 36),
+        Some(tex) => rounded_texture(p, tex, av, 36),
         None => {
             p.circle_filled(av.center(), 36.0, Color32::from_rgba_unmultiplied(255, 255, 255, 26));
             p.circle_filled(av.center() + Vec2::new(-9.0, -11.0), 14.0, white_a(170));
@@ -4568,7 +4643,7 @@ fn draw_player(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, full
     }
     if let Some(tex) = &s.cover_texture {
         // `.control-cover`: 52px, radius 12 (`index.css:5349`).
-        rounded_texture(ui, tex, art, 12);
+        rounded_texture(painter, tex, art, 12);
         painter.rect_stroke(art, corner(12), Stroke::new(1.0, white_a(26)), StrokeKind::Inside);
     } else {
         // `.control-cover.cover-empty`
@@ -4599,7 +4674,9 @@ fn draw_player(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, full
     // `.control-artist` 11.5px / `.48` (`index.css:5336-5396`).
     // `.control-meta { max-width: 360px }` (simple mode 420, `index.css:2290`).
     let meta_max = if s.diy { 360.0 } else { 420.0 };
-    let title_text = truncate(&track.title, meta_max, 13.5);
+    // While the next source resolves, the bar keeps the old title/artist.
+    let shown = s.switch_ghost.as_ref().unwrap_or(&track);
+    let title_text = truncate(&shown.title, meta_max, 13.5);
     text_l(
         painter,
         Pos2::new(art.right() + 12.0, cluster_y - 15.0),
@@ -4610,7 +4687,7 @@ fn draw_player(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, full
     text_l(
         painter,
         Pos2::new(art.right() + 12.0, cluster_y + 3.0),
-        truncate(&track.artist, meta_max, 11.5),
+        truncate(&shown.artist, meta_max, 11.5),
         11.5,
         Color32::from_rgba_unmultiplied(255, 255, 255, 122),
     );
@@ -4993,6 +5070,8 @@ fn draw_player(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, full
                     s.mini_queue_open = !s.mini_queue_open;
                     if s.mini_queue_open {
                         s.mini_queue_at = s.now;
+                        s.mini_queue_scroll = 0.0;
+                        s.mini_queue_scroll_target = 0.0;
                     }
                 }
             }
@@ -5058,13 +5137,41 @@ fn draw_player(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, full
             Vec2::new(mq.width() - 28.0, mq.bottom() - 14.0 - (mq.top() + 52.0)),
         );
         let mq_open_at = s.mini_queue_at;
-        let mut y = list.top();
         let mut remove_request = None;
         let mut play_request = None;
         let queue_rows: Vec<DemoTrack> = s.queue.clone();
+        // `.mini-queue-list { overflow-y: auto }`: the wheel scrolls the
+        // queue, the view eases after the target (original
+        // `gsap.to(scrollTop, .2s power2.out)`).
+        let row_stride = 66.0;
+        let content_h = queue_rows.len() as f32 * row_stride;
+        let max_scroll = (content_h - list.height()).max(0.0);
+        if list.contains(ui.input(|i| i.pointer.hover_pos()).unwrap_or(Pos2::new(-1.0, -1.0))) {
+            let dy = ui.input(|i| i.smooth_scroll_delta.y);
+            if dy.abs() > 0.01 {
+                s.mini_queue_scroll_target =
+                    (s.mini_queue_scroll_target - dy * 0.6).clamp(0.0, max_scroll);
+            }
+        }
+        s.mini_queue_scroll_target = s.mini_queue_scroll_target.clamp(0.0, max_scroll);
+        let dt = anim::frame_dt(ui);
+        s.mini_queue_scroll +=
+            (s.mini_queue_scroll_target - s.mini_queue_scroll) * (1.0 - (-dt / 0.2 * 2.4).exp());
+        if (s.mini_queue_scroll_target - s.mini_queue_scroll).abs() < 0.4 {
+            s.mini_queue_scroll = s.mini_queue_scroll_target;
+        }
+        s.mini_queue_scroll = s.mini_queue_scroll.clamp(0.0, max_scroll);
+        // Rows are clipped to the list viewport.
+        let p_clip = p.with_clip_rect(list.intersect(p.clip_rect()));
+        let p = &p_clip;
+        let mut y = list.top() - s.mini_queue_scroll;
         for (i, t) in queue_rows.iter().enumerate() {
             let row_h = 60.0;
-            if y + row_h > list.bottom() + 0.5 {
+            if y + row_h < list.top() - 0.5 {
+                y += row_stride;
+                continue;
+            }
+            if y > list.bottom() - 0.5 {
                 break;
             }
             // Rows stagger (original `animateListItems(y:6, stagger:.010,
@@ -5113,7 +5220,23 @@ fn draw_player(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, full
             if resp.clicked() && !rr.clicked() && !nr.clicked() {
                 play_request = Some(i);
             }
-            y += row_h + 6.0;
+            y += row_stride;
+        }
+        // Slim scrollbar when the queue overflows.
+        if max_scroll > 0.5 {
+            let track = Rect::from_min_size(
+                Pos2::new(list.right() - 44.0 - 2.0, list.top() + 2.0),
+                Vec2::new(3.0, list.height() - 4.0),
+            );
+            p.rect_filled(track, corner(2), white_a(14));
+            let frac = list.height() / content_h;
+            let thumb_h = (list.height() * frac).max(28.0);
+            let t = (s.mini_queue_scroll / max_scroll).clamp(0.0, 1.0);
+            let thumb = Rect::from_min_size(
+                Pos2::new(track.left(), track.top() + (track.height() - thumb_h) * t),
+                Vec2::new(3.0, thumb_h),
+            );
+            p.rect_filled(thumb, corner(2), white_a(70));
         }
         if let Some(i) = play_request {
             s.active = i;
@@ -8414,6 +8537,50 @@ fn draw_trial_banner(
 // toast
 // ---------------------------------------------------------------------------
 
+/// Bottom-right transient notice for source resolution / mix analysis: a
+/// small dark pill with a breathing dot, so switching a track shows what the
+/// app is doing without taking over the top-centre toast lane.
+fn draw_op_toast(painter: &egui::Painter, s: &mut UiState, full: Rect) {
+    let Some((msg, until)) = s.op_toast.clone() else {
+        return;
+    };
+    if s.now > until {
+        s.op_toast = None;
+        return;
+    }
+    let age = (s.now - s.op_toast_start).max(0.0);
+    let remaining = (until - s.now).max(0.0);
+    let fade_in = anim::ease_out_cubic((age / 0.16).clamp(0.0, 1.0) as f32);
+    let fade_out = anim::smoothstep((remaining / 0.30).clamp(0.0, 1.0) as f32);
+    let alpha = fade_in.min(fade_out);
+    let text_w = painter
+        .layout_no_wrap(msg.clone(), FontId::proportional(11.5), ink())
+        .size()
+        .x;
+    let w = text_w + 46.0;
+    let rect = Rect::from_min_size(
+        Pos2::new(full.right() - 24.0 - w, full.bottom() - 118.0 - 30.0),
+        Vec2::new(w, 30.0),
+    )
+    .translate(Vec2::new(0.0, 8.0 * (1.0 - fade_in)));
+    let p = painter_alpha(painter, alpha);
+    p.rect_filled(rect, corner(15), Color32::from_rgba_unmultiplied(16, 18, 22, 232));
+    p.rect_stroke(rect, corner(15), Stroke::new(1.0, white_a(28)), StrokeKind::Inside);
+    // Breathing activity dot.
+    let pulse = 0.55 + 0.45 * (0.5 + 0.5 * (s.now as f32 * 6.0).sin());
+    p.circle_filled(
+        Pos2::new(rect.left() + 15.0, rect.center().y),
+        3.4,
+        Color32::from_rgba_unmultiplied(0, 245, 212, (220.0 * pulse) as u8),
+    );
+    p.circle_filled(
+        Pos2::new(rect.left() + 15.0, rect.center().y),
+        6.5,
+        Color32::from_rgba_unmultiplied(0, 245, 212, (26.0 * pulse) as u8),
+    );
+    text_l(&p, Pos2::new(rect.left() + 27.0, rect.center().y), msg, 11.5, ink());
+}
+
 fn draw_toast(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, full: Rect) {
     let Some((msg, until)) = s.toast.clone() else {
         return;
@@ -8494,7 +8661,7 @@ fn draw_thumb(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, full:
     );
     let track = s.active_track().clone();
     match &s.cover_texture {
-        Some(tex) => rounded_texture(ui, tex, art, 8),
+        Some(tex) => rounded_texture(&p, tex, art, 8),
         None => cover_art(&p, art, track.hue, 8),
     }
     let resp = interact(ui, art, "thumb-art", Sense::click());

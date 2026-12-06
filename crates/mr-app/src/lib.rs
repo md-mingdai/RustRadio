@@ -99,6 +99,10 @@ pub struct AppCore {
     resume_at: Option<f64>,
     /// Restore in flight: the first audio load should not auto-play.
     restoring: bool,
+    /// Provider id of the track the last `play` request targeted. Audio
+    /// events for any other id are stale (a rapid double switch) and get
+    /// dropped instead of clobbering the newer track.
+    pending_track: Option<String>,
     /// Cover URLs already requested from the provider (dedupe; the UI asks
     /// again every frame for every visible card).
     cover_requested: std::collections::HashSet<String>,
@@ -275,6 +279,7 @@ impl AppCore {
                 None
             },
             restoring: has_restored,
+            pending_track: None,
             cover_requested: std::collections::HashSet::new(),
             seek_resume: false,
             end_handled: false,
@@ -547,6 +552,11 @@ impl AppCore {
             cover_url: track.cover_url.clone(),
         };
         self.end_handled = false;
+        // The switch transaction is complete: the bar may show the new
+        // metadata and the resolution notice can go.
+        self.pending_track = None;
+        self.ui.switch_ghost = None;
+        self.ui.clear_op_toast();
         // A new track starts: the previous track's trial notice no longer
         // applies (the Audio event re-arms it when this one is preview-only).
         self.ui.trial_track = None;
@@ -625,7 +635,7 @@ impl AppCore {
             lrc: String::new(),
         };
         self.cuefield.rx = Some(cuefield::spawn_plan(from_side, to_side));
-        self.ui.toast("Cuefield 正在分析并规划过渡…");
+        self.ui.op_toast("正在分析混音…");
     }
 
     /// Polls the planner worker and advances the armed timeline.
@@ -638,12 +648,14 @@ impl AppCore {
                 }
                 Ok(Err(err)) => {
                     self.cuefield.rx = None;
+                    self.ui.clear_op_toast();
                     self.ui.toast(format!("Cuefield 不可用（{err}），直接切换"));
                     self.fallback_direct_load(ctx);
                 }
                 Err(std::sync::mpsc::TryRecvError::Empty) => {}
                 Err(std::sync::mpsc::TryRecvError::Disconnected) => {
                     self.cuefield.rx = None;
+                    self.ui.clear_op_toast();
                     self.ui.toast("Cuefield 规划线程中断，直接切换");
                     self.fallback_direct_load(ctx);
                 }
@@ -1314,6 +1326,17 @@ impl AppCore {
                     quality,
                     trial,
                 } => {
+                    // A rapid double switch resolves out of order: only the
+                    // newest request may install its audio.
+                    if self
+                        .pending_track
+                        .as_ref()
+                        .map(|id| *id != track.id)
+                        .unwrap_or(false)
+                    {
+                        continue;
+                    }
+                    self.pending_track = None;
                     // The quality badge shows what the provider actually
                     // granted (`playbackQualityShortLabel`).
                     self.ui.quality_label = Some(quality);
@@ -1346,6 +1369,8 @@ impl AppCore {
                             self.current_bytes = Some(cache);
                             self.current_lrc.clear();
                             self.ui.track_loading = false;
+                            self.ui.switch_ghost = None;
+                            self.ui.clear_op_toast();
                             self.adopt_track_ui(&track, duration);
                             if let Some(slot) = self.queue_provider.get_mut(self.ui.active) {
                                 *slot = track.clone();
@@ -1379,6 +1404,8 @@ impl AppCore {
                         }
                         Err(err) => {
                             self.ui.track_loading = false;
+                            self.ui.switch_ghost = None;
+                            self.ui.clear_op_toast();
                             self.ui.toast(format!("无法解码音频：{err}"));
                         }
                     }
@@ -1529,6 +1556,23 @@ impl AppCore {
                         self.ui.login_status = "登录成功".to_string();
                     }
                     self.ui.provider_cookie_input.clear();
+                    // First login through the cookie sheet must refresh the
+                    // account surfaces too: the status call alone leaves the
+                    // capsule and the user panel on the placeholder until the
+                    // next launch.
+                    if source == mr_providers::Source::Netease {
+                        if let Some(p) = &self.provider {
+                            p.account();
+                            p.playlists();
+                            self.ui.daily_loading = true;
+                            self.ui.daily_quiet = false;
+                            p.daily();
+                        }
+                    }
+                    if let Some(p) = &self.provider {
+                        p.accounts();
+                    }
+                    self.ui.op_toast(format!("{} 账号信息已刷新", source.tag()));
                     self.ui.toast(format!("{} 登录成功", source.tag()));
                 }
                 mr_providers::ProviderEvent::ProviderStatus(status) => {
@@ -1539,8 +1583,11 @@ impl AppCore {
                         _ => 0,
                     };
                     self.ui.login_connected_providers[idx] = status.logged_in;
-                    if idx == 0 {
-                        self.ui.login_ok = status.logged_in;
+                    // A just-finished login can race this status poll; never
+                    // downgrade a signed-in session from here (logout and the
+                    // profile endpoint's "not signed in" own that).
+                    if idx == 0 && status.logged_in {
+                        self.ui.login_ok = true;
                     }
                     if !status.logged_in && !status.has_cookie {
                         // Nothing stored: keep the neutral "waiting" copy.
@@ -1669,8 +1716,14 @@ impl AppCore {
                 }
                 mr_providers::ProviderEvent::Error(msg) => {
                     self.ui.search_loading = false;
-                    // A failed play resolution also ends the switch spinner.
+                    // A failed play resolution also ends the switch spinner
+                    // and releases the deferred title, so the bar stops
+                    // showing a track that will never start.
                     self.ui.track_loading = false;
+                    if self.pending_track.take().is_some() {
+                        self.ui.switch_ghost = None;
+                        self.ui.clear_op_toast();
+                    }
                     self.ui.login_status = msg.clone();
                     self.ui.toast(msg);
                 }
@@ -2039,12 +2092,20 @@ impl AppCore {
         }
         if let Some(idx) = self.ui.play_request.take() {
             if let Some(track) = self.search_provider_tracks.get(idx).cloned() {
+                // `playSearchResult`: the search list becomes the queue, so
+                // next/prev and the persisted snapshot refer to these rows.
+                let ghost = self.ui.queue.get(self.ui.active).cloned();
+                self.queue_provider = self.search_provider_tracks.clone();
+                self.ui.queue = self.ui.search_tracks.clone();
+                self.queue_from_provider = true;
+                self.ui.active = idx.min(self.ui.queue.len().saturating_sub(1));
+                self.last_active = self.ui.active;
+                self.ui.switch_ghost = ghost;
+                self.ui.op_toast(format!("正在解析音源：{}", track.title));
                 if let Some(p) = &self.provider {
-                    self.ui.toast("正在解析音源…");
-                    {
-                        let quality = self.quality_for(&track);
-                        p.play(track, quality);
-                    }
+                    self.pending_track = Some(track.id.clone());
+                    let quality = self.quality_for(&track);
+                    p.play(track, quality);
                 }
             }
         }
@@ -2366,6 +2427,9 @@ impl AppCore {
 
     fn apply_ui_to_audio(&mut self) {
         if self.ui.active != self.last_active {
+            // The bar keeps the previous title/artist until the new source
+            // resolves (original `playQueueAt` only swaps metadata on load).
+            let previous = self.ui.queue.get(self.last_active).cloned();
             self.last_active = self.ui.active;
             // Track-switch transaction (original `playQueueAt`): the loading
             // spinner comes up immediately and clears when the audio event
@@ -2386,16 +2450,20 @@ impl AppCore {
                     .or_else(|| self.provider_tracks.get(self.ui.active))
                     .cloned()
                 {
+                    self.ui.switch_ghost = previous;
+                    self.ui.op_toast(format!("正在解析音源：{}", track.title));
                     if let Some(p) = &self.provider {
-                        {
+                        self.pending_track = Some(track.id.clone());
                         let quality = self.quality_for(&track);
                         p.play(track, quality);
-                    }
                     } else {
                         self.ui.track_loading = false;
+                        self.ui.clear_op_toast();
                     }
                 } else {
                     self.ui.track_loading = false;
+                    self.ui.clear_op_toast();
+                    self.ui.toast("该曲目缺少音源信息，无法播放");
                 }
             } else {
                 self.ui.track_loading = false;

@@ -169,6 +169,11 @@ pub struct LyricStage {
     draw_items: Vec<DrawItem>,
     view_proj: Mat4,
     last_now: f64,
+    /// Line index rendered last frame and when it changed: rows glide from
+    /// their previous slot instead of teleporting on every line advance.
+    last_current: usize,
+    prev_current: usize,
+    switch_at: f64,
 }
 
 impl LyricStage {
@@ -328,6 +333,9 @@ impl LyricStage {
             draw_items: Vec::new(),
             view_proj: Mat4::IDENTITY,
             last_now: 0.0,
+            last_current: 0,
+            prev_current: 0,
+            switch_at: 0.0,
         }
     }
 
@@ -611,23 +619,55 @@ impl LyricStage {
         }
         let now = payload.now;
         let current = self.row_index_at(now);
+        if current != self.last_current {
+            self.prev_current = self.last_current;
+            self.last_current = current;
+            self.switch_at = now;
+        }
+        let glide = if self.switch_at <= 0.0 {
+            1.0
+        } else {
+            smoothstep01((((now - self.switch_at) / 0.46).clamp(0.0, 1.0)) as f32)
+        };
         let beat = payload.beat_energy.clamp(0.0, 1.0);
         let (primary, glow) = self.palette;
-        let prev = current.checked_sub(1);
-        let next1 = if current + 1 < self.rows.len() { Some(current + 1) } else { None };
-        let next2 = if current + 2 < self.rows.len() { Some(current + 2) } else { None };
-
-        for (i, row_gpu) in self.rows.iter().enumerate() {
-            let (role, y, height, opacity): (f32, f32, f32, f32) = if Some(i) == prev {
-                (2.0, Y_PREV, H_CONTEXT, 0.34)
-            } else if i == current {
-                (1.0, Y_CURRENT, H_CURRENT, 1.0)
-            } else if Some(i) == next1 {
-                (2.0, Y_NEXT1, H_CONTEXT, 0.5)
-            } else if Some(i) == next2 {
-                (2.0, Y_NEXT2, H_CONTEXT, 0.26)
+        let slot = |i: usize, cur: usize| -> Option<(f32, f32, f32, f32)> {
+            if Some(i) == cur.checked_sub(1) {
+                Some((2.0, Y_PREV, H_CONTEXT, 0.34))
+            } else if i == cur {
+                Some((1.0, Y_CURRENT, H_CURRENT, 1.0))
+            } else if i == cur + 1 {
+                Some((2.0, Y_NEXT1, H_CONTEXT, 0.5))
+            } else if i == cur + 2 {
+                Some((2.0, Y_NEXT2, H_CONTEXT, 0.26))
             } else {
+                None
+            }
+        };
+        for (i, row_gpu) in self.rows.iter().enumerate() {
+            let Some(new_slot) = slot(i, current) else {
                 continue;
+            };
+            // Slide from the slot this row held before the line changed; a
+            // row that was off-stage fades in from the direction of travel.
+            let (role, y, height, opacity): (f32, f32, f32, f32) = match slot(i, self.prev_current) {
+                Some(old_slot) if glide < 1.0 => (
+                    new_slot.0,
+                    old_slot.1 + (new_slot.1 - old_slot.1) * glide,
+                    new_slot.2,
+                    old_slot.3 + (new_slot.3 - old_slot.3) * glide,
+                ),
+                Some(_) => new_slot,
+                None if glide < 1.0 => {
+                    let dir = if current >= self.prev_current { -0.16 } else { 0.16 };
+                    (
+                        new_slot.0,
+                        new_slot.1 + dir * (1.0 - glide),
+                        new_slot.2,
+                        new_slot.3 * glide,
+                    )
+                }
+                None => new_slot,
             };
             let progress = if role > 1.5 {
                 0.0
