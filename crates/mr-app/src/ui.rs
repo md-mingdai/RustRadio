@@ -1743,26 +1743,6 @@ fn gradient_rect(painter: &egui::Painter, rect: Rect, top: Color32, bottom: Colo
     painter.add(egui::Shape::mesh(mesh));
 }
 
-/// Seam-free horizontal gradient over `rect`.
-fn gradient_rect_h(painter: &egui::Painter, rect: Rect, left: Color32, right: Color32) {
-    let mut mesh = egui::Mesh::default();
-    for (pos, col) in [
-        (rect.left_top(), left),
-        (rect.right_top(), right),
-        (rect.right_bottom(), right),
-        (rect.left_bottom(), left),
-    ] {
-        mesh.vertices.push(egui::epaint::Vertex {
-            pos,
-            uv: egui::epaint::WHITE_UV,
-            color: col,
-        });
-    }
-    mesh.add_triangle(0, 1, 2);
-    mesh.add_triangle(0, 2, 3);
-    painter.add(egui::Shape::mesh(mesh));
-}
-
 /// Seam-free 2D gradient over a rounded rect: a triangle fan whose vertex
 /// colours come from `f`. Linear gradients interpolate exactly in the shader,
 /// and unlike a 4-vertex mesh the corners stay rounded.
@@ -7576,15 +7556,16 @@ fn draw_login_modal(
     let content_w: f32 = 610.0;
     let panel_w = content_w.min(full.width() - 44.0);
     // `.dual-login-modal` is content-sized (`index.css:7676-7687`,
-    // `8920-8970`). Resting: 24 + 10 + 211 + 4 + 26 = 275px → measured 272.
+    // `8920-8970`). Sampled card spans y 312..589 = 277px with the rows at
+    // 345..556, i.e. 33px of padding above and below the 211px row block.
     // Drawer (`#login-auth-drawer.show`): 14 padding + a 156px QR row + 14 +
     // a 30px action row + 14 = 228; the manual-cookie panel adds a 137px
     // panel + 8px gap → 373. Card = 24 (pad) + 225 (graph) + 18 (margin) +
     // drawer + 26 (pad).
     let panel_h = match (s.login_drawer_open, s.login_mode) {
-        (true, 1) => 663.0f32,
-        (true, _) => 517.0,
-        _ => 272.0,
+        (true, 1) => 672.0f32,
+        (true, _) => 527.0,
+        _ => 277.0,
     }
     .min(full.height() - 42.0);
     let rect = Rect::from_center_size(
@@ -7640,10 +7621,13 @@ fn draw_login_modal(
         Color32::from_rgba_unmultiplied(255, 255, 255, a(3.0)),
     );
     // Border `.060` + inner top rim.
-    painter.rect_stroke(rect, corner(24), Stroke::new(1.0, white_a((15.0 * panel_mix) as u8)), StrokeKind::Inside);
-    painter.line_segment(
-        [Pos2::new(rect.left() + 24.0, rect.top() + 0.5), Pos2::new(rect.right() - 24.0, rect.top() + 0.5)],
+    // `border-color: rgba(255,255,255,.060)`; the sampled top edge is only
+    // a single faint rim, so no extra highlight line.
+    painter.rect_stroke(
+        rect,
+        corner(24),
         Stroke::new(1.0, white_a((15.0 * panel_mix) as u8)),
+        StrokeKind::Inside,
     );
     // `.login-panel-head` is absolutely positioned at `top:12 right:12` with
     // only 退出登录 + × visible (`> div { display:none }`, `index.css:8314`).
@@ -7728,7 +7712,7 @@ fn draw_login_graph(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState,
     let row_gap = 9.0;
     let block_h = 4.0 * row_h + 3.0 * row_gap;
     // `.login-details-open .login-node-graph { transform: translateY(-4px) }`
-    let graph_top = rect.top() + 31.0 - if s.login_drawer_open { 4.0 } else { 0.0 };
+    let graph_top = rect.top() + 33.0 - if s.login_drawer_open { 4.0 } else { 0.0 };
     let prov_cy = graph_top + block_h * 0.5;
     // `.login-node-graph::before`: 1px divider at `calc(50% + 8px)`, inset
     // 9px top/bottom, white .16 → accent .30 → white .12 at 58% opacity.
@@ -7756,7 +7740,7 @@ fn draw_login_graph(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState,
         rounded_gradient(painter, row, 13, |p| {
             let tx = ((p.x - row.left()) / row.width()).clamp(0.0, 1.0);
             let ty = ((p.y - row.top()) / row.height()).clamp(0.0, 1.0);
-            let v = (3.0 + 10.0 * (1.0 - tx) + 3.0 * (1.0 - ty)) * hv;
+            let v = (3.0 + 17.0 * (1.0 - tx).powi(2) + 3.0 * (1.0 - ty)) * hv;
             white_a(v.clamp(0.0, 255.0) as u8)
         });
         if selected {
@@ -7825,26 +7809,28 @@ fn draw_login_graph(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState,
         // `.login-provider-external-switch`: 56×22 track, 14px knob.
         let toggle = Rect::from_center_size(Pos2::new(row.right() - 14.0 - 28.0, row.center().y), Vec2::new(56.0, 22.0));
         let on = s.login_external[i];
+        // The whole switch sits at `opacity: .72` when off, so the track is
+        // barely lighter than the row and the knob reads ~rgb 123.
         painter.rect_filled(
             toggle,
             corner(11),
             if on {
                 Color32::from_rgba_unmultiplied(244, 210, 138, 71)
             } else {
-                Color32::from_rgba_unmultiplied(255, 255, 255, 16)
+                Color32::from_rgba_unmultiplied(255, 255, 255, 4)
             },
         );
         painter.rect_stroke(
             toggle,
             corner(11),
-            Stroke::new(1.0, if on { Color32::from_rgba_unmultiplied(244, 210, 138, 117) } else { white_a(33) }),
+            Stroke::new(1.0, if on { Color32::from_rgba_unmultiplied(244, 210, 138, 117) } else { white_a(24) }),
             StrokeKind::Inside,
         );
         let knob_x = if on { toggle.right() - 11.0 } else { toggle.left() + 11.0 };
         painter.circle_filled(
             Pos2::new(knob_x, toggle.center().y),
             7.0,
-            if on { Color32::from_rgb(255, 244, 207) } else { white_a(138) },
+            if on { Color32::from_rgb(255, 244, 207) } else { white_a(99) },
         );
         // `.login-provider-external-label`: left 18 / right 6, so the word
         // sits 34px in from the track edge on the off side.
@@ -7854,7 +7840,7 @@ fn draw_login_graph(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState,
             Pos2::new(label_x, toggle.center().y),
             "展示",
             9.0,
-            if on { Color32::from_rgba_unmultiplied(255, 244, 207, 235) } else { white_a(168) },
+            if on { Color32::from_rgba_unmultiplied(255, 244, 207, 235) } else { white_a(121) },
         );
         let toggle_resp = interact(ui, toggle, &format!("login-external-{i}"), Sense::click());
         if toggle_resp.clicked() {
@@ -7864,6 +7850,7 @@ fn draw_login_graph(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState,
         let port = Pos2::new(row.right() + 3.5, row.center().y);
         let port_hit = Rect::from_center_size(port, Vec2::splat(40.0));
         let port_resp = interact(ui, port_hit, &format!("login-port-{i}"), Sense::click());
+        radial_glow(painter, port, 14.0, white_a(if selected || port_resp.hovered() { 46 } else { 26 }));
         painter.circle_filled(port, 5.5, Color32::from_rgba_unmultiplied(9, 11, 16, 240));
         painter.circle_stroke(
             port,
@@ -8011,7 +7998,7 @@ fn draw_login_graph(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState,
         return;
     }
     // `.login-node-graph` bottom (4px graph padding) + 18px drawer margin.
-    let drawer_top = rect.top() + 264.0;
+    let drawer_top = rect.top() + 266.0;
     draw_login_drawer(ui, painter, s, rect, drawer_top);
 }
 

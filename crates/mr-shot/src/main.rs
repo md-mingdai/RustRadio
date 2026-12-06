@@ -256,16 +256,18 @@ async fn run() -> Result<()> {
             app.ui.fx_tab = 5;
         }
         "login" => {
-            // Node-graph login modal over the home dashboard (graph unlocked,
-            // no drawer yet — the resting state from `login-3.png`).
+            // Node-graph login modal over the visualizer (the resting state
+            // from `login-3.png`, player bar and starfield behind it).
             app.seed_demo_queue();
             app.force_main();
+            app.ui.home = false;
             app.ui.login_open = true;
             app.ui.login_status = "拖动接口到 MR 接入口后开始登录。".to_string();
         }
         "login-drawer" => {
             app.seed_demo_queue();
             app.force_main();
+            app.ui.home = false;
             app.ui.login_open = true;
             app.ui.login_drawer_open = true;
             app.ui.login_connected_providers[0] = true;
@@ -274,6 +276,7 @@ async fn run() -> Result<()> {
         "login-cookie" => {
             app.seed_demo_queue();
             app.force_main();
+            app.ui.home = false;
             app.ui.login_open = true;
             app.ui.login_drawer_open = true;
             app.ui.login_mode = 1;
