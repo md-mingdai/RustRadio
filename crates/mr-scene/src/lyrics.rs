@@ -169,11 +169,14 @@ pub struct LyricStage {
     draw_items: Vec<DrawItem>,
     view_proj: Mat4,
     last_now: f64,
-    /// Line index rendered last frame and when it changed: rows glide from
-    /// their previous slot instead of teleporting on every line advance.
+    /// Line index rendered last frame: rows ease from their previous slot
+    /// instead of teleporting on every line advance.
     last_current: usize,
     prev_current: usize,
-    switch_at: f64,
+    /// Per-row animated y / opacity (MR eases each row every frame).
+    row_y: Vec<f32>,
+    row_alpha: Vec<f32>,
+    rows_ready: bool,
 }
 
 impl LyricStage {
@@ -335,7 +338,9 @@ impl LyricStage {
             last_now: 0.0,
             last_current: 0,
             prev_current: 0,
-            switch_at: 0.0,
+            row_y: Vec::new(),
+            row_alpha: Vec::new(),
+            rows_ready: false,
         }
     }
 
@@ -611,6 +616,7 @@ impl LyricStage {
     /// Writes per-row uniforms for the current karaoke clock and camera.
     pub fn update(&mut self, queue: &wgpu::Queue, payload: &LyricPayload, view_proj: Mat4) {
         self.view_proj = view_proj;
+        let dt = ((payload.now - self.last_now) as f32).clamp(0.0, 0.12);
         self.last_now = payload.now;
         self.draw_items.clear();
         let stage_opacity = payload.opacity.clamp(0.0, 1.0);
@@ -622,13 +628,7 @@ impl LyricStage {
         if current != self.last_current {
             self.prev_current = self.last_current;
             self.last_current = current;
-            self.switch_at = now;
         }
-        let glide = if self.switch_at <= 0.0 {
-            1.0
-        } else {
-            smoothstep01((((now - self.switch_at) / 0.46).clamp(0.0, 1.0)) as f32)
-        };
         let beat = payload.beat_energy.clamp(0.0, 1.0);
         let (primary, glow) = self.palette;
         let slot = |i: usize, cur: usize| -> Option<(f32, f32, f32, f32)> {
@@ -644,31 +644,43 @@ impl LyricStage {
                 None
             }
         };
+        if self.row_y.len() != self.rows.len() {
+            self.row_y = vec![0.0; self.rows.len()];
+            self.row_alpha = vec![0.0; self.rows.len()];
+            self.rows_ready = false;
+        }
         for (i, row_gpu) in self.rows.iter().enumerate() {
-            let Some(new_slot) = slot(i, current) else {
-                continue;
-            };
-            // Slide from the slot this row held before the line changed; a
-            // row that was off-stage fades in from the direction of travel.
-            let (role, y, height, opacity): (f32, f32, f32, f32) = match slot(i, self.prev_current) {
-                Some(old_slot) if glide < 1.0 => (
-                    new_slot.0,
-                    old_slot.1 + (new_slot.1 - old_slot.1) * glide,
-                    new_slot.2,
-                    old_slot.3 + (new_slot.3 - old_slot.3) * glide,
-                ),
-                Some(_) => new_slot,
-                None if glide < 1.0 => {
-                    let dir = if current >= self.prev_current { -0.16 } else { 0.16 };
-                    (
-                        new_slot.0,
-                        new_slot.1 + dir * (1.0 - glide),
-                        new_slot.2,
-                        new_slot.3 * glide,
-                    )
+            let target = slot(i, current);
+            let (role, height, ty, ta): (f32, f32, f32, f32) = match target {
+                Some((role, y, h, o)) => (role, h, y, o),
+                None => {
+                    // Off-stage rows keep travelling outward while fading,
+                    // so a jump of several lines sweeps rather than pops.
+                    let above = i + 1 < current;
+                    (2.0, H_CONTEXT, if above { Y_PREV + 0.6 } else { Y_NEXT2 - 0.6 }, 0.0)
                 }
-                None => new_slot,
             };
+            if !self.rows_ready {
+                self.row_y[i] = ty;
+                self.row_alpha[i] = ta;
+            } else {
+                // MR eases every row toward its target each frame (frame-rate
+                // independent here); a row entering from off-stage starts a
+                // little beyond its slot along the direction of travel.
+                if self.row_alpha[i] < 0.02 && target.is_some() {
+                    let dir = if current >= self.prev_current { -0.28 } else { 0.28 };
+                    self.row_y[i] = ty + dir;
+                }
+                let rate = if target.is_some() && i == current { 11.0 } else { 8.0 };
+                let k = 1.0 - (-dt * rate).exp();
+                self.row_y[i] += (ty - self.row_y[i]) * k;
+                self.row_alpha[i] += (ta - self.row_alpha[i]) * k;
+            }
+            if self.row_alpha[i] < 0.01 {
+                continue;
+            }
+            let opacity = self.row_alpha[i];
+            let y = self.row_y[i];
             let progress = if role > 1.5 {
                 0.0
             } else {

@@ -1145,7 +1145,9 @@ pub fn draw(ui: &mut egui::Ui, s: &mut UiState) {
     if s.fx_open || fx_mix > 0.01 {
         draw_fx_panel(ui, &painter, s, full, fx_mix);
     }
-    if player_mix > 0.5 && s.lyric_timing_open {
+    if player_mix > 0.5 {
+        // Called every frame so the popover can fade *out* (the guard lives
+        // inside, on the animation).
         draw_lyric_timing_popover(ui, &painter, s, full);
     }
     shelf::draw(ui, &painter, &mut s.shelf, full);
@@ -1157,33 +1159,24 @@ pub fn draw(ui: &mut egui::Ui, s: &mut UiState) {
     if s.login_open || login_mix > 0.01 || login_mask > 0.01 {
         draw_login_modal(ui, &painter, s, full, login_mix, login_mask);
     }
-    if s.track_detail_open {
-        draw_track_detail_modal(ui, &painter, s, full);
-    }
-    if s.user_modal_open {
-        draw_user_modal(ui, &painter, s, full);
-    }
-    if s.update_modal_open {
-        draw_update_modal(ui, &painter, s, full);
-    }
-    if s.cover_crop_open {
-        draw_cover_crop_modal(ui, &painter, s, full);
-    }
-    if s.wallpaper_modal_open {
-        draw_wallpaper_modal(ui, &painter, s, full);
-    }
-    if s.collect_modal_open {
-        draw_collect_modal(ui, &painter, s, full);
-    }
-    if s.local_beat_modal_open {
-        draw_local_beat_modal(ui, &painter, s, full);
-    }
-    if s.custom_lyric_modal_open {
-        draw_custom_lyric_modal(ui, &painter, s, full);
-    }
-    if s.audio_output_modal_open {
-        draw_audio_output_modal(ui, &painter, s, full);
-    }
+    // Always called: the modal's own animation owns the fade in/out.
+    draw_track_detail_modal(ui, &painter, s, full);
+    // Always called: the modal's own animation owns the fade in/out.
+    draw_user_modal(ui, &painter, s, full);
+    // Always called: the modal's own animation owns the fade in/out.
+    draw_update_modal(ui, &painter, s, full);
+    // Always called: the modal's own animation owns the fade in/out.
+    draw_cover_crop_modal(ui, &painter, s, full);
+    // Always called: the modal's own animation owns the fade in/out.
+    draw_wallpaper_modal(ui, &painter, s, full);
+    // Always called: the modal's own animation owns the fade in/out.
+    draw_collect_modal(ui, &painter, s, full);
+    // Always called: the modal's own animation owns the fade in/out.
+    draw_local_beat_modal(ui, &painter, s, full);
+    // Always called: the modal's own animation owns the fade in/out.
+    draw_custom_lyric_modal(ui, &painter, s, full);
+    // Always called: the modal's own animation owns the fade in/out.
+    draw_audio_output_modal(ui, &painter, s, full);
 
     tick_pulses(s, &painter);
     draw_thumb(ui, &painter, s, full);
@@ -3656,7 +3649,11 @@ fn draw_home_hero(
         );
         if resp.clicked() {
             match idx {
-                0 => s.quote_index = (s.quote_index + 1) % QUOTES.len(),
+                0 => {
+                    // 换一条 must leave a live hot-comment quote behind.
+                    s.quote = None;
+                    s.quote_index = (s.quote_index + 1) % QUOTES.len();
+                }
                 1 => s.toast("背景视频将在后续版本接入"),
                 _ => {
                     s.home = false;
@@ -4158,10 +4155,11 @@ fn draw_entry_card(
         FontId::proportional(18.0),
         Color32::from_rgba_unmultiplied(255, 255, 255, 247),
     );
-    // `.home-ranking-entry-sub`: 10.5px / `.48`, margin-top 5.
+    // `.home-ranking-entry-sub`: 10.5px / `.48`, margin-top 5. Anchored far
+    // enough below the 18px title that the two never overlap.
     text_l(
         painter,
-        Pos2::new(px, rect.top() + 55.0),
+        Pos2::new(px, rect.top() + 62.0),
         truncate(sub, rect.width() - 36.0 - 100.0, 10.5),
         10.5,
         white_a(122),

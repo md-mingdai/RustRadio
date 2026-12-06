@@ -1246,7 +1246,14 @@ impl Netease {
             let v = self
                 .weapi_post(
                     "/api/user/playlist",
-                    json!({ "uid": uid, "limit": 100, "offset": 0, "csrf_token": csrf }),
+                    json!({
+                        "uid": uid,
+                        "limit": 100,
+                        "offset": 0,
+                        "includeVideo": true,
+                        "withCurrentUser": true,
+                        "csrf_token": csrf
+                    }),
                     &[],
                 )
                 .await?;
@@ -1273,7 +1280,9 @@ impl Netease {
                 });
             }
         }
-        if out.is_empty() {
+        // The recommendation block is a *guest* shelf; a signed-in account
+        // must never be shown it as "我的歌单".
+        if out.is_empty() && !self.cookie_jar.contains_key("MUSIC_U") {
             // Public fallback (original guest shelf shows recommendation lists).
             let v = self
                 .weapi_post(

@@ -109,6 +109,9 @@ pub struct AppCore {
     /// The engine was paused by a progress-bar drag and should resume on
     /// release (original `progressDragState.resumeAfterSeek`).
     seek_resume: bool,
+    /// The shell auto-hid the cursor (2.5s idle); the scene must drop the
+    /// pointer dent while it is hidden.
+    pointer_hidden: bool,
     /// The end-of-track advance already fired for the current track.
     end_handled: bool,
     /// Wall clock at which the first-run visual guide may auto-open.
@@ -282,6 +285,7 @@ impl AppCore {
             pending_track: None,
             cover_requested: std::collections::HashSet::new(),
             seek_resume: false,
+            pointer_hidden: false,
             end_handled: false,
             guide_auto_at: None,
             search_provider_tracks: Vec::new(),
@@ -555,6 +559,7 @@ impl AppCore {
         // The switch transaction is complete: the bar may show the new
         // metadata and the resolution notice can go.
         self.pending_track = None;
+        self.ui.track_loading = false;
         self.ui.switch_ghost = None;
         self.ui.clear_op_toast();
         // A new track starts: the previous track's trial notice no longer
@@ -1156,7 +1161,7 @@ impl AppCore {
                 // `particleLocalPointFromNdc`): the pointer drives it while it
                 // is over the canvas, and also mid-drag (the original keeps
                 // `mouseActive` alive while `orbit.rotating`).
-                pointer_ndc: if !over_ui || self.orbit_rotating {
+                pointer_ndc: if (!over_ui || self.orbit_rotating) && !self.pointer_hidden {
                     ui.input(|i| i.pointer.hover_pos()).map(|p| {
                         let r = full;
                         [
@@ -1360,6 +1365,7 @@ impl AppCore {
                             .map(|e| e.has_track() && e.is_playing())
                             .unwrap_or(false)
                     {
+                        self.ui.track_loading = false;
                         self.begin_cuefield(track, bytes, cover);
                         continue;
                     }
@@ -1433,6 +1439,15 @@ impl AppCore {
                     tracing::info!("next track prefetched for cuefield");
                 }
                 mr_providers::ProviderEvent::Playlists(list) => {
+                    if list.is_empty() && self.ui.login_ok {
+                        // Signed in but the account list came back empty:
+                        // drop the guest recommendation rows instead of
+                        // presenting them as the user's playlists.
+                        self.ui.shelf.playlists.clear();
+                        self.ui.shelf.tracks.clear();
+                        self.ui.shelf.detail = None;
+                        self.ui.shelf.detail_id = None;
+                    }
                     if !list.is_empty() {
                         self.ui.shelf.playlists = list
                             .into_iter()
@@ -3088,6 +3103,7 @@ impl eframe::App for EframeApp {
                 self.core.persist_now();
             }
         }
+        self.core.pointer_hidden = self.cursor_hidden;
         self.core.ui(ui);
         self.tick_cursor_auto_hide(ui.ctx());
         // Feed the client rect to the persistence layer and flush settings at

@@ -650,8 +650,10 @@ fn vs_main(vin: VsIn, @builtin(vertex_index) vi: u32) -> VsOut {
     if (g.mouse_active > 0.5 && g.preset < 0.5) {
         let md = length(vec2<f32>(pos.x, pos.y) - g.mouse_xy);
         if (md < 1.0) {
+            // The reference reads as a dent: particles recede away from the
+            // camera under the pointer (our eye sits at +z, so -z is away).
             let push = (1.0 - md) * (1.0 - md);
-            pos = vec3<f32>(pos.x, pos.y, pos.z + push * 0.55);
+            pos = vec3<f32>(pos.x, pos.y, pos.z - push * 0.55);
         }
     }
     if (g.hand_active > 0.01) {
