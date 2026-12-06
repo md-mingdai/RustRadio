@@ -7575,10 +7575,8 @@ fn draw_login_modal(
     // max-width: min(720px,…); padding: 24px 30px 26px; radius 24 }`.
     let content_w: f32 = 610.0;
     let panel_w = content_w.min(full.width() - 44.0);
-    // `.dual-login-modal` is content-sized: the graph is 4×46 + 3×9 + 22
-    // top offset ≈ 233px, plus 24px padding top/bottom → ~280px; the drawer
-    // adds ~180px when open (`index.css:7676-7687`, `8920-8970`).
-    // Resting: 24 + 10 + 211 + 4 + 26 = 275px → measured 272.
+    // `.dual-login-modal` is content-sized (`index.css:7676-7687`,
+    // `8920-8970`). Resting: 24 + 10 + 211 + 4 + 26 = 275px → measured 272.
     // Drawer (`#login-auth-drawer.show`): 14 padding + a 156px QR row + 14 +
     // a 30px action row + 14 = 228; the manual-cookie panel adds a 137px
     // panel + 8px gap → 373. Card = 24 (pad) + 225 (graph) + 18 (margin) +
@@ -7936,14 +7934,22 @@ fn draw_login_graph(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState,
     painter.rect_filled(orb, corner(10), white_a(36));
     text_c_bold(painter, orb.center(), "MR", 10.0, white_a(245));
     text_l_bold(painter, Pos2::new(hub.left() + 60.0, hub.top() + 20.0), "MR", 13.0, white_a(235));
+    // `.login-node-copy small` copy (`03-login-modal-flows.js:473`).
+    let connected_n = s.login_connected_providers.iter().filter(|v| **v).count();
     let hub_sub = if s.login_connected_providers[s.login_provider.min(3)] {
-        format!("{} 已接入", names[s.login_provider.min(3)])
+        format!("{} 已接入 / 共 {} 个接口", names[s.login_provider.min(3)], connected_n)
     } else if any_connected {
-        "拖入当前接口可继续添加".to_string()
+        format!("已接入 {connected_n} 个接口，拖入当前接口可继续添加")
     } else {
         "把左侧接口拖入这里".to_string()
     };
-    text_l(painter, Pos2::new(hub.left() + 60.0, hub.top() + 32.0), hub_sub, 9.5, white_a(107));
+    text_l(
+        painter,
+        Pos2::new(hub.left() + 60.0, hub.top() + 32.0),
+        truncate(&hub_sub, 94.0, 9.5),
+        9.5,
+        white_a(107),
+    );
     // `.login-mode-nodes`: two 32px nodes with 22px logo, 8px gap.
     let modes = ["扫码", "Cookie"];
     let mode_logos = ["QR", "CK"];
