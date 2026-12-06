@@ -7625,11 +7625,14 @@ fn draw_login_modal(
         rect.width() * 0.26,
         Color32::from_rgba_unmultiplied(255, 255, 255, a(10.0)),
     );
+    // The 78%/62% accent pool is only visible through the translucent hub
+    // (~+10 around x 1010, y 470), but the card corner stays at rgb 3, so the
+    // pool is much smaller than the CSS farthest-corner 38%.
     radial_glow(
         &glow,
         Pos2::new(rect.left() + rect.width() * 0.78, rect.top() + rect.height() * 0.62),
-        rect.width() * 0.32,
-        Color32::from_rgba_unmultiplied(255, 255, 255, a(10.0)),
+        rect.width() * 0.13,
+        Color32::from_rgba_unmultiplied(255, 255, 255, a(18.0)),
     );
     // Border `.060` + inner top rim.
     // `border-color: rgba(255,255,255,.060)` plus `inset 0 1px 0 rgba(…,.060)`:
