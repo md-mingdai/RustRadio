@@ -7586,6 +7586,17 @@ fn draw_login_modal(
     // reference: ~rgb 38 at the top-left, ~25 at the top-right, ~2 at the
     // dark bottom-right corner (the blurred home scene shows through).
     let a = |v: f32| (v * panel_mix) as u8;
+    // `box-shadow: 0 26px 84px rgba(0,0,0,.40)`: stacked rounded fills
+    // behind the card, fading out to ~26px.
+    for i in (1..=12).rev() {
+        let t = i as f32 / 12.0;
+        let grow = 2.0 + 26.0 * t;
+        painter.rect_filled(
+            rect.expand(grow),
+            corner((24.0 + grow) as u8),
+            Color32::from_rgba_unmultiplied(0, 0, 0, (14.0 * (1.0 - t) * panel_mix) as u8),
+        );
+    }
     rounded_gradient(painter, rect, 24, |p| {
         let tx = ((p.x - rect.left()) / rect.width()).clamp(0.0, 1.0);
         let ty = ((p.y - rect.top()) / rect.height()).clamp(0.0, 1.0);
