@@ -7632,8 +7632,15 @@ fn draw_login_modal(
         Color32::from_rgba_unmultiplied(255, 255, 255, a(3.0)),
     );
     // Border `.060` + inner top rim.
-    // `border-color: rgba(255,255,255,.060)`; the sampled top edge is only
-    // a single faint rim, so no extra highlight line.
+    // `border-color: rgba(255,255,255,.060)` plus `inset 0 1px 0 rgba(…,.060)`:
+    // the sampled top edge reads rgb 73 against the card's 33.
+    painter.line_segment(
+        [
+            Pos2::new(rect.left() + 22.0, rect.top() + 0.5),
+            Pos2::new(rect.right() - 22.0, rect.top() + 0.5),
+        ],
+        Stroke::new(1.0, white_a((26.0 * panel_mix) as u8)),
+    );
     painter.rect_stroke(
         rect,
         corner(24),
@@ -7751,7 +7758,7 @@ fn draw_login_graph(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState,
         rounded_gradient(painter, row, 13, |p| {
             let tx = ((p.x - row.left()) / row.width()).clamp(0.0, 1.0);
             let ty = ((p.y - row.top()) / row.height()).clamp(0.0, 1.0);
-            let v = (3.0 + 17.0 * (1.0 - tx).powi(2) + 3.0 * (1.0 - ty)) * hv;
+            let v = (2.0 + 11.0 * (1.0 - tx).powi(2) + 3.0 * (1.0 - ty)) * hv;
             white_a(v.clamp(0.0, 255.0) as u8)
         });
         if selected {
@@ -7868,7 +7875,7 @@ fn draw_login_graph(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState,
             5.5,
             Stroke::new(1.0, white_a(if selected || port_resp.hovered() { 224 } else { 92 })),
         );
-        painter.circle_filled(port, 2.0, white_a(209));
+        painter.circle_filled(port, 2.0, white_a(190));
         ports[i] = port;
         if resp.hovered() || port_resp.hovered() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
