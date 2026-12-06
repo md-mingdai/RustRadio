@@ -7631,8 +7631,8 @@ fn draw_login_modal(
     radial_glow(
         &glow,
         Pos2::new(rect.left() + rect.width() * 0.78, rect.top() + rect.height() * 0.62),
-        rect.width() * 0.13,
-        Color32::from_rgba_unmultiplied(255, 255, 255, a(18.0)),
+        rect.width() * 0.15,
+        Color32::from_rgba_unmultiplied(255, 255, 255, a(22.0)),
     );
     // Border `.060` + inner top rim.
     // `border-color: rgba(255,255,255,.060)` plus `inset 0 1px 0 rgba(…,.060)`:
@@ -7867,7 +7867,7 @@ fn draw_login_graph(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState,
             Pos2::new(label_x, toggle.center().y),
             "展示",
             9.0,
-            if on { Color32::from_rgba_unmultiplied(255, 244, 207, 235) } else { white_a(88) },
+            if on { Color32::from_rgba_unmultiplied(255, 244, 207, 235) } else { white_a(72) },
         );
         let toggle_resp = interact(ui, toggle, &format!("login-external-{i}"), Sense::click());
         if toggle_resp.clicked() {
