@@ -7450,9 +7450,9 @@ fn draw_login_modal(
     // `.dual-login-modal` is content-sized: the graph is 4×46 + 3×9 + 22
     // top offset ≈ 233px, plus 24px padding top/bottom → ~280px; the drawer
     // adds ~180px when open (`index.css:7676-7687`, `8920-8970`).
-    // Resting: 4×46 rows + 3×9 gaps (211) + 2×25 padding ≈ 261px, matching
-    // the original card height.
-    let panel_h: f32 = (if s.login_drawer_open { 470.0f32 } else { 261.0 })
+    // Resting: 4×46 rows + 3×9 gaps (211) + 2×25 padding ≈ 261px. With the
+    // drawer: 24 + 211 + 18 + 222 + 26 ≈ 501px (`index.css:7676`, `8920`).
+    let panel_h: f32 = (if s.login_drawer_open { 505.0f32 } else { 261.0 })
         .min(full.height() - 42.0);
     let rect = Rect::from_center_size(
         full.center() + Vec2::new(0.0, 26.0 * (1.0 - panel_mix)),
@@ -7541,7 +7541,7 @@ fn draw_login_graph(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState,
     let row_h = 46.0;
     let row_gap = 9.0;
     let block_h = 4.0 * row_h + 3.0 * row_gap;
-    let graph_top = rect.top() + (rect.height() - block_h) * 0.5;
+    let graph_top = rect.top() + 25.0;
     let prov_cy = graph_top + block_h * 0.5;
 
     let names = ["网易云", "QQ 音乐", "酷狗音乐", "汽水音乐"];
@@ -7603,11 +7603,19 @@ fn draw_login_graph(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState,
         painter.rect_filled(logo, corner(10), white_a(36));
         painter.rect_stroke(logo, corner(10), Stroke::new(1.0, white_a(20)), StrokeKind::Inside);
         text_c(painter, logo.center(), logos[i], 10.0, white_a(235));
-        text_l(painter, Pos2::new(logo.right() + 8.0, row.center().y), names[i], 13.0, white_a(235));
+        let name_w = if connected { 60.0 } else { 90.0 };
+        text_l(
+            painter,
+            Pos2::new(logo.right() + 8.0, row.center().y),
+            truncate(names[i], name_w, 13.0),
+            13.0,
+            white_a(235),
+        );
         // `.login-provider-state-badge` (only once connected): champagne pill.
         if connected {
+            // grid column 4: `auto`, right before the 56px switch column.
             let badge = Rect::from_min_size(
-                Pos2::new(row.right() - 156.0, row.center().y - 7.5),
+                Pos2::new(row.right() - 56.0 - 8.0 - 34.0, row.center().y - 7.5),
                 Vec2::new(34.0, 15.0),
             );
             painter.rect_filled(badge, corner(3), Color32::from_rgb(244, 210, 138));
@@ -7778,7 +7786,7 @@ fn draw_login_drawer(
 ) {
     let drawer = Rect::from_min_size(
         Pos2::new(rect.left() + 16.0, top),
-        Vec2::new(rect.width() - 32.0, (rect.bottom() - top - 12.0).max(120.0)),
+        Vec2::new(rect.width() - 32.0, (rect.bottom() - top - 20.0).max(200.0)),
     );
     painter.rect_filled(drawer, corner(15), white_a(7));
     painter.rect_stroke(drawer, corner(15), Stroke::new(1.0, white_a(19)), StrokeKind::Inside);
