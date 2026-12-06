@@ -5242,7 +5242,7 @@ fn draw_player(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, full
         // Slim scrollbar when the queue overflows.
         if max_scroll > 0.5 {
             let track = Rect::from_min_size(
-                Pos2::new(list.right() - 44.0 - 2.0, list.top() + 2.0),
+                Pos2::new(list.right() - 3.0, list.top() + 2.0),
                 Vec2::new(3.0, list.height() - 4.0),
             );
             p.rect_filled(track, corner(2), white_a(14));
