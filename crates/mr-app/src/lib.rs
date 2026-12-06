@@ -1467,6 +1467,7 @@ impl AppCore {
                                 .map(|p| p.id == id)
                                 .unwrap_or(false));
                     if opened {
+                        self.ui.shelf.detail_error = tracks.is_empty();
                         self.ui.shelf.tracks = tracks
                             .iter()
                             .map(|t| crate::shelf::ShelfTrack {

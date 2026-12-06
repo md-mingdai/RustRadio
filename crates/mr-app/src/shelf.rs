@@ -120,6 +120,8 @@ pub struct ShelfState {
     /// NetEase id of the opened playlist; the song response matches on this
     /// rather than on the row index (a refreshed list can reorder rows).
     pub detail_id: Option<String>,
+    /// The song fetch for the opened sheet came back empty.
+    pub detail_error: bool,
     pub layout: ShelfLayout,
     pub playlists: Vec<ShelfPlaylist>,
     /// Demo "试听" transport inside the detail panel.
@@ -170,6 +172,7 @@ impl ShelfState {
             center: 0.0,
             detail: None,
             detail_id: None,
+            detail_error: false,
             layout: ShelfLayout::Side,
             playlists: demo_playlists(),
             preview_playing: false,
@@ -328,6 +331,7 @@ pub fn draw(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut ShelfState, full
     if !s.open {
         s.detail = None;
         s.detail_id = None;
+        s.detail_error = false;
         if s.open_anim.value() < 0.01 {
             return;
         }
@@ -513,6 +517,7 @@ pub fn draw(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut ShelfState, full
                 // Real playlist: ask the shell to fetch its songs.
                 s.tracks.clear();
                 s.detail_id = None;
+                s.detail_error = false;
                 if let Some(pl) = s.playlists.get(idx) {
                     if !pl.id.is_empty() {
                         s.detail_id = Some(pl.id.clone());
@@ -749,6 +754,7 @@ fn draw_detail(
     if close_resp.clicked() {
         s.detail = None;
         s.detail_id = None;
+        s.detail_error = false;
     }
     text_l(
         painter,
@@ -981,7 +987,9 @@ fn draw_detail(
         text_c(
             painter,
             Pos2::new(rect.center().x, play.bottom() + 46.0),
-            if s.detail_id.is_some() {
+            if s.detail_error {
+                "歌单加载失败"
+            } else if s.detail_id.is_some() {
                 "正在加载歌单…"
             } else {
                 "暂无歌曲"
