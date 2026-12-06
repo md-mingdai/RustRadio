@@ -2072,6 +2072,11 @@ impl AppCore {
             self.ui.account_avatar = None;
             self.ui.account_vip = false;
             self.ui.accounts.clear();
+            // Account-scoped library rows must not survive the sign-out.
+            self.ui.shelf.playlists.clear();
+            self.ui.shelf.tracks.clear();
+            self.ui.shelf.detail = None;
+            self.shelf_tracks_provider.clear();
             self.ui.login_open = false;
             self.ui.qr_texture = None;
             self.ui.toast("已退出登录");
