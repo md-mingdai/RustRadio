@@ -748,6 +748,8 @@ impl LyricStage {
             queue.write_buffer(&row_gpu.uniform, 0, bytemuck::bytes_of(&u));
             self.draw_items.push(DrawItem { index: i, role, });
         }
+        // The first pass seeds every slot; later frames ease toward it.
+        self.rows_ready = true;
     }
 
     /// Draws the prepared rows. Call inside the main scene pass after the
