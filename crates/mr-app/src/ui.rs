@@ -7926,7 +7926,7 @@ fn draw_login_graph(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState,
     rounded_gradient(painter, hub, 12, |p| {
         let ty = ((p.y - hub.top()) / hub.height()).clamp(0.0, 1.0);
         let tx = ((p.x - hub.left()) / hub.width()).clamp(0.0, 1.0);
-        white_a((7.0 - 4.0 * ty + 1.0 * tx).clamp(0.0, 255.0) as u8)
+        white_a((9.5 - 7.5 * ty + 1.5 * tx).clamp(0.0, 255.0) as u8)
     });
     painter.rect_stroke(hub, corner(12), Stroke::new(1.0, white_a(26)), StrokeKind::Inside);
     // `.flow-port.in { left: -6px }` — 11px ring straddling the hub edge.
