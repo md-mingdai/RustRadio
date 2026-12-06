@@ -1266,18 +1266,8 @@ pub fn draw(ui: &mut egui::Ui, s: &mut UiState) {
             s.playlist_open = true;
             s.playlist_rows_at = s.now;
         }
-        if panel_open
-            && !s.playlist_pinned
-            && s.playlist_peek_leave_at > 0.0
-            && s.now > s.playlist_peek_leave_at
-            && !in_panel
-            && !in_bridge
-            && !in_trigger
-        {
-            s.playlist_open = false;
-            s.playlist_peek_enter_at = 0.0;
-            s.playlist_peek_leave_at = 0.0;
-        }
+        // The panel stays open once summoned; it closes on an outside click,
+        // Escape or the close button — not because the pointer left.
     } else {
         s.playlist_peek_enter_at = 0.0;
         s.playlist_peek_leave_at = 0.0;
@@ -5800,7 +5790,7 @@ fn draw_playlist_panel(
         Stroke::new(1.0, white_a((56.0 * mix) as u8)),
     );
     text_l(painter, Pos2::new(rect.left() + 18.0, rect.top() + 26.0), "歌单 / 队列", 14.0, ink());
-    text_l(painter, Pos2::new(rect.left() + 18.0, rect.top() + 46.0), "QUEUE · 鼠标移开自动隐藏", 9.0, white_a(122));
+    text_l(painter, Pos2::new(rect.left() + 18.0, rect.top() + 46.0), "QUEUE · 点击面板外关闭", 9.0, white_a(122));
     // `#playlist-pin-btn` (30×30) + `随机` in `.queue-head-act` gap 6.
     let shuffle = Rect::from_min_size(Pos2::new(rect.right() - 18.0 - 58.0, rect.top() + 16.0), Vec2::new(58.0, 24.0));
     let pin = Rect::from_min_size(Pos2::new(shuffle.left() - 36.0, rect.top() + 13.0), Vec2::new(30.0, 30.0));
