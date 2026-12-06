@@ -8073,8 +8073,11 @@ fn draw_login_drawer(
         Stroke::new(1.0, Color32::from_rgba_unmultiplied(244, 210, 138, 46)),
         StrokeKind::Inside,
     );
-    match (s.login_provider, &s.qr_texture) {
-        (0, Some(tex)) => {
+    // `.qr-shell.web-login-preview`: QQ/KG always show the official-window
+    // card, NetEase once the manual cookie panel opens.
+    let preview = s.login_provider != 0 || s.login_mode == 1;
+    match (preview, &s.qr_texture) {
+        (false, Some(tex)) => {
             painter.image(
                 tex.id(),
                 qr.shrink(10.0),
@@ -8082,7 +8085,7 @@ fn draw_login_drawer(
                 Color32::WHITE,
             );
         }
-        (0, None) => {
+        (false, None) => {
             text_c(painter, qr.center(), "二维码加载中…", 11.0, Color32::from_rgb(40, 44, 50));
         }
         _ => {
@@ -8092,7 +8095,7 @@ fn draw_login_drawer(
             text_c(
                 painter,
                 qr.center() + Vec2::new(0.0, -10.0),
-                ["", "QQ", "KG", "QS"][s.login_provider.min(3)],
+                ["NE", "QQ", "KG", "QS"][s.login_provider.min(3)],
                 18.0,
                 Color32::from_rgba_unmultiplied(243, 255, 209, 224),
             );
@@ -8134,17 +8137,12 @@ fn draw_login_drawer(
         ui.put(edit_rect, edit);
         // `.qq-cookie-actions`: note on the left, 保存 Cookie on the right.
         let note_y = input.bottom() + 9.0 + 13.0;
-        text_l(
-            painter,
-            Pos2::new(panel.left() + 12.0, note_y),
-            match s.login_provider.min(3) {
-                1 => "从 y.qq.com 的登录会话导入。",
-                2 => "从 kugou.com 的登录会话导入。",
-                _ => "从 music.163.com 的登录会话导入。",
-            },
-            10.0,
-            white_a(92),
-        );
+        let note = match s.login_provider.min(3) {
+            1 => "从 y.qq.com 的登录会话导入。",
+            2 => "从 kugou.com 的登录会话导入。",
+            _ => "从 music.163.com 的登录会话导入。",
+        };
+        text_l(painter, Pos2::new(panel.left() + 12.0, note_y), truncate(note, 62.0, 10.0), 10.0, white_a(92));
         let save = Rect::from_min_size(
             Pos2::new(panel.right() - 12.0 - 72.0, note_y - 13.0),
             Vec2::new(72.0, 26.0),
