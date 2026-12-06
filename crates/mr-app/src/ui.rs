@@ -7629,7 +7629,7 @@ fn draw_login_modal(
         &glow,
         Pos2::new(rect.left() + rect.width() * 0.78, rect.top() + rect.height() * 0.62),
         rect.width() * 0.32,
-        Color32::from_rgba_unmultiplied(255, 255, 255, a(3.0)),
+        Color32::from_rgba_unmultiplied(255, 255, 255, a(10.0)),
     );
     // Border `.060` + inner top rim.
     // `border-color: rgba(255,255,255,.060)` plus `inset 0 1px 0 rgba(…,.060)`:
