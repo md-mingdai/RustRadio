@@ -1748,6 +1748,77 @@ fn gradient_rect_h(painter: &egui::Painter, rect: Rect, left: Color32, right: Co
     painter.add(egui::Shape::mesh(mesh));
 }
 
+/// Seam-free 2D gradient over a rounded rect: a triangle fan whose vertex
+/// colours come from `f`. Linear gradients interpolate exactly in the shader,
+/// and unlike a 4-vertex mesh the corners stay rounded.
+fn rounded_gradient(painter: &egui::Painter, rect: Rect, radius: u8, f: impl Fn(Pos2) -> Color32) {
+    if rect.width() <= 2.0 || rect.height() <= 2.0 {
+        painter.rect_filled(rect, corner(radius), f(rect.center()));
+        return;
+    }
+    let r = (radius as f32)
+        .min(rect.width() * 0.5)
+        .min(rect.height() * 0.5);
+    let mut mesh = egui::Mesh::default();
+    let mut idx: Vec<u32> = Vec::new();
+    let push = |mesh: &mut egui::Mesh, pos: Pos2| {
+        mesh.vertices.push(egui::epaint::Vertex {
+            pos,
+            uv: egui::epaint::WHITE_UV,
+            color: f(pos),
+        });
+        (mesh.vertices.len() - 1) as u32
+    };
+    let center = push(&mut mesh, rect.center());
+    let arcs = [
+        (Pos2::new(rect.left() + r, rect.top() + r), std::f32::consts::PI, 1.5 * std::f32::consts::PI),
+        (Pos2::new(rect.right() - r, rect.top() + r), 1.5 * std::f32::consts::PI, 2.0 * std::f32::consts::PI),
+        (Pos2::new(rect.right() - r, rect.bottom() - r), 0.0, 0.5 * std::f32::consts::PI),
+        (Pos2::new(rect.left() + r, rect.bottom() - r), 0.5 * std::f32::consts::PI, std::f32::consts::PI),
+    ];
+    for (c, a0, a1) in arcs {
+        for i in 0..=6 {
+            let a = a0 + (a1 - a0) * i as f32 / 6.0;
+            idx.push(push(&mut mesh, Pos2::new(c.x + a.cos() * r, c.y + a.sin() * r)));
+        }
+    }
+    for w in idx.windows(2) {
+        mesh.add_triangle(center, w[0], w[1]);
+    }
+    if let (Some(first), Some(last)) = (idx.first(), idx.last()) {
+        mesh.add_triangle(center, *last, *first);
+    }
+    painter.add(egui::Shape::mesh(mesh));
+}
+
+/// Soft radial highlight (`radial-gradient(circle, c, transparent)`): a
+/// 48-segment fan fading linearly from `color` at `center` to transparent.
+fn radial_glow(painter: &egui::Painter, center: Pos2, radius: f32, color: Color32) {
+    if radius <= 1.0 || color.a() == 0 {
+        return;
+    }
+    let n = 48usize;
+    let mut mesh = egui::Mesh::default();
+    mesh.vertices.push(egui::epaint::Vertex {
+        pos: center,
+        uv: egui::epaint::WHITE_UV,
+        color,
+    });
+    let edge = Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 0);
+    for i in 0..=n {
+        let a = i as f32 / n as f32 * std::f32::consts::TAU;
+        mesh.vertices.push(egui::epaint::Vertex {
+            pos: center + Vec2::new(a.cos(), a.sin()) * radius,
+            uv: egui::epaint::WHITE_UV,
+            color: edge,
+        });
+    }
+    for i in 1..=n as u32 {
+        mesh.add_triangle(0, i, i + 1);
+    }
+    painter.add(egui::Shape::mesh(mesh));
+}
+
 /// Paints `linear-gradient(135deg, c0, c1, c2)` over a rounded rect as a
 /// triangle fan with per-vertex colours (egui has no gradient fill and a
 /// plain clipped band stack would square off the corners).
@@ -7487,14 +7558,14 @@ fn draw_login_modal(
     let scale = 0.965 + 0.035 * panel_mix;
     // `.dual-login-modal { width: fit-content; min-width: min(610px,…);
     // max-width: min(720px,…); padding: 24px 30px 26px; radius 24 }`.
-    let content_w: f32 = 620.0;
+    let content_w: f32 = 610.0;
     let panel_w = content_w.min(full.width() - 44.0);
     // `.dual-login-modal` is content-sized: the graph is 4×46 + 3×9 + 22
     // top offset ≈ 233px, plus 24px padding top/bottom → ~280px; the drawer
     // adds ~180px when open (`index.css:7676-7687`, `8920-8970`).
-    // Resting: 4×46 rows + 3×9 gaps (211) + 2×25 padding ≈ 261px. With the
+    // Resting: 24 + 10 + 211 + 4 + 26 = 275px → measured 272. With the
     // drawer: 24 + 211 + 18 + 222 + 26 ≈ 501px (`index.css:7676`, `8920`).
-    let panel_h: f32 = (if s.login_drawer_open { 505.0f32 } else { 261.0 })
+    let panel_h: f32 = (if s.login_drawer_open { 501.0f32 } else { 272.0 })
         .min(full.height() - 42.0);
     let rect = Rect::from_center_size(
         full.center() + Vec2::new(0.0, 26.0 * (1.0 - panel_mix)),
@@ -7510,34 +7581,37 @@ fn draw_login_modal(
     // near-opaque so it reads as a solid card.
     // `.dual-login-modal` background: `radial(circle at 18% 10%, white .09)
     // + radial(78% 62%, accent .055) + rgba(6,7,10,.34)` over blur(28).
-    // With nothing to blur the card reads as a soft 160° slate gradient
-    // (~rgb 41 at the top, ~10 at the bottom).
+    // With nothing to blur the card reads as a slate card measured off the
+    // reference: ~rgb 38 at the top-left, ~25 at the top-right, ~2 at the
+    // dark bottom-right corner (the blurred home scene shows through).
     let a = |v: f32| (v * panel_mix) as u8;
-    // Rounded base so the corners stay clipped, then a seam-free gradient.
-    painter.rect_filled(rect, corner(24), Color32::from_rgba_unmultiplied(24, 25, 27, a(247.0)));
-    gradient_rect(
-        painter,
-        rect,
-        Color32::from_rgba_unmultiplied(40, 41, 42, a(247.0)),
-        Color32::from_rgba_unmultiplied(10, 11, 13, a(247.0)),
-    );
+    rounded_gradient(painter, rect, 24, |p| {
+        let tx = ((p.x - rect.left()) / rect.width()).clamp(0.0, 1.0);
+        let ty = ((p.y - rect.top()) / rect.height()).clamp(0.0, 1.0);
+        let base = 3.0 + 24.0 * (1.0 - ty);
+        let lift = 11.0 * (1.0 - tx) * (1.0 - 0.35 * ty);
+        let v = (base + lift).clamp(0.0, 255.0);
+        Color32::from_rgba_unmultiplied(
+            v as u8,
+            (v + 0.5) as u8,
+            (v + 1.5) as u8,
+            a(247.0),
+        )
+    });
     // Radial highlight at 18% 10% (white .09) and accent at 78% 62%.
-    for i in 0..12 {
-        let t = i as f32 / 11.0;
-        painter.circle_filled(
-            Pos2::new(rect.left() + rect.width() * 0.18, rect.top() + rect.height() * 0.10),
-            rect.width() * 0.30 * (1.0 - t),
-            Color32::from_rgba_unmultiplied(255, 255, 255, (2.2 * (1.0 - t) * panel_mix) as u8),
-        );
-    }
-    for i in 0..10 {
-        let t = i as f32 / 9.0;
-        painter.circle_filled(
-            Pos2::new(rect.left() + rect.width() * 0.78, rect.top() + rect.height() * 0.62),
-            rect.width() * 0.22 * (1.0 - t),
-            Color32::from_rgba_unmultiplied(255, 255, 255, (1.2 * (1.0 - t) * panel_mix) as u8),
-        );
-    }
+    let glow = painter.with_clip_rect(rect.shrink(8.0));
+    radial_glow(
+        &glow,
+        Pos2::new(rect.left() + rect.width() * 0.18, rect.top() + rect.height() * 0.10),
+        rect.width() * 0.26,
+        Color32::from_rgba_unmultiplied(255, 255, 255, a(13.0)),
+    );
+    radial_glow(
+        &glow,
+        Pos2::new(rect.left() + rect.width() * 0.78, rect.top() + rect.height() * 0.62),
+        rect.width() * 0.32,
+        Color32::from_rgba_unmultiplied(255, 255, 255, a(8.0)),
+    );
     // Border `.060` + inner top rim.
     painter.rect_stroke(rect, corner(24), Stroke::new(1.0, white_a((15.0 * panel_mix) as u8)), StrokeKind::Inside);
     painter.line_segment(
@@ -7600,13 +7674,23 @@ fn draw_login_graph(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState,
     let hub_w = 168.0f32;
     let gap = 112.0f32;
     let total = prov_w + gap + hub_w;
-    let prov_x = rect.center().x - total * 0.5;
+    // `.dual-login-modal { padding: 24px 30px 26px }` + the graph's own
+    // `padding: 10px 4px 4px; margin: 0 auto` — the 528px grid is centred in
+    // the 550px content box, so it starts 41px in from the card edge.
+    let content_left = rect.left() + 30.0;
+    let content_w = (rect.width() - 60.0).max(total);
+    let prov_x = content_left + (content_w - total) * 0.5;
     let hub_x = prov_x + prov_w + gap;
     let row_h = 46.0;
     let row_gap = 9.0;
     let block_h = 4.0 * row_h + 3.0 * row_gap;
-    let graph_top = rect.top() + 25.0;
+    let graph_top = rect.top() + 31.0;
     let prov_cy = graph_top + block_h * 0.5;
+    // `.login-node-graph::before`: 1px divider at `calc(50% + 8px)`, inset
+    // 9px top/bottom, white .16 → accent .30 → white .12 at 58% opacity.
+    let div_x = rect.center().x + 8.0;
+    let div_top = graph_top - 1.0;
+    let div_bot = graph_top + block_h + 1.0;
 
     let names = ["网易云", "QQ 音乐", "酷狗音乐", "汽水音乐"];
     let logos = ["NE", "QQ", "KG", "QS"];
@@ -7621,15 +7705,16 @@ fn draw_login_graph(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState,
         let selected = s.login_provider == i;
         let connected = s.login_connected_providers[i];
         // `linear-gradient(90deg, rgba(255,255,255,.042), rgba(255,255,255,.014))`
-        // — the row lightens toward its left edge (sampled 41 → 32).
-        // Row sits under the card gradient (41→10): 90° white .042 → .014.
-        let lift = (5.0 * h) as u8;
-        gradient_rect_h(
-            painter,
-            row,
-            Color32::from_rgba_unmultiplied(255, 255, 255, 6 + lift),
-            Color32::from_rgba_unmultiplied(255, 255, 255, 2 + lift),
-        );
+        // plus `inset 0 1px 0 rgba(255,255,255,.05)`: the row lightens
+        // toward its top-left edge (sampled 61 → 36 across the row, 56 → 47
+        // top to bottom).
+        let hv = 1.0 + 0.25 * h;
+        rounded_gradient(painter, row, 13, |p| {
+            let tx = ((p.x - row.left()) / row.width()).clamp(0.0, 1.0);
+            let ty = ((p.y - row.top()) / row.height()).clamp(0.0, 1.0);
+            let v = (4.0 + 14.0 * (1.0 - tx) + 4.0 * (1.0 - ty)) * hv;
+            white_a(v.clamp(0.0, 255.0) as u8)
+        });
         if selected {
             painter.rect_filled(row, corner(13), white_a(6));
         }
@@ -7729,7 +7814,7 @@ fn draw_login_graph(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState,
             s.login_external[i] = !s.login_external[i];
         }
         // `.flow-port.out`: 11px ring centred on the row's right edge.
-        let port = Pos2::new(row.right() - 4.0, row.center().y);
+        let port = Pos2::new(row.right() + 0.5, row.center().y);
         let port_hit = Rect::from_center_size(port, Vec2::splat(40.0));
         let port_resp = interact(ui, port_hit, &format!("login-port-{i}"), Sense::click());
         painter.circle_filled(port, 5.5, Color32::from_rgba_unmultiplied(9, 11, 16, 240));
@@ -7758,29 +7843,47 @@ fn draw_login_graph(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState,
         }
     }
 
-    // `.login-node-hub`: centered on the provider block, 168×150, r12.
+    // `.login-node-graph::before`: 1px divider 8px right of the graph
+    // centre, fading in at 18% and out at 82%.
+    let div_stops: [(f32, Color32); 5] = [
+        (0.0, white_a(0)),
+        (0.18, white_a((41.0 * 0.58) as u8)),
+        (0.5, white_a((76.0 * 0.58) as u8)),
+        (0.82, white_a((31.0 * 0.58) as u8)),
+        (1.0, white_a(0)),
+    ];
+    for w in div_stops.windows(2) {
+        let (t0, c0) = w[0];
+        let (t1, c1) = w[1];
+        let seg = Rect::from_min_max(
+            Pos2::new(div_x, div_top + (div_bot - div_top) * t0),
+            Pos2::new(div_x + 1.0, div_top + (div_bot - div_top) * t1),
+        );
+        gradient_rect(painter, seg, c0, c1);
+    }
+    // `.login-node-hub`: centered on the provider block; 168 wide,
+    // `min-height 128` + 13 padding around a 37px orb row, a 9px gap and two
+    // 32px mode nodes → 144 tall.
     let hub = Rect::from_center_size(
         Pos2::new(hub_x + hub_w * 0.5, prov_cy),
-        Vec2::new(hub_w, 138.0),
+        Vec2::new(hub_w, 144.0),
     );
-    // `.login-node-hub`: 145deg white .045 → .018 → accent .030.
-    gradient_rect(
-        painter,
-        hub,
-        Color32::from_rgba_unmultiplied(255, 255, 255, 12),
-        Color32::from_rgba_unmultiplied(255, 255, 255, 4),
-    );
+    // `.login-node-hub`: 145deg white .045 → .018 58% → accent .030.
+    rounded_gradient(painter, hub, 12, |p| {
+        let t = (((p.x - hub.left()) + (p.y - hub.top())) / (hub.width() + hub.height())).clamp(0.0, 1.0);
+        white_a((11.0 - 7.0 * t).clamp(0.0, 255.0) as u8)
+    });
     painter.rect_stroke(hub, corner(12), Stroke::new(1.0, white_a(26)), StrokeKind::Inside);
-    // `.flow-port.in` at the hub's left edge.
-    let in_port = Pos2::new(hub.left() - 4.0, hub.top() + 32.0);
+    // `.flow-port.in { left: -6px }` — 11px ring straddling the hub edge.
+    let in_port = Pos2::new(hub.left() - 2.5, hub.center().y);
     let any_connected = s.login_connected_providers.iter().any(|v| *v);
     painter.circle_filled(in_port, 5.5, Color32::from_rgba_unmultiplied(9, 11, 16, 240));
     painter.circle_stroke(in_port, 5.5, Stroke::new(1.0, white_a(if any_connected { 210 } else { 112 })));
     painter.circle_filled(in_port, 2.0, white_a(209));
-    let orb = Rect::from_center_size(Pos2::new(hub.left() + 13.0 + 18.5, hub.top() + 32.0), Vec2::splat(37.0));
+    let orb = Rect::from_center_size(Pos2::new(hub.left() + 13.0 + 18.5, hub.top() + 31.5), Vec2::splat(37.0));
     painter.rect_filled(orb, corner(10), white_a(36));
     text_c(painter, orb.center(), "MR", 10.0, white_a(235));
-    text_l(painter, Pos2::new(orb.right() + 10.0, hub.top() + 24.0), "MR", 13.0, white_a(235));
+    text_l(painter, Pos2::new(hub.left() + 60.0, hub.top() + 20.0), "MR", 13.0, white_a(235));
     let hub_sub = if s.login_connected_providers[s.login_provider.min(3)] {
         format!("{} 已接入", names[s.login_provider.min(3)])
     } else if any_connected {
@@ -7788,23 +7891,23 @@ fn draw_login_graph(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState,
     } else {
         "把左侧接口拖入这里".to_string()
     };
-    text_l(painter, Pos2::new(orb.right() + 10.0, hub.top() + 42.0), hub_sub, 9.5, white_a(107));
-    // `.login-mode-nodes`: two 32px nodes with 22px logo, 7px gap.
+    text_l(painter, Pos2::new(hub.left() + 60.0, hub.top() + 32.0), hub_sub, 9.5, white_a(107));
+    // `.login-mode-nodes`: two 32px nodes with 22px logo, 8px gap.
     let modes = ["扫码", "Cookie"];
     let mode_logos = ["QR", "CK"];
     for i in 0..2 {
         let m = Rect::from_min_size(
-            Pos2::new(hub.left() + 13.0, hub.top() + 54.0 + i as f32 * 39.0),
+            Pos2::new(hub.left() + 13.0, hub.top() + 59.0 + i as f32 * 40.0),
             Vec2::new(hub.width() - 26.0, 32.0),
         );
         let resp = interact(ui, m, &format!("login-mode-{i}"), Sense::click());
         let h = hover_amount(ui, &resp);
-        gradient_rect_h(
-            painter,
-            m,
-            white_a(if s.login_mode == i { 16 } else { 8 + (5.0 * h) as u8 }),
-            white_a(if s.login_mode == i { 12 } else { 3 + (5.0 * h) as u8 }),
-        );
+        let sel = s.login_mode == i;
+        rounded_gradient(painter, m, 10, |p| {
+            let tx = ((p.x - m.left()) / m.width()).clamp(0.0, 1.0);
+            let base = if sel { 12.0 + 6.0 * (1.0 - tx) } else { 4.0 + 6.0 * (1.0 - tx) + 5.0 * h };
+            white_a(base.clamp(0.0, 255.0) as u8)
+        });
         painter.rect_stroke(m, corner(10), Stroke::new(1.0, white_a(20)), StrokeKind::Inside);
         let ml = Rect::from_center_size(Pos2::new(m.left() + 5.0 + 11.0, m.center().y), Vec2::splat(22.0));
         painter.rect_filled(ml, corner(8), white_a(46));
