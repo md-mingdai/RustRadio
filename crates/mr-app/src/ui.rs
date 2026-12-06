@@ -7466,20 +7466,53 @@ fn draw_login_modal(
     // `.dual-login-modal` background: two radial highlights over
     // `rgba(6,7,10,.34)`; with nothing blurrable behind, the fill stays
     // near-opaque so it reads as a solid card.
-    panel(
-        painter,
-        rect,
-        24,
-        Color32::from_rgba_unmultiplied(6, 7, 10, (231.0 * panel_mix) as u8),
-    );
-    for i in 0..8 {
-        let t = i as f32 / 7.0;
-        painter.circle_filled(
-            Pos2::new(rect.left() + rect.width() * 0.18, rect.top() + rect.height() * 0.10),
-            rect.width() * 0.34 * (1.0 - t),
-            Color32::from_rgba_unmultiplied(255, 255, 255, (3.0 * (1.0 - t) * panel_mix) as u8),
+    // `.dual-login-modal` background: `radial(circle at 18% 10%, white .09)
+    // + radial(78% 62%, accent .055) + rgba(6,7,10,.34)` over blur(28).
+    // With nothing to blur the card reads as a soft 160° slate gradient
+    // (~rgb 41 at the top, ~10 at the bottom).
+    let steps = 22;
+    for i in 0..steps {
+        let t0 = i as f32 / steps as f32;
+        let t1 = (i + 1) as f32 / steps as f32;
+        let lerp = |a: f32, b: f32, t: f32| a + (b - a) * t;
+        let col = Color32::from_rgba_unmultiplied(
+            lerp(40.0, 10.0, t0) as u8,
+            lerp(41.0, 11.0, t0) as u8,
+            lerp(42.0, 13.0, t0) as u8,
+            (247.0 * panel_mix) as u8,
+        );
+        painter.rect_filled(
+            Rect::from_min_max(
+                Pos2::new(rect.left(), rect.top() + rect.height() * t0),
+                Pos2::new(rect.right(), rect.top() + rect.height() * t1 + 1.0),
+            ),
+            if i == 0 { corner(24) } else { corner(0) },
+            col,
         );
     }
+    // Radial highlight at 18% 10% (white .09) and accent at 78% 62%.
+    for i in 0..12 {
+        let t = i as f32 / 11.0;
+        painter.circle_filled(
+            Pos2::new(rect.left() + rect.width() * 0.18, rect.top() + rect.height() * 0.10),
+            rect.width() * 0.30 * (1.0 - t),
+            Color32::from_rgba_unmultiplied(255, 255, 255, (2.2 * (1.0 - t) * panel_mix) as u8),
+        );
+    }
+    for i in 0..10 {
+        let t = i as f32 / 9.0;
+        painter.circle_filled(
+            Pos2::new(rect.left() + rect.width() * 0.78, rect.top() + rect.height() * 0.62),
+            rect.width() * 0.22 * (1.0 - t),
+            Color32::from_rgba_unmultiplied(255, 255, 255, (1.2 * (1.0 - t) * panel_mix) as u8),
+        );
+    }
+    // Border `.060` + inner top rim.
+    painter.rect_stroke(rect, corner(24), Stroke::new(1.0, white_a((15.0 * panel_mix) as u8)), StrokeKind::Inside);
+    painter.line_segment(
+        [Pos2::new(rect.left() + 24.0, rect.top() + 0.5), Pos2::new(rect.right() - 24.0, rect.top() + 0.5)],
+        Stroke::new(1.0, white_a((15.0 * panel_mix) as u8)),
+    );
     // `.login-panel-head` is absolutely positioned at `top:12 right:12` with
     // only 退出登录 + × visible (`> div { display:none }`, `index.css:8314`).
     let close = Rect::from_center_size(
@@ -7557,7 +7590,7 @@ fn draw_login_graph(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState,
         let selected = s.login_provider == i;
         let connected = s.login_connected_providers[i];
         // `linear-gradient(90deg, rgba(255,255,255,.042), rgba(255,255,255,.014))`.
-        let base = lerp_color(white_a(11), white_a(15), h);
+        let base = lerp_color(Color32::from_rgba_unmultiplied(255, 255, 255, 10), Color32::from_rgba_unmultiplied(255, 255, 255, 16), h);
         painter.rect_filled(row, corner(13), base);
         if selected {
             painter.rect_filled(row, corner(13), white_a(7));
@@ -7588,7 +7621,7 @@ fn draw_login_graph(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState,
         }
         // `.login-provider-sort-handle`: 18×32 grip, three 8px lines.
         let handle = Rect::from_center_size(Pos2::new(row.left() + 14.0, row.center().y), Vec2::new(18.0, 32.0));
-        painter.rect_filled(handle, corner(9), white_a(7));
+        painter.rect_filled(handle, corner(9), white_a(10));
         for k in 0..3 {
             painter.line_segment(
                 [
@@ -7600,8 +7633,8 @@ fn draw_login_graph(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState,
         }
         // `.provider-logo`: 31×31 r10, white `.14` fill, initials 10px/950.
         let logo = Rect::from_center_size(Pos2::new(row.left() + 49.0, row.center().y), Vec2::splat(31.0));
-        painter.rect_filled(logo, corner(10), white_a(36));
-        painter.rect_stroke(logo, corner(10), Stroke::new(1.0, white_a(20)), StrokeKind::Inside);
+        painter.rect_filled(logo, corner(10), white_a(46));
+        painter.rect_stroke(logo, corner(10), Stroke::new(1.0, white_a(22)), StrokeKind::Inside);
         text_c(painter, logo.center(), logos[i], 10.0, white_a(235));
         let name_w = if connected { 60.0 } else { 90.0 };
         text_l(
@@ -7692,7 +7725,7 @@ fn draw_login_graph(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState,
         Pos2::new(hub_x + hub_w * 0.5, prov_cy),
         Vec2::new(hub_w, 138.0),
     );
-    painter.rect_filled(hub, corner(12), white_a(9));
+    painter.rect_filled(hub, corner(12), white_a(12));
     painter.rect_stroke(hub, corner(12), Stroke::new(1.0, white_a(26)), StrokeKind::Inside);
     // `.flow-port.in` at the hub's left edge.
     let in_port = Pos2::new(hub.left() - 4.0, hub.top() + 32.0);
@@ -7733,7 +7766,7 @@ fn draw_login_graph(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState,
         );
         painter.rect_stroke(m, corner(10), Stroke::new(1.0, white_a(20)), StrokeKind::Inside);
         let ml = Rect::from_center_size(Pos2::new(m.left() + 5.0 + 11.0, m.center().y), Vec2::splat(22.0));
-        painter.rect_filled(ml, corner(8), white_a(36));
+        painter.rect_filled(ml, corner(8), white_a(46));
         text_c(painter, ml.center(), mode_logos[i], 9.0, white_a(235));
         text_l(painter, Pos2::new(ml.right() + 7.0, m.center().y), modes[i], 12.0, white_a(209));
         if resp.hovered() {
