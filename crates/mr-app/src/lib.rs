@@ -1698,7 +1698,10 @@ impl AppCore {
                         if self.ui.queue.is_empty() {
                             // No session to protect: the daily mix can seed
                             // the queue so playback works out of the box.
+                            // Keep the provider rows in lockstep so the
+                            // snapshot (and next/prev) refer to real tracks.
                             self.ui.queue = demos.clone();
+                            self.queue_provider = tracks.clone();
                             self.queue_from_provider = true;
                             self.ui.active = 0;
                             self.last_active = 0;
@@ -2126,6 +2129,7 @@ impl AppCore {
             if let Some(track) = self.provider_tracks.get(idx).cloned() {
                 if self.ui.daily_tracks.len() == self.provider_tracks.len() {
                     self.ui.queue = self.ui.daily_tracks.clone();
+                    self.queue_provider = self.provider_tracks.clone();
                     self.queue_from_provider = true;
                 }
                 self.ui.active = idx.min(self.ui.queue.len().saturating_sub(1));
