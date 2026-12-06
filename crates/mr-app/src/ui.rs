@@ -7758,7 +7758,7 @@ fn draw_login_graph(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState,
         rounded_gradient(painter, row, 13, |p| {
             let tx = ((p.x - row.left()) / row.width()).clamp(0.0, 1.0);
             let ty = ((p.y - row.top()) / row.height()).clamp(0.0, 1.0);
-            let v = (2.0 + 11.0 * (1.0 - tx).powi(2) + 3.0 * (1.0 - ty)) * hv;
+            let v = (1.5 + 10.0 * (1.0 - tx).powi(2) + 3.0 * (1.0 - ty)) * hv;
             white_a(v.clamp(0.0, 255.0) as u8)
         });
         if selected {
@@ -7858,7 +7858,7 @@ fn draw_login_graph(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState,
             Pos2::new(label_x, toggle.center().y),
             "展示",
             9.0,
-            if on { Color32::from_rgba_unmultiplied(255, 244, 207, 235) } else { white_a(121) },
+            if on { Color32::from_rgba_unmultiplied(255, 244, 207, 235) } else { white_a(88) },
         );
         let toggle_resp = interact(ui, toggle, &format!("login-external-{i}"), Sense::click());
         if toggle_resp.clicked() {
@@ -7899,9 +7899,9 @@ fn draw_login_graph(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState,
     // centre, fading in at 18% and out at 82%.
     let div_stops: [(f32, Color32); 5] = [
         (0.0, white_a(0)),
-        (0.18, white_a((41.0 * 0.58) as u8)),
-        (0.5, white_a((76.0 * 0.58) as u8)),
-        (0.82, white_a((31.0 * 0.58) as u8)),
+        (0.18, white_a((41.0 * 0.47) as u8)),
+        (0.5, white_a((76.0 * 0.47) as u8)),
+        (0.82, white_a((31.0 * 0.47) as u8)),
         (1.0, white_a(0)),
     ];
     for w in div_stops.windows(2) {
