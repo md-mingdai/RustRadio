@@ -4736,7 +4736,13 @@ fn draw_player(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, full
     }
     // `#quality-popover`: 238px, radius 14, `bottom:46px`, option list with
     // title + sub per level (`index.css:5965-6010`).
-    if s.quality_open && quality_btn != Rect::NOTHING {
+    let q_anim = ui.ctx().animate_bool_with_time_and_easing(
+        egui::Id::new(("mineradio", "quality-pop-anim")),
+        s.quality_open,
+        0.20,
+        anim::ease_out_cubic,
+    );
+    if q_anim > 0.01 && quality_btn != Rect::NOTHING {
         let options: &[(&str, &str)] = match track.source {
             "QQ" | "KG" => &[
                 ("hires", "Hi-Res FLAC"),
@@ -4760,11 +4766,13 @@ fn draw_player(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, full
                 rect.top() - 46.0 - pop_h,
             ),
             Vec2::new(238.0, pop_h),
-        );
+        )
+        .translate(Vec2::new(0.0, 8.0 * (1.0 - q_anim)));
         if outside_click(ui, full, pop, "quality-pop") {
             s.quality_open = false;
         }
-        glass(s, pop, 14.0, [0.047, 0.047, 0.063, 0.82], 1.16, 1.0, 0.4, 24.0, 1.0);
+        let painter = &painter_alpha(painter, q_anim);
+        glass(s, pop, 14.0, [0.047, 0.047, 0.063, 0.82 * q_anim], 1.16, 1.0, 0.4, 24.0, q_anim);
         painter.rect_filled(pop, corner(14), Color32::from_rgba_unmultiplied(10, 10, 14, 209));
         painter.rect_stroke(pop, corner(14), Stroke::new(1.0, white_a(26)), StrokeKind::Inside);
         let current: String = s.quality_label.clone().unwrap_or_default();
@@ -5634,9 +5642,16 @@ fn draw_lyrics(painter: &egui::Painter, s: &UiState, full: Rect, now: f64) {
 /// Lyric timing popover: ±0.1 s per step, persisted per song by the caller
 /// (original `06-lyric-timing-offset.js`).
 fn draw_lyric_timing_popover(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, full: Rect) {
-    if !s.lyric_timing_open {
+    let anim = ui.ctx().animate_bool_with_time_and_easing(
+        egui::Id::new(("mineradio", "lyric-timing-anim")),
+        s.lyric_timing_open,
+        0.22,
+        anim::ease_out_cubic,
+    );
+    if anim <= 0.01 {
         return;
     }
+    let painter = &painter_alpha(painter, anim);
     // `.lyric-timing-popover`: anchored to the 词 button, `bottom:46px`,
     // width 226, padding 10, radius 14, gap 8 (`index.css:5832`).
     let anchor = s
@@ -5650,11 +5665,12 @@ fn draw_lyric_timing_popover(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut
             anchor.y - 30.0 - 46.0 - h,
         ),
         Vec2::new(w, h),
-    );
+    )
+    .translate(Vec2::new(0.0, 8.0 * (1.0 - anim)));
     if outside_click(ui, full, rect, "lyric-timing") {
         s.lyric_timing_open = false;
     }
-    glass(s, rect, 14.0, [0.039, 0.039, 0.055, 0.82], 1.16, 1.0, 0.4, 24.0, 1.0);
+    glass(s, rect, 14.0, [0.039, 0.039, 0.055, 0.82 * anim], 1.16, 1.0, 0.4, 24.0, anim);
     painter.rect_filled(rect, corner(14), Color32::from_rgba_unmultiplied(10, 10, 14, 209));
     painter.rect_stroke(rect, corner(14), Stroke::new(1.0, white_a(26)), StrokeKind::Inside);
     let px = rect.left() + 10.0;
