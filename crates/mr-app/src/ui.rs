@@ -1706,6 +1706,48 @@ fn cover_empty(painter: &egui::Painter, rect: Rect, radius: u8) {
     }
 }
 
+
+/// Seam-free linear gradient over `rect` using a 4-vertex mesh (per-vertex
+/// colours interpolate in the shader, unlike stacked bands).
+fn gradient_rect(painter: &egui::Painter, rect: Rect, top: Color32, bottom: Color32) {
+    let mut mesh = egui::Mesh::default();
+    for (pos, col) in [
+        (rect.left_top(), top),
+        (rect.right_top(), top),
+        (rect.right_bottom(), bottom),
+        (rect.left_bottom(), bottom),
+    ] {
+        mesh.vertices.push(egui::epaint::Vertex {
+            pos,
+            uv: egui::epaint::WHITE_UV,
+            color: col,
+        });
+    }
+    mesh.add_triangle(0, 1, 2);
+    mesh.add_triangle(0, 2, 3);
+    painter.add(egui::Shape::mesh(mesh));
+}
+
+/// Seam-free horizontal gradient over `rect`.
+fn gradient_rect_h(painter: &egui::Painter, rect: Rect, left: Color32, right: Color32) {
+    let mut mesh = egui::Mesh::default();
+    for (pos, col) in [
+        (rect.left_top(), left),
+        (rect.right_top(), right),
+        (rect.right_bottom(), right),
+        (rect.left_bottom(), left),
+    ] {
+        mesh.vertices.push(egui::epaint::Vertex {
+            pos,
+            uv: egui::epaint::WHITE_UV,
+            color: col,
+        });
+    }
+    mesh.add_triangle(0, 1, 2);
+    mesh.add_triangle(0, 2, 3);
+    painter.add(egui::Shape::mesh(mesh));
+}
+
 /// Paints `linear-gradient(135deg, c0, c1, c2)` over a rounded rect as a
 /// triangle fan with per-vertex colours (egui has no gradient fill and a
 /// plain clipped band stack would square off the corners).
@@ -7470,26 +7512,15 @@ fn draw_login_modal(
     // + radial(78% 62%, accent .055) + rgba(6,7,10,.34)` over blur(28).
     // With nothing to blur the card reads as a soft 160° slate gradient
     // (~rgb 41 at the top, ~10 at the bottom).
-    let steps = 22;
-    for i in 0..steps {
-        let t0 = i as f32 / steps as f32;
-        let t1 = (i + 1) as f32 / steps as f32;
-        let lerp = |a: f32, b: f32, t: f32| a + (b - a) * t;
-        let col = Color32::from_rgba_unmultiplied(
-            lerp(40.0, 10.0, t0) as u8,
-            lerp(41.0, 11.0, t0) as u8,
-            lerp(42.0, 13.0, t0) as u8,
-            (247.0 * panel_mix) as u8,
-        );
-        painter.rect_filled(
-            Rect::from_min_max(
-                Pos2::new(rect.left(), rect.top() + rect.height() * t0),
-                Pos2::new(rect.right(), rect.top() + rect.height() * t1 + 1.0),
-            ),
-            if i == 0 { corner(24) } else { corner(0) },
-            col,
-        );
-    }
+    let a = |v: f32| (v * panel_mix) as u8;
+    // Rounded base so the corners stay clipped, then a seam-free gradient.
+    painter.rect_filled(rect, corner(24), Color32::from_rgba_unmultiplied(24, 25, 27, a(247.0)));
+    gradient_rect(
+        painter,
+        rect,
+        Color32::from_rgba_unmultiplied(40, 41, 42, a(247.0)),
+        Color32::from_rgba_unmultiplied(10, 11, 13, a(247.0)),
+    );
     // Radial highlight at 18% 10% (white .09) and accent at 78% 62%.
     for i in 0..12 {
         let t = i as f32 / 11.0;
@@ -7591,20 +7622,13 @@ fn draw_login_graph(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState,
         let connected = s.login_connected_providers[i];
         // `linear-gradient(90deg, rgba(255,255,255,.042), rgba(255,255,255,.014))`
         // — the row lightens toward its left edge (sampled 41 → 32).
-        let n = 16;
-        for k in 0..n {
-            let t0 = k as f32 / n as f32;
-            let t1 = (k + 1) as f32 / n as f32;
-            let a = (11.0 + 5.0 * (1.0 - t0) + 5.0 * h) as u8;
-            painter.rect_filled(
-                Rect::from_min_max(
-                    Pos2::new(row.left() + row.width() * t0, row.top()),
-                    Pos2::new(row.left() + row.width() * t1 + 1.0, row.bottom()),
-                ),
-                if k == 0 || k == n - 1 { corner(13) } else { corner(0) },
-                white_a(a),
-            );
-        }
+        let lift = (5.0 * h) as u8;
+        gradient_rect_h(
+            painter,
+            row,
+            white_a(11 + lift),
+            white_a(4 + lift),
+        );
         if selected {
             painter.rect_filled(row, corner(13), white_a(6));
         }
