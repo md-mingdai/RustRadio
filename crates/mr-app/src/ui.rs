@@ -700,7 +700,7 @@ impl UiState {
             login_provider: 0,
             login_mode: 0,
             login_drawer_open: false,
-            login_external: [true, false, false, false],
+            login_external: [false; 4],
             login_connected: false,
             login_connected_providers: [false; 4],
             qr_texture: None,
@@ -7613,9 +7613,9 @@ fn draw_login_graph(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState,
         );
         // `.login-provider-state-badge` (only once connected): champagne pill.
         if connected {
-            // grid column 4: `auto`, right before the 56px switch column.
+            // grid column 4: `auto`, ending 6px before the 56px switch track.
             let badge = Rect::from_min_size(
-                Pos2::new(row.right() - 56.0 - 8.0 - 34.0, row.center().y - 7.5),
+                Pos2::new(row.right() - 80.0 - 6.0 - 34.0, row.center().y - 7.5),
                 Vec2::new(34.0, 15.0),
             );
             painter.rect_filled(badge, corner(3), Color32::from_rgb(244, 210, 138));
@@ -7690,7 +7690,7 @@ fn draw_login_graph(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState,
     // `.login-node-hub`: centered on the provider block, 168×150, r12.
     let hub = Rect::from_center_size(
         Pos2::new(hub_x + hub_w * 0.5, prov_cy),
-        Vec2::new(hub_w, 150.0),
+        Vec2::new(hub_w, 138.0),
     );
     painter.rect_filled(hub, corner(12), white_a(9));
     painter.rect_stroke(hub, corner(12), Stroke::new(1.0, white_a(26)), StrokeKind::Inside);
@@ -7717,7 +7717,7 @@ fn draw_login_graph(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState,
     let mode_logos = ["QR", "CK"];
     for i in 0..2 {
         let m = Rect::from_min_size(
-            Pos2::new(hub.left() + 13.0, hub.top() + 58.0 + i as f32 * 39.0),
+            Pos2::new(hub.left() + 13.0, hub.top() + 54.0 + i as f32 * 39.0),
             Vec2::new(hub.width() - 26.0, 32.0),
         );
         let resp = interact(ui, m, &format!("login-mode-{i}"), Sense::click());
