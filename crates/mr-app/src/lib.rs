@@ -207,6 +207,12 @@ impl AppCore {
         // restarts (the provider loads it lazily when it needs it).
         ui.login_ok = mr_providers::has_stored_cookie();
         // Restore every platform's session badge from its cookie file.
+        ui.liked_ids = saved.liked_ids.iter().cloned().collect();
+        ui.liked = ui
+            .active_track_id
+            .as_ref()
+            .map(|id| ui.liked_ids.contains(id))
+            .unwrap_or(false);
         ui.login_connected_providers = mr_providers::stored_logins();
         ui.login_connected = ui.login_connected_providers.iter().any(|v| *v);
         // Restore the previous session's queue so the next/prev and the
@@ -418,6 +424,7 @@ impl AppCore {
                 .map(|e| e.position())
                 .unwrap_or(self.persisted.position),
             play_mode: self.ui.play_mode,
+            liked_ids: self.ui.liked_ids.iter().cloned().collect(),
             quality_prefs: self
                 .ui
                 .quality_prefs
@@ -556,6 +563,10 @@ impl AppCore {
             cover_url: track.cover_url.clone(),
         };
         self.end_handled = false;
+        // The heart targets the provider id now on the bar, seeded from the
+        // persisted like set.
+        self.ui.active_track_id = Some(track.id.clone());
+        self.ui.liked = self.ui.liked_ids.contains(&track.id);
         // The switch transaction is complete: the bar may show the new
         // metadata and the resolution notice can go.
         self.pending_track = None;
@@ -1487,6 +1498,24 @@ impl AppCore {
                         self.shelf_tracks_provider = tracks;
                     }
                 }
+                mr_providers::ProviderEvent::LikeResult { id, ok } => {
+                    if !ok {
+                        // Revert the optimistic heart.
+                        let held = self.ui.liked_ids.contains(&id);
+                        if held {
+                            self.ui.liked_ids.remove(&id);
+                        } else {
+                            self.ui.liked_ids.insert(id);
+                        }
+                        self.ui.liked = self
+                            .ui
+                            .active_track_id
+                            .as_ref()
+                            .map(|cur| self.ui.liked_ids.contains(cur))
+                            .unwrap_or(false);
+                        self.ui.toast("收藏同步失败，已还原");
+                    }
+                }
                 mr_providers::ProviderEvent::Cover { url, bytes } => {
                     if let Some(bytes) = bytes {
                         if let Ok(img) = image::load_from_memory(&bytes) {
@@ -2105,6 +2134,13 @@ impl AppCore {
         if std::mem::take(&mut self.ui.playlists_request) {
             if let Some(p) = &self.provider {
                 p.playlists();
+            }
+        }
+        if let Some((id, liked)) = self.ui.like_request.take() {
+            if let Some(p) = &self.provider {
+                p.like(id, liked);
+            } else {
+                self.ui.toast("音源服务未启动，收藏未同步");
             }
         }
         if self.ui.daily_request {

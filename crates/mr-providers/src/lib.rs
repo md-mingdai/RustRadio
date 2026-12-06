@@ -153,6 +153,8 @@ pub enum ProviderEvent {
     /// Status of a provider session, shaped like the original per-provider
     /// status object.
     ProviderStatus(accounts::ProviderLoginStatus),
+    /// `/api/song/like` result: `ok` is false when the upstream call failed.
+    LikeResult { id: String, ok: bool },
     /// A per-provider cookie was stored (`LoginOk` for that platform).
     ProviderLoginOk(Source),
     Error(String),
@@ -194,6 +196,8 @@ enum ProviderCmd {
     ProviderStatus(Source),
     /// Signs one provider out.
     ProviderLogout(Source),
+    /// Toggles one NetEase song's like state on the account.
+    Like { id: String, liked: bool },
     Logout,
 }
 
@@ -339,6 +343,11 @@ impl ProviderHandle {
     /// Signs one platform out (`/api/<provider>/logout`).
     pub fn provider_logout(&self, source: Source) {
         let _ = self.tx.send(ProviderCmd::ProviderLogout(source));
+    }
+
+    /// Sets (or clears) the account's like on a NetEase song.
+    pub fn like(&self, id: String, liked: bool) {
+        let _ = self.tx.send(ProviderCmd::Like { id, liked });
     }
 
     /// Signs out: clears the in-memory jar, the stored cookie file and the
@@ -645,6 +654,12 @@ impl Netease {
                 let status = accounts::provider_status(&self.http, source).await;
                 if let Some(ev) = ev {
                     let _ = ev.send(ProviderEvent::ProviderStatus(status));
+                }
+            }
+            ProviderCmd::Like { id, liked } => {
+                let ok = self.like_song(&id, liked).await;
+                if let Some(ev) = ev {
+                    let _ = ev.send(ProviderEvent::LikeResult { id, ok });
                 }
             }
             ProviderCmd::ProviderLogout(source) => {
@@ -1421,6 +1436,22 @@ impl Netease {
             }
         }
         Err(last_err.unwrap_or_else(|| anyhow!("歌单歌曲获取失败")))
+    }
+
+    /// `/api/song/like` via weapi: true when the upstream code is 200.
+    async fn like_song(&mut self, id: &str, liked: bool) -> bool {
+        let csrf = self.ensure_csrf();
+        let ok = self
+            .weapi_post(
+                "/api/song/like",
+                json!({ "id": id, "like": liked, "csrf_token": csrf }),
+                &[],
+            )
+            .await
+            .map(|v| v.get("code").and_then(Value::as_i64) == Some(200))
+            .unwrap_or(false);
+        tracing::info!(%id, liked, ok, "netease like");
+        ok
     }
 
     /// Signed-in account profile: `/api/nickname/get` first, then the

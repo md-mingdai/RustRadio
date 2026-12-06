@@ -211,6 +211,12 @@ pub struct UiState {
     pub progress: f32,
     pub volume: f32,
     pub liked: bool,
+    /// NetEase ids currently liked (persisted + mirrored to the cloud).
+    pub liked_ids: std::collections::HashSet<String>,
+    /// Provider id of the track on the player bar (for the heart button).
+    pub active_track_id: Option<String>,
+    /// `(id, liked)` queued for the provider's `/api/song/like`.
+    pub like_request: Option<(String, bool)>,
     pub search: String,
     pub search_focus: bool,
     pub search_mode: usize,
@@ -575,6 +581,9 @@ impl UiState {
             progress: 0.24,
             volume: 0.72,
             liked: false,
+            liked_ids: std::collections::HashSet::new(),
+            active_track_id: None,
+            like_request: None,
             search: String::new(),
             search_focus: false,
             search_mode: 0,
@@ -3691,6 +3700,23 @@ fn draw_home_card(
         hover,
     );
     painter.rect_filled(rect, corner(22), fill);
+    // Tier-D tint (accent 145deg sweep) + top sheen: the home cards read as
+    // liquid glass, lighter than the player bar (`index.css:15802`).
+    diagonal_gradient(
+        painter,
+        rect,
+        22,
+        Color32::from_rgba_unmultiplied(0, 245, 212, 10),
+        Color32::from_rgba_unmultiplied(12, 16, 22, 26),
+        Color32::from_rgba_unmultiplied(3, 5, 9, 34),
+    );
+    painter.line_segment(
+        [
+            Pos2::new(rect.left() + 20.0, rect.top() + 1.0),
+            Pos2::new(rect.right() - 20.0, rect.top() + 1.0),
+        ],
+        Stroke::new(1.0, white_a(24)),
+    );
     painter.rect_stroke(
         rect,
         corner(22),
@@ -4129,6 +4155,22 @@ fn draw_entry_card(
     };
     glass(s, rect, 22.0, wash, 1.18, 1.0, 0.4, 25.0, mix);
     panel(painter, rect, 22, Color32::from_rgba_unmultiplied(7, 9, 13, 60));
+    // Glass tint + rim, same recipe as the home cards.
+    diagonal_gradient(
+        painter,
+        rect,
+        22,
+        Color32::from_rgba_unmultiplied(0, 245, 212, 8),
+        Color32::from_rgba_unmultiplied(12, 16, 22, 22),
+        Color32::from_rgba_unmultiplied(3, 5, 9, 30),
+    );
+    painter.line_segment(
+        [
+            Pos2::new(rect.left() + 18.0, rect.top() + 1.0),
+            Pos2::new(rect.right() - 18.0, rect.top() + 1.0),
+        ],
+        Stroke::new(1.0, white_a(20)),
+    );
     painter.rect_stroke(
         rect,
         corner(22),
@@ -4847,11 +4889,32 @@ fn draw_player(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, full
         let c = r.center();
         let col = lerp_color(white_a(190), ink(), h);
         if *name == "heart" {
+            let remote_ok = s.active_track_id.is_some() && track.source == "NE";
             let hc = if s.liked { Color32::from_rgb(255, 122, 144) } else { col };
-            text_c(painter, c, "♥", 16.0, hc);
+            text_c(painter, c, "♥", 16.0, if remote_ok { hc } else { white_a(100) });
+            let hh = resp.hovered() && remote_ok;
+            if hh {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            }
             if resp.clicked() {
-                s.liked = !s.liked;
-                s.toast(if s.liked { "已喜欢" } else { "已取消喜欢" });
+                if let Some(id) = s.active_track_id.clone() {
+                    if track.source != "NE" {
+                        s.toast("仅支持同步网易云歌曲的收藏");
+                        s.liked = false;
+                        continue;
+                    }
+                    let next = !s.liked;
+                    if next {
+                        s.liked_ids.insert(id.clone());
+                    } else {
+                        s.liked_ids.remove(&id);
+                    }
+                    s.liked = next;
+                    s.like_request = Some((id, next));
+                    s.toast(if next { "已加入红心喜欢" } else { "已取消红心" });
+                } else {
+                    s.toast("暂无法收藏该歌曲");
+                }
             }
         } else {
             painter.line_segment([c + Vec2::new(0.0, -6.0), c + Vec2::new(0.0, 6.0)], Stroke::new(1.4, col));
@@ -5749,30 +5812,49 @@ fn draw_playlist_panel(
     // original's near-opaque panel fill there.
     // The dashboard is egui-drawn (no backdrop to refract): any frame that
     // still has it behind must use the opaque fallback, not only mid-state.
-    let over_dashboard = s.home || s.home_mix.value() > 0.05;
-    if !over_dashboard {
-        glass(
-            s,
-            rect,
-            20.0,
-            [0.047, 0.047, 0.07, 0.42 * mix],
-            1.4,
-            1.0,
-            0.0,
-            40.0,
-            mix,
-        );
-    }
+    // Liquid glass even over the egui dashboard: a frosted dark sheet with a
+    // white sheen and hairline rims (lighter than the player bar/search).
+    glass(
+        s,
+        rect,
+        20.0,
+        [0.047, 0.047, 0.07, 0.56 * mix],
+        1.4,
+        1.0,
+        0.0,
+        40.0,
+        mix,
+    );
     panel(
         painter,
         rect,
         20,
-        Color32::from_rgba_unmultiplied(
-            8,
-            10,
-            14,
-            if over_dashboard { (238.0 * mix) as u8 } else { (70.0 * mix) as u8 },
-        ),
+        Color32::from_rgba_unmultiplied(8, 10, 14, (222.0 * mix) as u8),
+    );
+    rounded_gradient(painter, rect, 20, |p| {
+        let tx = ((p.x - rect.left()) / rect.width()).clamp(0.0, 1.0);
+        let ty = ((p.y - rect.top()) / rect.height()).clamp(0.0, 1.0);
+        let v = 12.0 - 7.0 * (0.6 * tx + ty);
+        white_a(v.clamp(0.0, 255.0) as u8)
+    });
+    radial_glow(
+        painter,
+        Pos2::new(rect.left() + rect.width() * 0.08, rect.top() + rect.height() * 0.04),
+        rect.width() * 0.34,
+        Color32::from_rgba_unmultiplied(0, 245, 212, (8.0 * mix) as u8),
+    );
+    painter.rect_stroke(
+        rect,
+        corner(20),
+        Stroke::new(1.0, white_a((34.0 * mix) as u8)),
+        StrokeKind::Inside,
+    );
+    painter.line_segment(
+        [
+            Pos2::new(rect.left() + 20.0, rect.top() + 0.5),
+            Pos2::new(rect.right() - 20.0, rect.top() + 0.5),
+        ],
+        Stroke::new(1.0, white_a((22.0 * mix) as u8)),
     );
     // `.playlist-panel-sticky`: sticky header at `top:-18`, margin
     // `-18 -18 12`, padding `18 18 10`, radius `20 20 15 15`, own gradient

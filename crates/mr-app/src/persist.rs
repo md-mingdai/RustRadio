@@ -51,6 +51,10 @@ pub struct PersistedState {
     pub position: f64,
     /// Play mode: 0 loop, 1 shuffle, 2 single.
     pub play_mode: u8,
+    /// NetEase song ids under红心 (persisted so the heart survives restarts;
+    /// each toggle is also pushed to `/api/song/like`).
+    #[serde(default)]
+    pub liked_ids: Vec<String>,
     /// `mineradio-playback-quality-v1`: per-provider quality keys in Source
     /// order (NE, QQ, KG, QS).
     #[serde(default = "default_quality_prefs")]
@@ -96,6 +100,7 @@ impl Default for PersistedState {
             active: 0,
             position: 0.0,
             play_mode: 0,
+            liked_ids: Vec::new(),
             quality_prefs: default_quality_prefs(),
             fade_in_secs: 0.45,
             fade_out_secs: 0.40,

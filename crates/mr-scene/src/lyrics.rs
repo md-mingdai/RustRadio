@@ -76,11 +76,11 @@ const FONT_TRANSLATION: f32 = 48.0;
 const H_CURRENT: f32 = 0.46;
 const H_CONTEXT: f32 = 0.30;
 const H_TRANSLATION: f32 = 0.20;
-/// Vertical anchors (world Y) for each layer role.
+/// Vertical anchors (world Y) for each layer role. The column rolls around
+/// ONE shared scroll position (`mr` 12-lyrics-row-layers.js) with a compact
+/// uniform step.
 const Y_CURRENT: f32 = 0.20;
-const Y_PREV: f32 = 0.98;
-const Y_NEXT1: f32 = -0.46;
-const Y_NEXT2: f32 = -1.00;
+const LYRIC_STEP: f32 = 0.60;
 const Y_TRANSLATION: f32 = -0.115;
 /// Plane depth: just in front of the cover particles' origin plane.
 const Z_STAGE: f32 = 1.6;
@@ -169,14 +169,12 @@ pub struct LyricStage {
     draw_items: Vec<DrawItem>,
     view_proj: Mat4,
     last_now: f64,
-    /// Line index rendered last frame: rows ease from their previous slot
-    /// instead of teleporting on every line advance.
-    last_current: usize,
-    prev_current: usize,
-    /// Per-row animated y / opacity (MR eases each row every frame).
-    row_y: Vec<f32>,
+    /// Roller scroll phase: rows keep a stable offset from this one shared
+    /// value (never snapped to a whole line), so the column rolls smoothly.
+    scroll: f32,
+    scrolled: bool,
+    /// Per-row eased opacity.
     row_alpha: Vec<f32>,
-    rows_ready: bool,
 }
 
 impl LyricStage {
@@ -336,11 +334,9 @@ impl LyricStage {
             draw_items: Vec::new(),
             view_proj: Mat4::IDENTITY,
             last_now: 0.0,
-            last_current: 0,
-            prev_current: 0,
-            row_y: Vec::new(),
+            scroll: 0.0,
+            scrolled: false,
             row_alpha: Vec::new(),
-            rows_ready: false,
         }
     }
 
@@ -625,62 +621,52 @@ impl LyricStage {
         }
         let now = payload.now;
         let current = self.row_index_at(now);
-        if current != self.last_current {
-            self.prev_current = self.last_current;
-            self.last_current = current;
-        }
         let beat = payload.beat_energy.clamp(0.0, 1.0);
         let (primary, glow) = self.palette;
-        let slot = |i: usize, cur: usize| -> Option<(f32, f32, f32, f32)> {
-            if Some(i) == cur.checked_sub(1) {
-                Some((2.0, Y_PREV, H_CONTEXT, 0.34))
-            } else if i == cur {
-                Some((1.0, Y_CURRENT, H_CURRENT, 1.0))
-            } else if i == cur + 1 {
-                Some((2.0, Y_NEXT1, H_CONTEXT, 0.5))
-            } else if i == cur + 2 {
-                Some((2.0, Y_NEXT2, H_CONTEXT, 0.26))
-            } else {
-                None
-            }
-        };
-        if self.row_y.len() != self.rows.len() {
-            self.row_y = vec![0.0; self.rows.len()];
+        // Roller: the whole column shares one eased scroll phase of
+        // `current * LYRIC_STEP` (12-lyrics-row-layers.js:1380-1410);
+        // Math.pow-based frame-rate-independent ease, clamped so no frame
+        // sweeps more than 0.68 rows.
+        let scroll_target = current as f32 * LYRIC_STEP;
+        if self.row_alpha.len() != self.rows.len() {
             self.row_alpha = vec![0.0; self.rows.len()];
-            self.rows_ready = false;
+            self.scrolled = false;
         }
+        let frame_scale = (dt * 60.0).clamp(0.25, 3.0);
+        let ease = 1.0 - (1.0 - 0.16f32).powf(frame_scale);
+        if !self.scrolled {
+            self.scroll = scroll_target;
+        } else {
+            let max_move = LYRIC_STEP * 0.68 * frame_scale;
+            self.scroll +=
+                ((scroll_target - self.scroll) * ease).clamp(-max_move, max_move);
+        }
+        self.scrolled = true;
         for (i, row_gpu) in self.rows.iter().enumerate() {
-            let target = slot(i, current);
-            let (role, height, ty, ta): (f32, f32, f32, f32) = match target {
-                Some((role, y, h, o)) => (role, h, y, o),
-                None => {
-                    // Off-stage rows keep travelling outward while fading,
-                    // so a jump of several lines sweeps rather than pops.
-                    let above = i + 1 < current;
-                    (2.0, H_CONTEXT, if above { Y_PREV + 0.6 } else { Y_NEXT2 - 0.6 }, 0.0)
-                }
-            };
-            if !self.rows_ready {
-                self.row_y[i] = ty;
-                self.row_alpha[i] = ta;
+            // Each row holds a stable offset from the shared scroll.
+            let delta = i as f32 * LYRIC_STEP - self.scroll; // + => below current
+            let ad = delta.abs();
+            let (role, height, ta): (f32, f32, f32) = if ad < 0.5 {
+                (1.0, H_CURRENT, 1.0)
+            } else if ad < 1.5 {
+                (2.0, H_CONTEXT, 0.50)
+            } else if ad < 2.5 {
+                (2.0, H_CONTEXT, 0.28)
+            } else if ad < 3.5 {
+                (2.0, H_CONTEXT, 0.12)
             } else {
-                // MR eases every row toward its target each frame (frame-rate
-                // independent here); a row entering from off-stage starts a
-                // little beyond its slot along the direction of travel.
-                if self.row_alpha[i] < 0.02 && target.is_some() {
-                    let dir = if current >= self.prev_current { -0.28 } else { 0.28 };
-                    self.row_y[i] = ty + dir;
-                }
-                let rate = if target.is_some() && i == current { 11.0 } else { 8.0 };
-                let k = 1.0 - (-dt * rate).exp();
-                self.row_y[i] += (ty - self.row_y[i]) * k;
-                self.row_alpha[i] += (ta - self.row_alpha[i]) * k;
+                (2.0, H_CONTEXT, 0.0)
+            };
+            if ta <= 0.0 && self.row_alpha[i] <= 0.01 {
+                continue;
             }
+            let k = 1.0 - (-dt * 9.0).exp();
+            self.row_alpha[i] += (ta - self.row_alpha[i]) * k;
             if self.row_alpha[i] < 0.01 {
                 continue;
             }
             let opacity = self.row_alpha[i];
-            let y = self.row_y[i];
+            let y = Y_CURRENT - delta;
             let progress = if role > 1.5 {
                 0.0
             } else {
@@ -748,8 +734,6 @@ impl LyricStage {
             queue.write_buffer(&row_gpu.uniform, 0, bytemuck::bytes_of(&u));
             self.draw_items.push(DrawItem { index: i, role, });
         }
-        // The first pass seeds every slot; later frames ease toward it.
-        self.rows_ready = true;
     }
 
     /// Draws the prepared rows. Call inside the main scene pass after the
