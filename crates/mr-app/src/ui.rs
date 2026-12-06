@@ -7450,8 +7450,9 @@ fn draw_login_modal(
     // `.dual-login-modal` is content-sized: the graph is 4×46 + 3×9 + 22
     // top offset ≈ 233px, plus 24px padding top/bottom → ~280px; the drawer
     // adds ~180px when open (`index.css:7676-7687`, `8920-8970`).
-    // Resting: 4×46 rows + 3×9 gaps + 2×24 padding + 12 slack ≈ 289px.
-    let panel_h: f32 = (if s.login_drawer_open { 478.0f32 } else { 289.0 })
+    // Resting: 4×46 rows + 3×9 gaps (211) + 2×25 padding ≈ 261px, matching
+    // the original card height.
+    let panel_h: f32 = (if s.login_drawer_open { 470.0f32 } else { 261.0 })
         .min(full.height() - 42.0);
     let rect = Rect::from_center_size(
         full.center() + Vec2::new(0.0, 26.0 * (1.0 - panel_mix)),
@@ -7540,18 +7541,8 @@ fn draw_login_graph(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState,
     let row_h = 46.0;
     let row_gap = 9.0;
     let block_h = 4.0 * row_h + 3.0 * row_gap;
-    let graph_top = rect.top() + (rect.height() - block_h) * 0.5 + 6.0;
+    let graph_top = rect.top() + (rect.height() - block_h) * 0.5;
     let prov_cy = graph_top + block_h * 0.5;
-
-    // `.login-node-graph::before`: a 1px white→accent spine at 50%+8.
-    let spine_x = rect.center().x + 8.0;
-    painter.line_segment(
-        [
-            Pos2::new(spine_x, graph_top + 6.0),
-            Pos2::new(spine_x, graph_top + block_h - 6.0),
-        ],
-        Stroke::new(1.0, white_a(36)),
-    );
 
     let names = ["网易云", "QQ 音乐", "酷狗音乐", "汽水音乐"];
     let logos = ["NE", "QQ", "KG", "QS"];
@@ -7658,8 +7649,8 @@ fn draw_login_graph(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState,
         if toggle_resp.clicked() {
             s.login_external[i] = !s.login_external[i];
         }
-        // `.flow-port.out`: 11px ring hugging the row's right edge.
-        let port = Pos2::new(row.right() + 6.0, row.center().y);
+        // `.flow-port.out`: 11px ring centred on the row's right edge.
+        let port = Pos2::new(row.right() - 4.0, row.center().y);
         let port_hit = Rect::from_center_size(port, Vec2::splat(40.0));
         let port_resp = interact(ui, port_hit, &format!("login-port-{i}"), Sense::click());
         painter.circle_filled(port, 5.5, Color32::from_rgba_unmultiplied(9, 11, 16, 240));
@@ -7696,7 +7687,7 @@ fn draw_login_graph(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState,
     painter.rect_filled(hub, corner(12), white_a(9));
     painter.rect_stroke(hub, corner(12), Stroke::new(1.0, white_a(26)), StrokeKind::Inside);
     // `.flow-port.in` at the hub's left edge.
-    let in_port = Pos2::new(hub.left() - 6.0, hub.top() + 32.0);
+    let in_port = Pos2::new(hub.left() - 4.0, hub.top() + 32.0);
     let any_connected = s.login_connected_providers.iter().any(|v| *v);
     painter.circle_filled(in_port, 5.5, Color32::from_rgba_unmultiplied(9, 11, 16, 240));
     painter.circle_stroke(in_port, 5.5, Stroke::new(1.0, white_a(if any_connected { 210 } else { 112 })));
