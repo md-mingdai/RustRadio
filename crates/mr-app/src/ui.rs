@@ -7622,12 +7622,13 @@ fn draw_login_graph(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState,
         let connected = s.login_connected_providers[i];
         // `linear-gradient(90deg, rgba(255,255,255,.042), rgba(255,255,255,.014))`
         // — the row lightens toward its left edge (sampled 41 → 32).
+        // Row sits under the card gradient (41→10): 90° white .042 → .014.
         let lift = (5.0 * h) as u8;
         gradient_rect_h(
             painter,
             row,
-            white_a(11 + lift),
-            white_a(4 + lift),
+            Color32::from_rgba_unmultiplied(255, 255, 255, 10 + lift),
+            Color32::from_rgba_unmultiplied(255, 255, 255, 3 + lift),
         );
         if selected {
             painter.rect_filled(row, corner(13), white_a(6));
@@ -7762,7 +7763,13 @@ fn draw_login_graph(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState,
         Pos2::new(hub_x + hub_w * 0.5, prov_cy),
         Vec2::new(hub_w, 138.0),
     );
-    painter.rect_filled(hub, corner(12), white_a(12));
+    // `.login-node-hub`: 145deg white .045 → .018 → accent .030.
+    gradient_rect(
+        painter,
+        hub,
+        Color32::from_rgba_unmultiplied(255, 255, 255, 12),
+        Color32::from_rgba_unmultiplied(255, 255, 255, 4),
+    );
     painter.rect_stroke(hub, corner(12), Stroke::new(1.0, white_a(26)), StrokeKind::Inside);
     // `.flow-port.in` at the hub's left edge.
     let in_port = Pos2::new(hub.left() - 4.0, hub.top() + 32.0);
@@ -7792,14 +7799,11 @@ fn draw_login_graph(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState,
         );
         let resp = interact(ui, m, &format!("login-mode-{i}"), Sense::click());
         let h = hover_amount(ui, &resp);
-        painter.rect_filled(
+        gradient_rect_h(
+            painter,
             m,
-            corner(10),
-            if s.login_mode == i {
-                white_a(16)
-            } else {
-                lerp_color(white_a(8), white_a(13), h)
-            },
+            white_a(if s.login_mode == i { 16 } else { 8 + (5.0 * h) as u8 }),
+            white_a(if s.login_mode == i { 12 } else { 3 + (5.0 * h) as u8 }),
         );
         painter.rect_stroke(m, corner(10), Stroke::new(1.0, white_a(20)), StrokeKind::Inside);
         let ml = Rect::from_center_size(Pos2::new(m.left() + 5.0 + 11.0, m.center().y), Vec2::splat(22.0));
