@@ -7165,9 +7165,56 @@ fn modal_shell(
         Vec2::new(w, h) * (0.97 + 0.03 * anim),
     );
     let p = &painter_alpha(painter, anim);
-    p.rect_filled(rect, corner(18), Color32::from_rgba_unmultiplied(18, 17, 19, 247));
-    p.rect_stroke(rect, corner(18), Stroke::new(1.0, Color32::from_rgba_unmultiplied(244, 210, 138, 41)), StrokeKind::Inside);
-    text_c(p, Pos2::new(rect.center().x, rect.top() + 34.0), title, 18.0, Color32::from_rgba_unmultiplied(255, 255, 255, 242));
+    // Secondary cards share the login card's language: a soft drop shadow,
+    // a 20px slate panel that lightens toward the top-left, a hairline rim
+    // and a champagne seam under the title.
+    for i in (1..=10).rev() {
+        let t = i as f32 / 10.0;
+        let grow = 2.0 + 20.0 * t;
+        p.rect_filled(
+            rect.expand(grow),
+            corner((20.0 + grow) as u8),
+            Color32::from_rgba_unmultiplied(0, 0, 0, (13.0 * (1.0 - t)) as u8),
+        );
+    }
+    rounded_gradient(p, rect, 20, |pos| {
+        let ty = ((pos.y - rect.top()) / rect.height()).clamp(0.0, 1.0);
+        let tx = ((pos.x - rect.left()) / rect.width()).clamp(0.0, 1.0);
+        let v = 27.0 - 13.0 * ty - 4.0 * tx;
+        Color32::from_rgba_unmultiplied(
+            v as u8,
+            (v - 1.0).max(0.0) as u8,
+            (v + 2.0) as u8,
+            250,
+        )
+    });
+    p.rect_stroke(
+        rect,
+        corner(20),
+        Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 255, 255, 18)),
+        StrokeKind::Inside,
+    );
+    p.line_segment(
+        [
+            Pos2::new(rect.left() + 20.0, rect.top() + 0.5),
+            Pos2::new(rect.right() - 20.0, rect.top() + 0.5),
+        ],
+        Stroke::new(1.0, white_a(24)),
+    );
+    text_c_bold(
+        p,
+        Pos2::new(rect.center().x, rect.top() + 34.0),
+        title,
+        18.0,
+        Color32::from_rgba_unmultiplied(255, 255, 255, 244),
+    );
+    p.line_segment(
+        [
+            Pos2::new(rect.left() + 28.0, rect.top() + 54.0),
+            Pos2::new(rect.right() - 28.0, rect.top() + 54.0),
+        ],
+        Stroke::new(1.0, Color32::from_rgba_unmultiplied(244, 210, 138, 22)),
+    );
     Some((rect, anim))
 }
 
