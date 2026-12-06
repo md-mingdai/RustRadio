@@ -1577,6 +1577,21 @@ fn text_l(
     painter.text(pos, Align2::LEFT_CENTER, text, FontId::proportional(size), color)
 }
 
+/// egui ships a single weight per family; the reference sets 700-950 on
+/// names, logos and headings, so those labels are painted twice with a
+/// sub-pixel offset to fake the bold.
+fn text_l_bold(painter: &egui::Painter, pos: Pos2, text: impl ToString, size: f32, color: Color32) {
+    let t = text.to_string();
+    text_l(painter, pos, &t, size, color);
+    text_l(painter, pos + Vec2::new(0.55, 0.0), &t, size, color);
+}
+
+fn text_c_bold(painter: &egui::Painter, pos: Pos2, text: impl ToString, size: f32, color: Color32) {
+    let t = text.to_string();
+    text_c(painter, pos, &t, size, color);
+    text_c(painter, pos + Vec2::new(0.55, 0.0), &t, size, color);
+}
+
 fn text_c(
     painter: &egui::Painter,
     pos: Pos2,
@@ -7595,8 +7610,15 @@ fn draw_login_modal(
     rounded_gradient(painter, rect, 24, |p| {
         let tx = ((p.x - rect.left()) / rect.width()).clamp(0.0, 1.0);
         let ty = ((p.y - rect.top()) / rect.height()).clamp(0.0, 1.0);
-        let base = 3.0 + 24.0 * (1.0 - ty);
-        let lift = 11.0 * (1.0 - tx) * (1.0 - 0.35 * ty);
+        // Right-edge column sampled 25 at the top → 2 at the bottom: flat
+        // for the first quarter, then falling off linearly.
+        let base = if ty <= 0.25 {
+            26.0
+        } else {
+            (26.0 - (ty - 0.25) / 0.62 * 24.5).max(1.5)
+        };
+        // The left edge runs ~13 brighter at the top, ~7 through the middle.
+        let lift = (7.5 + 5.5 * (1.0 - (ty / 0.18)).clamp(0.0, 1.0)) * (1.0 - tx).powf(1.35);
         let v = (base + lift).clamp(0.0, 255.0);
         Color32::from_rgba_unmultiplied(
             v as u8,
@@ -7611,13 +7633,13 @@ fn draw_login_modal(
         &glow,
         Pos2::new(rect.left() + rect.width() * 0.18, rect.top() + rect.height() * 0.10),
         rect.width() * 0.26,
-        Color32::from_rgba_unmultiplied(255, 255, 255, a(13.0)),
+        Color32::from_rgba_unmultiplied(255, 255, 255, a(10.0)),
     );
     radial_glow(
         &glow,
         Pos2::new(rect.left() + rect.width() * 0.78, rect.top() + rect.height() * 0.62),
         rect.width() * 0.32,
-        Color32::from_rgba_unmultiplied(255, 255, 255, a(8.0)),
+        Color32::from_rgba_unmultiplied(255, 255, 255, a(3.0)),
     );
     // Border `.060` + inner top rim.
     painter.rect_stroke(rect, corner(24), Stroke::new(1.0, white_a((15.0 * panel_mix) as u8)), StrokeKind::Inside);
@@ -7635,7 +7657,23 @@ fn draw_login_modal(
     let close_h = hover_amount(ui, &close_resp);
     painter.circle_filled(close.center(), 14.5, white_a((10.0 + 15.0 * close_h) as u8));
     painter.circle_stroke(close.center(), 14.5, Stroke::new(1.0, white_a(22)));
-    text_c(painter, close.center(), "×", 15.0, lerp_color(white_a(148), Color32::WHITE, close_h));
+    // `.login-panel-close` glyph: a thin 11px cross, not a text "×".
+    let xc = lerp_color(white_a(148), Color32::WHITE, close_h);
+    let xo = 5.5;
+    painter.line_segment(
+        [
+            Pos2::new(close.center().x - xo, close.center().y - xo),
+            Pos2::new(close.center().x + xo, close.center().y + xo),
+        ],
+        Stroke::new(1.4, xc),
+    );
+    painter.line_segment(
+        [
+            Pos2::new(close.center().x + xo, close.center().y - xo),
+            Pos2::new(close.center().x - xo, close.center().y + xo),
+        ],
+        Stroke::new(1.4, xc),
+    );
     if close_resp.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
@@ -7660,7 +7698,7 @@ fn draw_login_modal(
         Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 118, 118, (61.0 + 60.0 * reset_h) as u8)),
         StrokeKind::Inside,
     );
-    text_c(painter, reset.center(), "退出登录", 11.0, Color32::from_rgba_unmultiplied(255, 226, 226, 199));
+    text_c_bold(painter, reset.center(), "退出登录", 11.0, Color32::from_rgba_unmultiplied(255, 226, 226, 199));
     if reset_resp.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
@@ -7716,11 +7754,11 @@ fn draw_login_graph(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState,
         // plus `inset 0 1px 0 rgba(255,255,255,.05)`: the row lightens
         // toward its top-left edge (sampled 61 → 36 across the row, 56 → 47
         // top to bottom).
-        let hv = 1.0 + 0.25 * h;
+        let hv = 1.0 + 0.22 * h;
         rounded_gradient(painter, row, 13, |p| {
             let tx = ((p.x - row.left()) / row.width()).clamp(0.0, 1.0);
             let ty = ((p.y - row.top()) / row.height()).clamp(0.0, 1.0);
-            let v = (4.0 + 14.0 * (1.0 - tx) + 4.0 * (1.0 - ty)) * hv;
+            let v = (3.0 + 10.0 * (1.0 - tx) + 3.0 * (1.0 - ty)) * hv;
             white_a(v.clamp(0.0, 255.0) as u8)
         });
         if selected {
@@ -7766,9 +7804,9 @@ fn draw_login_graph(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState,
         let logo = Rect::from_center_size(Pos2::new(row.left() + 49.0, row.center().y), Vec2::splat(31.0));
         painter.rect_filled(logo, corner(10), white_a(40));
         painter.rect_stroke(logo, corner(10), Stroke::new(1.0, white_a(20)), StrokeKind::Inside);
-        text_c(painter, logo.center(), logos[i], 10.0, white_a(235));
+        text_c_bold(painter, logo.center(), logos[i], 10.0, white_a(245));
         let name_w = if connected { 60.0 } else { 90.0 };
-        text_l(
+        text_l_bold(
             painter,
             Pos2::new(logo.right() + 8.0, row.center().y),
             truncate(names[i], name_w, 13.0),
@@ -7778,15 +7816,16 @@ fn draw_login_graph(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState,
         // `.login-provider-state-badge` (only once connected): champagne pill.
         if connected {
             // grid column 4: `auto`, ending 6px before the 56px switch track.
+            // grid: 18 / 35 / 1fr / auto / 56, gaps 8, right padding 14.
             let badge = Rect::from_min_size(
-                Pos2::new(row.right() - 80.0 - 6.0 - 34.0, row.center().y - 7.5),
+                Pos2::new(row.right() - 14.0 - 56.0 - 8.0 - 34.0, row.center().y - 7.5),
                 Vec2::new(34.0, 15.0),
             );
             painter.rect_filled(badge, corner(3), Color32::from_rgb(244, 210, 138));
             text_c(painter, badge.center(), "VIP", 8.5, Color32::from_rgb(32, 19, 3));
         }
         // `.login-provider-external-switch`: 56×22 track, 14px knob.
-        let toggle = Rect::from_center_size(Pos2::new(row.right() - 52.0, row.center().y), Vec2::new(56.0, 22.0));
+        let toggle = Rect::from_center_size(Pos2::new(row.right() - 14.0 - 28.0, row.center().y), Vec2::new(56.0, 22.0));
         let on = s.login_external[i];
         painter.rect_filled(
             toggle,
@@ -7809,8 +7848,10 @@ fn draw_login_graph(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState,
             7.0,
             if on { Color32::from_rgb(255, 244, 207) } else { white_a(138) },
         );
-        let label_x = if on { toggle.left() + 17.0 } else { toggle.right() - 17.0 };
-        text_c(
+        // `.login-provider-external-label`: left 18 / right 6, so the word
+        // sits 34px in from the track edge on the off side.
+        let label_x = if on { toggle.left() + 16.0 } else { toggle.right() - 18.0 };
+        text_c_bold(
             painter,
             Pos2::new(label_x, toggle.center().y),
             "展示",
@@ -7822,14 +7863,14 @@ fn draw_login_graph(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState,
             s.login_external[i] = !s.login_external[i];
         }
         // `.flow-port.out`: 11px ring centred on the row's right edge.
-        let port = Pos2::new(row.right() + 0.5, row.center().y);
+        let port = Pos2::new(row.right() + 3.5, row.center().y);
         let port_hit = Rect::from_center_size(port, Vec2::splat(40.0));
         let port_resp = interact(ui, port_hit, &format!("login-port-{i}"), Sense::click());
         painter.circle_filled(port, 5.5, Color32::from_rgba_unmultiplied(9, 11, 16, 240));
         painter.circle_stroke(
             port,
             5.5,
-            Stroke::new(1.0, white_a(if selected || port_resp.hovered() { 210 } else { 112 })),
+            Stroke::new(1.0, white_a(if selected || port_resp.hovered() { 224 } else { 92 })),
         );
         painter.circle_filled(port, 2.0, white_a(209));
         ports[i] = port;
@@ -7877,21 +7918,24 @@ fn draw_login_graph(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState,
         Vec2::new(hub_w, 144.0),
     );
     // `.login-node-hub`: 145deg white .045 → .018 58% → accent .030.
+    // Sampled: the hub reads only ~2-7 levels above the card at the top and
+    // blends into it at the bottom, so the fill stays very low alpha.
     rounded_gradient(painter, hub, 12, |p| {
-        let t = (((p.x - hub.left()) + (p.y - hub.top())) / (hub.width() + hub.height())).clamp(0.0, 1.0);
-        white_a((11.0 - 7.0 * t).clamp(0.0, 255.0) as u8)
+        let ty = ((p.y - hub.top()) / hub.height()).clamp(0.0, 1.0);
+        let tx = ((p.x - hub.left()) / hub.width()).clamp(0.0, 1.0);
+        white_a((7.0 - 4.0 * ty + 1.0 * tx).clamp(0.0, 255.0) as u8)
     });
     painter.rect_stroke(hub, corner(12), Stroke::new(1.0, white_a(26)), StrokeKind::Inside);
     // `.flow-port.in { left: -6px }` — 11px ring straddling the hub edge.
     let in_port = Pos2::new(hub.left() - 2.5, hub.center().y);
     let any_connected = s.login_connected_providers.iter().any(|v| *v);
     painter.circle_filled(in_port, 5.5, Color32::from_rgba_unmultiplied(9, 11, 16, 240));
-    painter.circle_stroke(in_port, 5.5, Stroke::new(1.0, white_a(if any_connected { 210 } else { 112 })));
+    painter.circle_stroke(in_port, 5.5, Stroke::new(1.0, white_a(if any_connected { 224 } else { 92 })));
     painter.circle_filled(in_port, 2.0, white_a(209));
-    let orb = Rect::from_center_size(Pos2::new(hub.left() + 13.0 + 18.5, hub.top() + 31.5), Vec2::splat(37.0));
+    let orb = Rect::from_center_size(Pos2::new(hub.left() + 13.0 + 15.5, hub.top() + 31.5), Vec2::splat(31.0));
     painter.rect_filled(orb, corner(10), white_a(36));
-    text_c(painter, orb.center(), "MR", 10.0, white_a(235));
-    text_l(painter, Pos2::new(hub.left() + 60.0, hub.top() + 20.0), "MR", 13.0, white_a(235));
+    text_c_bold(painter, orb.center(), "MR", 10.0, white_a(245));
+    text_l_bold(painter, Pos2::new(hub.left() + 60.0, hub.top() + 20.0), "MR", 13.0, white_a(235));
     let hub_sub = if s.login_connected_providers[s.login_provider.min(3)] {
         format!("{} 已接入", names[s.login_provider.min(3)])
     } else if any_connected {
@@ -7913,14 +7957,19 @@ fn draw_login_graph(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState,
         let sel = s.login_mode == i;
         rounded_gradient(painter, m, 10, |p| {
             let tx = ((p.x - m.left()) / m.width()).clamp(0.0, 1.0);
-            let base = if sel { 12.0 + 6.0 * (1.0 - tx) } else { 4.0 + 6.0 * (1.0 - tx) + 5.0 * h };
+            let base = if sel { 9.0 + 3.0 * (1.0 - tx) } else { 6.0 + 2.0 * (1.0 - tx) + 4.0 * h };
             white_a(base.clamp(0.0, 255.0) as u8)
         });
-        painter.rect_stroke(m, corner(10), Stroke::new(1.0, white_a(20)), StrokeKind::Inside);
+        painter.rect_stroke(
+            m,
+            corner(10),
+            Stroke::new(1.0, white_a(if sel { 36 } else { 20 })),
+            StrokeKind::Inside,
+        );
         let ml = Rect::from_center_size(Pos2::new(m.left() + 5.0 + 11.0, m.center().y), Vec2::splat(22.0));
         painter.rect_filled(ml, corner(8), white_a(46));
-        text_c(painter, ml.center(), mode_logos[i], 9.0, white_a(235));
-        text_l(painter, Pos2::new(ml.right() + 7.0, m.center().y), modes[i], 12.0, white_a(209));
+        text_c_bold(painter, ml.center(), mode_logos[i], 9.0, white_a(235));
+        text_l_bold(painter, Pos2::new(ml.right() + 7.0, m.center().y), modes[i], 13.0, white_a(209));
         if resp.hovered() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         }
@@ -8000,7 +8049,7 @@ fn draw_login_drawer(
     } else {
         format!("扫码登录{meta}")
     };
-    text_l(painter, Pos2::new(px, copy_top + 9.5), title, 15.0, ink());
+    text_l_bold(painter, Pos2::new(px, copy_top + 9.5), title, 15.0, ink());
     // `#login-modal-desc` copy per provider (`03-login-modal-flows.js:990`).
     let desc = match s.login_provider.min(3) {
         1 => "打开 QQ 音乐官方网页登录窗口 扫码，成功后会自动同步账号会话。",
