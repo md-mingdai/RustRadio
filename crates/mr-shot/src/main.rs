@@ -255,6 +255,41 @@ async fn run() -> Result<()> {
             app.ui.fx_pinned = true;
             app.ui.fx_tab = 5;
         }
+        "playlist-panel" => {
+            // 我的歌单 tab with the first demo playlist expanded inline.
+            app.seed_demo_queue();
+            app.force_main();
+            app.ui.playlist_open = true;
+            app.ui.playlist_tab = 1;
+            app.ui.shelf.detail = Some(0);
+            app.ui.shelf.detail_id = Some("demo-0".to_string());
+            app.ui.shelf.tracks = vec![
+                mr_app::shelf::ShelfTrack {
+                    title: "Infinity".to_string(),
+                    artist: "Jaymes Young".to_string(),
+                    duration: 231,
+                    cover_url: None,
+                },
+                mr_app::shelf::ShelfTrack {
+                    title: "Overlimit".to_string(),
+                    artist: "RANGE / NENX".to_string(),
+                    duration: 198,
+                    cover_url: None,
+                },
+                mr_app::shelf::ShelfTrack {
+                    title: "BRUTAL (hardtek)".to_string(),
+                    artist: "EAST-LHL".to_string(),
+                    duration: 225,
+                    cover_url: None,
+                },
+                mr_app::shelf::ShelfTrack {
+                    title: "Gasolina".to_string(),
+                    artist: "Daddy Yankee".to_string(),
+                    duration: 213,
+                    cover_url: None,
+                },
+            ];
+        }
         "login" => {
             // Node-graph login modal over the visualizer (the resting state
             // from `login-3.png`, player bar and starfield behind it).
