@@ -680,7 +680,7 @@ impl LyricStage {
         // ---- beat envelope (`14-stage-lyrics-rendering.js:2048-2074`) ----
         let t = self.clock;
         let kf = |base: f32| 1.0 - (1.0 - base).powf(frame_scale);
-        let [punch, rkick, tkick, pkick, rollkick] = payload.beat_cam;
+        let [punch, rkick, ..] = payload.beat_cam;
         let beat_target = (beat * 1.22)
             .max(punch * 0.86 + rkick * 1.85)
             .clamp(0.0, 1.35);
@@ -799,14 +799,18 @@ impl LyricStage {
             u.p1 = [
                 opacity * stage_opacity * depth_fade,
                 0.055,
-                if is_current { 0.55 } else { 0.18 },
+                if is_current {
+                    self.high_bloom
+                } else {
+                    self.high_bloom * 0.25
+                },
                 if is_current { 0.85 } else { 0.0 },
             ];
             u.p5 = [
                 if is_current { 1.0 } else { 0.0 },
                 self.beat_glow,
                 if is_current { opacity * 0.86 * 0.74 } else { opacity * 0.86 * 0.52 },
-                self.high_bloom.min(1.0),
+                0.88,
             ];
             let glitch = if is_current { beat * 0.85 } else { 0.0 };
             u.p2 = [0.35, glitch, 0.6, 0.7];
