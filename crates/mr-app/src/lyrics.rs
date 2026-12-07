@@ -6,6 +6,9 @@ use std::path::Path;
 pub struct LyricLine {
     pub time: f64,
     pub text: String,
+    /// Time-aligned translation (`tlyric`), drawn on its own plane under
+    /// the line (MR: 0.65 scale, 0.86 opacity, 0.48 world below).
+    pub translation: Option<String>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -88,12 +91,40 @@ pub fn parse_lrc(text: &str) -> Lyrics {
             lines.push(LyricLine {
                 time: t,
                 text: text.to_string(),
+                translation: None,
             });
         }
     }
     lines.sort_by(|a, b| a.time.partial_cmp(&b.time).unwrap_or(std::cmp::Ordering::Equal));
     lines.dedup_by(|a, b| (a.time - b.time).abs() < 0.001 && a.text == b.text);
     Lyrics { lines }
+}
+
+/// Parses the primary LRC plus its `tlyric` companion. Translations are
+/// matched to their line by timestamp (within 50 ms); when the two sheets
+/// line up one-to-one, the line index is used as a fallback.
+pub fn parse_lrc_pair(lrc: &str, translation: Option<&str>) -> Lyrics {
+    let mut lyrics = parse_lrc(lrc);
+    let Some(trans) = translation else {
+        return lyrics;
+    };
+    let tr = parse_lrc(trans);
+    if tr.is_empty() || lyrics.is_empty() {
+        return lyrics;
+    }
+    let index_match = tr.lines.len() == lyrics.lines.len();
+    for (i, line) in lyrics.lines.iter_mut().enumerate() {
+        let by_time = tr
+            .lines
+            .iter()
+            .find(|t| (t.time - line.time).abs() < 0.05)
+            .map(|t| t.text.clone());
+        line.translation = by_time
+            .or_else(|| index_match.then(|| tr.lines[i].text.clone()))
+            .map(|t| t.trim().to_string())
+            .filter(|t| !t.is_empty());
+    }
+    lyrics
 }
 
 pub fn load_sidecar(audio_path: &Path) -> Option<Lyrics> {

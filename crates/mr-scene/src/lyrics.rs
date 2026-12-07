@@ -170,19 +170,41 @@ struct RowGpu {
     row: LyricRow,
     /// World aspect (width / height of the plane).
     aspect: f32,
+    /// Separate translation plane (`12-lyrics-row-layers.js`: own texture,
+    /// 0.65 scale, 0.86 opacity, 0.48 below the parent line).
+    trans: Option<TransGpu>,
 }
 
-struct DrawItem {
-    index: usize,
-    role: f32, // 0 = translation, 1 = current, 2 = context, 3 = glow
+/// GPU resources for one row's translation line.
+struct TransGpu {
+    uniform: wgpu::Buffer,
+    bind_group: wgpu::BindGroup,
+    _mask_tex: wgpu::Texture,
+    _read_tex: wgpu::Texture,
+    _glow_tex: wgpu::Texture,
+    /// World aspect (width / height of the plane).
+    aspect: f32,
+}
+
+enum DrawItem {
+    /// Karaoke / context row: `role` 1 = current, 2 = context.
+    Row { index: usize, role: f32 },
+    /// Translation plane under its parent row.
+    Trans { index: usize },
+    /// Procedural solar bloom behind the current line.
+    Sun,
 }
 
 pub struct LyricStage {
     row_pipeline: wgpu::RenderPipeline,
     plain_pipeline: wgpu::RenderPipeline,
     glow_pipeline: wgpu::RenderPipeline,
-    /// Readability halo (`fs_read`): the texture was built but never drawn.
+    /// Readability halo (`fs_read`).
     read_pipeline: wgpu::RenderPipeline,
+    /// Procedural solar bloom (`fs_sun`), additive, current line only.
+    sun_pipeline: wgpu::RenderPipeline,
+    sun_uniform: wgpu::Buffer,
+    sun_bg: wgpu::BindGroup,
     bgl: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
     vbo: wgpu::Buffer,
@@ -350,7 +372,8 @@ impl LyricStage {
             wgpu::BlendState::ALPHA_BLENDING,
             depth.clone(),
         );
-        let glow_pipeline = make("mr.lyrics.glow", "fs_glow", additive, depth);
+        let glow_pipeline = make("mr.lyrics.glow", "fs_glow", additive.clone(), depth.clone());
+        let sun_pipeline = make("mr.lyrics.sun", "fs_sun", additive, depth);
 
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("mr.lyrics.sampler"),
@@ -362,11 +385,73 @@ impl LyricStage {
             ..Default::default()
         });
 
+        // Solar bloom resources: the shader samples nothing, so the bind
+        // group is built once over 1x1 dummy masks and a dedicated uniform.
+        let sun_uniform = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("mr.lyrics.sun.uniform"),
+            contents: bytemuck::bytes_of(&LyricUniform::default()),
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        });
+        let dummy_tex = |label: &str| {
+            device.create_texture(&wgpu::TextureDescriptor {
+                label: Some(label),
+                size: wgpu::Extent3d {
+                    width: 1,
+                    height: 1,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::R8Unorm,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            })
+        };
+        let sun_mask = dummy_tex("mr.lyrics.sun.mask");
+        let sun_read = dummy_tex("mr.lyrics.sun.read");
+        let sun_glow = dummy_tex("mr.lyrics.sun.glow");
+        let sun_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("mr.lyrics.sun.bg"),
+            layout: &bgl,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: sun_uniform.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(
+                        &sun_mask.create_view(&wgpu::TextureViewDescriptor::default()),
+                    ),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::TextureView(
+                        &sun_read.create_view(&wgpu::TextureViewDescriptor::default()),
+                    ),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: wgpu::BindingResource::TextureView(
+                        &sun_glow.create_view(&wgpu::TextureViewDescriptor::default()),
+                    ),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: wgpu::BindingResource::Sampler(&sampler),
+                },
+            ],
+        });
+
         Self {
             row_pipeline,
             plain_pipeline,
             glow_pipeline,
             read_pipeline,
+            sun_pipeline,
+            sun_uniform,
+            sun_bg,
             bgl,
             sampler,
             vbo,
@@ -557,30 +642,6 @@ impl LyricStage {
                     750.0,
                 );
             }
-            // Translation sub-line (single-line rows only; a wrapped row uses
-            // the full texture for the lyric itself).
-            if lines.len() == 1 {
-                if let Some(tr) = &row.translation {
-                    if !tr.is_empty() {
-                        let tr_measure = raster.measure(tr, FONT_TRANSLATION, 0.0);
-                        let tr_font = if tr_measure > max_text_w {
-                            (FONT_TRANSLATION * max_text_w / tr_measure).max(30.0)
-                        } else {
-                            FONT_TRANSLATION
-                        };
-                        raster.draw_centered(
-                            &mut mask,
-                            tr,
-                            tr_font,
-                            0.0,
-                            width as f32 * 0.5,
-                            height as f32 * 0.94,
-                            1.0,
-                            500.0,
-                        );
-                    }
-                }
-            }
             let glow = blur(&mask, 3, 5);
             let read = halo(&mask);
             if std::env::var_os("MR_SHOT_LYRIC_MARKER").is_some() {
@@ -641,6 +702,82 @@ impl LyricStage {
             });
 
             let pad_uv = PAD_X as f32 / width as f32;
+            // Translation plane (`12-lyrics-row-layers.js`): its own 62px
+            // texture, drawn at 0.65 scale with 0.86 opacity, 0.48 world
+            // below the parent line.
+            let trans = row.translation.as_ref().filter(|tr| !tr.is_empty()).map(|tr| {
+                let tr_measure = raster.measure(tr, FONT_TRANSLATION, 0.0);
+                let tr_font = if tr_measure > max_text_w {
+                    (FONT_TRANSLATION * max_text_w / tr_measure).max(30.0)
+                } else {
+                    FONT_TRANSLATION
+                };
+                let tw = (((tr_font / FONT_TRANSLATION) * tr_measure).ceil() as u32 + PAD_X * 2)
+                    .clamp(128, MASK_W)
+                    .next_multiple_of(4);
+                let th = MASK_H;
+                let mut tmask = AlphaCanvas::new(tw, th);
+                raster.draw_centered(
+                    &mut tmask,
+                    tr,
+                    tr_font,
+                    0.0,
+                    tw as f32 * 0.5,
+                    th as f32 * 0.76,
+                    1.0,
+                    500.0,
+                );
+                let tread = halo(&tmask);
+                let tglow = blur(&tmask, 3, 5);
+                let tmask_tex = upload_mask(device, queue, "mr.lyrics.trans.mask", tw, th, &tmask.to_u8());
+                let tread_tex = upload_mask(device, queue, "mr.lyrics.trans.read", tw, th, &tread.to_u8());
+                let tglow_tex = upload_mask(device, queue, "mr.lyrics.trans.glow", tw, th, &tglow.to_u8());
+                let tuniform = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("mr.lyrics.trans.uniform"),
+                    contents: bytemuck::bytes_of(&LyricUniform::default()),
+                    usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                });
+                let tbind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("mr.lyrics.trans.bg"),
+                    layout: &self.bgl,
+                    entries: &[
+                        wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: tuniform.as_entire_binding(),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 1,
+                            resource: wgpu::BindingResource::TextureView(
+                                &tmask_tex.create_view(&wgpu::TextureViewDescriptor::default()),
+                            ),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 2,
+                            resource: wgpu::BindingResource::TextureView(
+                                &tread_tex.create_view(&wgpu::TextureViewDescriptor::default()),
+                            ),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 3,
+                            resource: wgpu::BindingResource::TextureView(
+                                &tglow_tex.create_view(&wgpu::TextureViewDescriptor::default()),
+                            ),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 4,
+                            resource: wgpu::BindingResource::Sampler(&self.sampler),
+                        },
+                    ],
+                });
+                TransGpu {
+                    uniform: tuniform,
+                    bind_group: tbind,
+                    _mask_tex: tmask_tex,
+                    _read_tex: tread_tex,
+                    _glow_tex: tglow_tex,
+                    aspect: tw as f32 / th as f32,
+                }
+            });
             self.rows.push(RowGpu {
                 uniform,
                 bind_group,
@@ -654,6 +791,7 @@ impl LyricStage {
                 text_max: 1.0 - pad_uv,
                 row: row.clone(),
                 aspect: width as f32 / height as f32,
+                trans,
             });
         }
     }
@@ -838,7 +976,52 @@ impl LyricStage {
             ];
             u.p4 = [if is_current { 1.0 } else { 0.0 }, 0.7, 0.0, 0.0];
             queue.write_buffer(&row_gpu.uniform, 0, bytemuck::bytes_of(&u));
-            self.draw_items.push(DrawItem { index: i, role, });
+            self.draw_items.push(DrawItem::Row { index: i, role });
+            // Translation plane: same sway/roll, 0.65 scale, 0.86 opacity,
+            // 0.48 world below the parent line.
+            if let Some(trans) = &row_gpu.trans {
+                let trans_scale = 0.65 * depth_scale;
+                let mut tu = LyricUniform::default();
+                tu.view_proj = view_proj.to_cols_array_2d();
+                let tlocal = Mat4::from_scale_rotation_translation(
+                    glam::Vec3::new(
+                        (H_TRANSLATION * trans.aspect).min(8.0) * trans_scale,
+                        H_TRANSLATION * trans_scale,
+                        1.0,
+                    ),
+                    glam::Quat::from_rotation_z(rot_z),
+                    glam::Vec3::new(0.0, y - 0.48, z - 0.002),
+                );
+                tu.model = (Mat4::from_quat(rot) * tlocal).to_cols_array_2d();
+                tu.base_color = [0.94, 0.95, 0.93, 1.0];
+                tu.p0 = [t, 1.0, 0.0, 1.0];
+                tu.p1 = [opacity * stage_opacity * depth_fade * 0.86, 0.055, 0.0, 0.0];
+                tu.p5 = [0.0, 0.0, opacity * 0.30, 0.0];
+                queue.write_buffer(&trans.uniform, 0, bytemuck::bytes_of(&tu));
+                self.draw_items.push(DrawItem::Trans { index: i });
+            }
+            // Solar bloom: current line only, additive, gated by the
+            // asymmetric `high_bloom` envelope.
+            if is_current && self.high_bloom > 0.02 {
+                let mut su = LyricUniform::default();
+                su.view_proj = view_proj.to_cols_array_2d();
+                let sun_scale = 1.0 + self.high_bloom * 0.12;
+                let slocal = Mat4::from_scale_rotation_translation(
+                    glam::Vec3::new(world_w * 1.8 * sun_scale, world_h * 2.6 * sun_scale, 1.0),
+                    glam::Quat::from_rotation_z(rot_z * 0.5),
+                    glam::Vec3::new(0.0, y + 0.06, z - 0.03),
+                );
+                su.model = (Mat4::from_quat(rot) * slocal).to_cols_array_2d();
+                su.solar_color = [1.0, 0.87, 0.58, 1.0];
+                su.p1 = [
+                    0.0,
+                    0.0,
+                    (self.high_bloom * 0.9 * opacity * stage_opacity).clamp(0.0, 1.2),
+                    0.0,
+                ];
+                queue.write_buffer(&self.sun_uniform, 0, bytemuck::bytes_of(&su));
+                self.draw_items.push(DrawItem::Sun);
+            }
         }
     }
 
@@ -850,31 +1033,65 @@ impl LyricStage {
         }
         pass.set_vertex_buffer(0, self.vbo.slice(..));
         pass.set_index_buffer(self.ibo.slice(..), wgpu::IndexFormat::Uint16);
+        // Pass 0: procedural solar bloom behind the current line.
+        if self.draw_items.iter().any(|item| matches!(item, DrawItem::Sun)) {
+            pass.set_pipeline(&self.sun_pipeline);
+            pass.set_bind_group(0, &self.sun_bg, &[]);
+            pass.draw_indexed(0..self.index_count, 0, 0..1);
+        }
         // Pass 1: additive glow cards behind the text.
         pass.set_pipeline(&self.glow_pipeline);
         for item in &self.draw_items {
-            if item.role < 0.5 {
+            let DrawItem::Row { index, role } = item else {
+                continue;
+            };
+            if *role < 0.5 {
                 continue;
             }
-            pass.set_bind_group(0, &self.rows[item.index].bind_group, &[]);
+            pass.set_bind_group(0, &self.rows[*index].bind_group, &[]);
             pass.draw_indexed(0..self.index_count, 0, 0..1);
         }
         // Pass 2: readability halo behind the glyphs (white outline,
         // `p5.z` carries its opacity).
         pass.set_pipeline(&self.read_pipeline);
         for item in &self.draw_items {
-            pass.set_bind_group(0, &self.rows[item.index].bind_group, &[]);
+            match item {
+                DrawItem::Row { index, .. } => {
+                    pass.set_bind_group(0, &self.rows[*index].bind_group, &[]);
+                }
+                DrawItem::Trans { index } => {
+                    if let Some(trans) = &self.rows[*index].trans {
+                        pass.set_bind_group(0, &trans.bind_group, &[]);
+                    } else {
+                        continue;
+                    }
+                }
+                DrawItem::Sun => continue,
+            }
             pass.draw_indexed(0..self.index_count, 0, 0..1);
         }
         // Pass 3: text. Current line uses the karaoke material, context rows
-        // use the plain mask material.
+        // and translation lines use the plain mask material.
         for item in &self.draw_items {
-            pass.set_pipeline(if item.role > 0.5 && item.role < 1.5 {
-                &self.row_pipeline
-            } else {
-                &self.plain_pipeline
-            });
-            pass.set_bind_group(0, &self.rows[item.index].bind_group, &[]);
+            match item {
+                DrawItem::Row { index, role } => {
+                    pass.set_pipeline(if *role > 0.5 && *role < 1.5 {
+                        &self.row_pipeline
+                    } else {
+                        &self.plain_pipeline
+                    });
+                    pass.set_bind_group(0, &self.rows[*index].bind_group, &[]);
+                }
+                DrawItem::Trans { index } => {
+                    if let Some(trans) = &self.rows[*index].trans {
+                        pass.set_pipeline(&self.plain_pipeline);
+                        pass.set_bind_group(0, &trans.bind_group, &[]);
+                    } else {
+                        continue;
+                    }
+                }
+                DrawItem::Sun => continue,
+            }
             pass.draw_indexed(0..self.index_count, 0, 0..1);
         }
     }

@@ -525,7 +525,7 @@ impl AppCore {
                 .unwrap_or(line.time + 4.0);
             rows.push(mr_scene::LyricRow {
                 text: line.text.clone(),
-                translation: None,
+                translation: line.translation.clone(),
                 start: line.time,
                 end,
                 words: Vec::new(),
@@ -1584,9 +1584,9 @@ impl AppCore {
                     }
                     None => {}
                 },
-                mr_providers::ProviderEvent::Lyric(text) => {
-                    self.current_lrc = text.clone();
-                    let parsed = lyrics::parse_lrc(&text);
+                mr_providers::ProviderEvent::Lyric { lrc, translation } => {
+                    self.current_lrc = lrc.clone();
+                    let parsed = lyrics::parse_lrc_pair(&lrc, translation.as_deref());
                     if !parsed.is_empty() {
                         self.set_lyrics(Some(parsed));
                         self.ui.toast("歌词已加载");

@@ -194,6 +194,22 @@ fn fs_read(v: VsOut) -> @location(0) vec4<f32> {
     return vec4<f32>(vec3<f32>(1.0), halo * u.p5.z);
 }
 
+// Procedural solar bloom behind the current line (the original "sun"
+// bloom layer: exp radial core + wide halo, additive, masked at the quad
+// edges so the plane never shows a rectangular boundary).
+@fragment
+fn fs_sun(v: VsOut) -> @location(0) vec4<f32> {
+    let uv = v.uv;
+    let c = vec2<f32>((uv.x - 0.5) * 1.35, (uv.y - 0.54) * 0.92);
+    let d = length(c);
+    let core = exp(-d * d * 90.0);
+    let halo = exp(-d * 5.2) * 0.5;
+    let edge = smoothstep(0.0, 0.16, uv.x) * smoothstep(0.0, 0.16, 1.0 - uv.x)
+        * smoothstep(0.0, 0.20, uv.y) * smoothstep(0.0, 0.20, 1.0 - uv.y);
+    let amount = (core + halo) * edge * u.p1.z;
+    return vec4<f32>(u.solar_color.rgb * amount, amount);
+}
+
 // Additive glow quad (row glow texture, or the sun bloom in the original).
 // Premultiplied: rgb already carries the glow falloff so the One/One blend
 // adds nothing where the texture is black (the whole plane must not lighten).

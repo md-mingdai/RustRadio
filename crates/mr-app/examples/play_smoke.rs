@@ -57,8 +57,8 @@ fn main() {
                         }
                     }
                 }
-                mr_providers::ProviderEvent::Lyric(text) => {
-                    let parsed = mr_app::parse_lrc_public(&text);
+                mr_providers::ProviderEvent::Lyric { lrc, .. } => {
+                    let parsed = mr_app::parse_lrc_public(&lrc);
                     println!("LYRIC_OK lines={}", parsed);
                     got_lyric = true;
                 }

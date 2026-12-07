@@ -156,8 +156,9 @@ impl QqProvider {
     }
 
     /// Port of `handleQQLyric`: musicu first, then the legacy `c.y.qq.com`
-    /// endpoint when the first attempt yields no text.
-    pub async fn lyric(&self, mid: &str) -> Result<String> {
+    /// endpoint when the first attempt yields no text. `trans` carries the
+    /// time-aligned translation when the payload has one.
+    pub async fn lyric_pair(&self, mid: &str) -> Result<(String, Option<String>)> {
         let mid = mid.trim();
         if mid.is_empty() {
             return Err(anyhow!("QQ 歌曲缺少 mid"));
@@ -175,12 +176,19 @@ impl QqProvider {
             Ok(json) => {
                 let raw = json.pointer("/lyric/data/lyric").and_then(Value::as_str).unwrap_or("");
                 let decoded = decode_qq_lyric(raw);
-                if !decoded.is_empty() { return Ok(decoded); }
+                if !decoded.is_empty() {
+                    let trans = json
+                        .pointer("/lyric/data/trans")
+                        .and_then(Value::as_str)
+                        .map(decode_qq_lyric)
+                        .filter(|t| !t.trim().is_empty() && t.trim() != decoded.trim());
+                    return Ok((decoded, trans));
+                }
             }
             Err(err) => primary_error = Some(err),
         }
         match self.legacy_lyric(mid).await {
-            Ok(text) if !text.trim().is_empty() => Ok(text),
+            Ok(text) if !text.trim().is_empty() => Ok((text, None)),
             Ok(_) => match primary_error {
                 Some(err) => Err(err.context("QQ 音乐未找到歌词")),
                 None => Err(anyhow!("QQ 音乐未找到歌词")),

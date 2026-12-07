@@ -132,7 +132,12 @@ pub enum ProviderEvent {
         /// the UI shows the trial banner instead of pretending it is full.
         trial: bool,
     },
-    Lyric(String),
+    Lyric {
+        lrc: String,
+        /// Time-aligned translation lines (`tlyric`), when the platform has
+        /// one. Baked into a separate plane by the 3D lyric stage.
+        translation: Option<String>,
+    },
     /// Cover image bytes for a track card (fetched by URL, cached by the UI).
     Cover { url: String, bytes: Option<Vec<u8>> },
     /// Playlists of the signed-in account (my playlists / collected).
@@ -453,10 +458,10 @@ impl Netease {
                 }
             }
             ProviderCmd::Lyric { track } => {
-                let lrc = match track.source {
-                    Source::Netease => self.lyric(&track.id).await?,
-                    Source::Qq => self.qq.lyric(&track.id).await?,
-                    Source::Kugou => self.kugou.lyric(&kugou_track_from(&track)).await?,
+                let (lrc, translation) = match track.source {
+                    Source::Netease => self.lyric_pair(&track.id).await?,
+                    Source::Qq => self.qq.lyric_pair(&track.id).await?,
+                    Source::Kugou => (self.kugou.lyric(&kugou_track_from(&track)).await?, None),
                     Source::Qishui => {
                         let candidates = self
                             .search_netease(&format!("{} {}", track.title, track.artist), 8)
@@ -471,13 +476,13 @@ impl Netease {
                             )
                             .is_none()
                         }) {
-                            Some(best) => self.lyric(&best.id).await?,
+                            Some(best) => self.lyric_pair(&best.id).await?,
                             None => anyhow::bail!("汽水音乐暂无歌词"),
                         }
                     }
                 };
                 if let Some(ev) = ev {
-                    let _ = ev.send(ProviderEvent::Lyric(lrc));
+                    let _ = ev.send(ProviderEvent::Lyric { lrc, translation });
                 }
             }
             ProviderCmd::Daily => {
@@ -1748,7 +1753,9 @@ impl Netease {
         Ok((bytes.to_vec(), content_type))
     }
 
-    async fn lyric(&mut self, id: &str) -> Result<String> {
+    /// Lyric + translated lyric pair (`/api/song/lyric` returns `lrc` and
+    /// `tlyric` together; the original `fetchLyrics` keeps both).
+    async fn lyric_pair(&mut self, id: &str) -> Result<(String, Option<String>)> {
         let query = Query::new().param("id", id);
         let resp = self
             .client
@@ -1762,7 +1769,14 @@ impl Netease {
             .and_then(Value::as_str)
             .filter(|s| !s.trim().is_empty())
         {
-            return Ok(lyric_to_lrc(lrc));
+            let trans = resp
+                .body
+                .pointer("/tlyric/lyric")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty() && *s != lrc.trim())
+                .map(lyric_to_lrc);
+            return Ok((lyric_to_lrc(lrc), trans));
         }
         let resp = self
             .client
@@ -1770,11 +1784,13 @@ impl Netease {
             .await
             .context("NetEase lyric")?;
         self.absorb_cookies(&resp);
-        resp.body
+        let lrc = resp
+            .body
             .pointer("/lrc/lyric")
             .and_then(Value::as_str)
             .map(lyric_to_lrc)
-            .ok_or_else(|| anyhow!("该歌曲暂无歌词"))
+            .ok_or_else(|| anyhow!("该歌曲暂无歌词"))?;
+        Ok((lrc, None))
     }
 }
 
