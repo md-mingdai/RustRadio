@@ -1298,7 +1298,7 @@ fn build_row_texture(
     c.text_left(&artist, text_x, 72.0, 15.0, 0.0, artist_c, 500.0);
     // 9: centre action buttons.
     if center && playable {
-        let (btn_x, btn_y, btn_w, btn_h) = (656.0, 28.0, 104.0, 48.0);
+        let (btn_x, btn_y, btn_w, btn_h) = (656.0f32, 28.0f32, 104.0f32, 48.0f32);
         let mini = |c: &mut mr_scene::ShelfCanvas, mx: f32, fill: [f32; 4], stroke: [f32; 4]| {
             c.fill_round_rect(mx, 30.0, mx + 44.0, 74.0, 15.0, fill);
             c.stroke_round_rect(mx, 30.0, mx + 44.0, 74.0, 15.0, 1.1, stroke);
@@ -1350,7 +1350,7 @@ fn build_row_texture(
         c.line(nx - 8.0, ny, nx + 8.0, ny, 2.8, [1.0, 1.0, 1.0, 0.90]);
         // Play pill.
         let (px0, py0, px1, py1) = (btn_x, btn_y, btn_x + btn_w, btn_y + btn_h);
-        let dir = (px1 - px0, py1 - py0);
+        let dir: (f32, f32) = (px1 - px0, py1 - py0);
         let len = (dir.0 * dir.0 + dir.1 * dir.1).sqrt().max(0.0001);
         let (dx, dy) = (dir.0 / len, dir.1 / len);
         let cx = (px0 + px1) * 0.5;

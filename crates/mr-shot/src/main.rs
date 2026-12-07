@@ -349,6 +349,38 @@ async fn run() -> Result<()> {
             // down the cover-flow.
             app.ui.shelf.center = 2.0;
         }
+        "shelf-detail" => {
+            // Shelf with the second-level detail list open (scene panel).
+            app.seed_demo_queue();
+            app.force_main();
+            app.ui.home = false;
+            app.ui.playing = true;
+            app.ui.shelf.open = true;
+            app.ui.shelf.center = 2.0;
+            app.ui.shelf.detail = Some(2);
+            app.ui.shelf.detail_id = Some("demo-2".to_string());
+            app.ui.shelf.tracks = [
+                ("Infinity", "Jaymes Young", 231, true),
+                ("Overlimit", "RANGE / NENX", 198, false),
+                ("BRUTAL (hardtek)", "EAST-LHL", 225, false),
+                ("Gasolina", "Daddy Yankee", 213, false),
+                ("夜航星", "不才", 265, false),
+                ("城外月光", "蓝心慈Cariny", 254, false),
+                ("世纪末寂夜", "icyball 冰球乐团", 242, false),
+                ("卸载", "杨默依Moi", 208, false),
+            ]
+            .iter()
+            .enumerate()
+            .map(|(i, (t, a, d, liked))| mr_app::shelf::ShelfTrack {
+                id: format!("demo-{i}"),
+                liked: *liked,
+                title: (*t).to_string(),
+                artist: (*a).to_string(),
+                duration: *d,
+                cover_url: None,
+            })
+            .collect();
+        }
         "guide" => {
             // First-run spotlight tour over the player stage; the tour peeks
             // the search bar open on its step (`setPeek(search, true)`).
