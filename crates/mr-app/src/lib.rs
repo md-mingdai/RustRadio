@@ -1226,6 +1226,7 @@ impl AppCore {
                     None
                 },
                 glass: Vec::new(),
+                shelf: None,
             };
             // Panel rects are in window points; the scene target covers
             // exactly `full`, so shift them into its local space.
@@ -1240,8 +1241,8 @@ impl AppCore {
             if self.ui.shelf.open || self.ui.shelf.open_mix() > 0.001 {
                 frame.shelf = self.ui.shelf.scene.clone();
             }
-            self.ui.scene_camera = Some(frame.camera);
-            self.ui.scene_aspect = full.width() / full.height().max(1.0);
+            self.ui.shelf.scene_camera = Some(frame.camera);
+            self.ui.shelf.scene_aspect = full.width() / full.height().max(1.0);
             // The shelf shares the particle group's rotation and audio levels
             // for the card canvases (beat progress line / breathing).
             self.ui.shelf.group_rot = [self.particle_rot.0, self.particle_rot.1];

@@ -17,6 +17,8 @@ use egui::{
     Align2, Color32, CornerRadius, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2,
 };
 
+use mr_scene::ShelfCanvas;
+
 use crate::anim::{self, Animated, Easing};
 
 /// Half of the original 720×360 shelf canvas.
@@ -159,6 +161,10 @@ pub struct ShelfState {
     /// Particle-group rotation (cards share the cover cloud's world
     /// quaternion, `01-manager-core.js:774-793`).
     pub group_rot: [f32; 2],
+    /// Camera of the frame being laid out (hit projection) and the scene
+    /// aspect; set by the shell before `ui::draw`.
+    pub scene_camera: Option<mr_scene::OrbitCamera>,
+    pub scene_aspect: f32,
     /// Audio levels feeding the card textures (progress line / beat pulse).
     pub audio_bass: f32,
     pub audio_beat: f32,
@@ -228,6 +234,8 @@ impl ShelfState {
             scene: None,
             art_rev: 1,
             group_rot: [0.0, 0.0],
+            scene_camera: None,
+            scene_aspect: 1.0,
             audio_bass: 0.0,
             audio_beat: 0.0,
             hover_mix: Vec::new(),

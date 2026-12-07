@@ -545,10 +545,6 @@ pub struct UiState {
     pub login_order: [usize; 4],
     /// Wall clock until the `.connecting` breathe ends.
     pub login_connecting_until: f64,
-    /// Camera the scene uses this frame (set by the app before `draw`; the
-    /// shelf projects its quads with it for hit tests).
-    pub scene_camera: Option<mr_scene::OrbitCamera>,
-    pub scene_aspect: f32,
     pub qr_texture: Option<egui::TextureHandle>,
     pub cookie_input: String,
     pub cookie_submit: bool,
@@ -776,8 +772,6 @@ impl UiState {
             login_pending: None,
             login_order: [0, 1, 2, 3],
             login_connecting_until: 0.0,
-            scene_camera: None,
-            scene_aspect: 1.0,
             qr_texture: None,
             cookie_input: String::new(),
             cookie_submit: false,
