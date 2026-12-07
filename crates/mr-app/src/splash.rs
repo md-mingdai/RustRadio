@@ -554,7 +554,7 @@ fn draw_tracked_center(
             ..Default::default()
         },
     );
-    let galley = p.ctx().fonts(|f| f.layout_job(job));
+    let galley = p.layout_job(job);
     let pos = Pos2::new(cx - galley.size().x * 0.5, cy - galley.size().y * 0.5);
     p.galley(pos, galley, color);
 }
