@@ -29,6 +29,9 @@ pub struct ProviderLoginStatus {
     pub has_cookie: bool,
     /// Playback credentials present (QQ playback key, Kugou token).
     pub playback_ready: bool,
+    /// Signed in on the website but missing the playback ticket
+    /// (`authorizationIncomplete`, `server.js:2561-2584`).
+    pub authorization_incomplete: bool,
     pub user_id: String,
     pub message: String,
 }
@@ -144,16 +147,48 @@ fn percent_decode(input: &str) -> String {
     String::from_utf8_lossy(&out).to_string()
 }
 
+/// QQ identity per `desktop/main.js:2372-2382`: WeChat logins
+/// (`login_type=2` / `wxopenid`) switch to `wxuin`.
+fn qq_uin(map: &std::collections::BTreeMap<String, String>) -> Option<&str> {
+    let wx = map.get("login_type").map(|v| v == "2").unwrap_or(false)
+        || map.contains_key("wxopenid");
+    let keys: &[&str] = if wx {
+        &["wxuin", "uin", "p_uin"]
+    } else {
+        &["uin", "qqmusic_uin", "wxuin", "p_uin"]
+    };
+    get(map, keys)
+}
+
+/// Keys that only prove a website login (not playback).
+fn qq_login_key(map: &std::collections::BTreeMap<String, String>) -> Option<&str> {
+    get(
+        map,
+        &[
+            "qm_keyst",
+            "qqmusic_key",
+            "music_key",
+            "wxskey",
+            "p_skey",
+            "skey",
+            "psrf_qqaccess_token",
+            "psrf_qqrefresh_token",
+            "wxrefresh_token",
+        ],
+    )
+}
+
+/// `server.js:1059-1062`: the playback ticket keys.
+fn qq_playback_key(map: &std::collections::BTreeMap<String, String>) -> Option<&str> {
+    get(map, &["qm_keyst", "qqmusic_key", "music_key", "wxskey"])
+}
+
 /// True when a cookie string carries a signed-in session for the provider.
 pub fn cookie_logged_in(source: Source, header: &str) -> bool {
     let map = parse_cookie(header);
     match source {
         Source::Netease => map.contains_key("MUSIC_U"),
-        Source::Qq => {
-            let uin = get(&map, &["uin", "p_uin", "ptui_loginuin", "wxuin"]);
-            let key = get(&map, &["qm_keyst", "qqmusic_key", "music_key", "p_skey"]);
-            uin.is_some() && key.is_some()
-        }
+        Source::Qq => qq_uin(&map).is_some() && qq_login_key(&map).is_some(),
         Source::Kugou => {
             let kugoo = get(&map, &["KuGoo", "kugou", "Kugou"]).unwrap_or("");
             let compound = parse_kugoo_compound(kugoo);
@@ -165,7 +200,9 @@ pub fn cookie_logged_in(source: Source, header: &str) -> bool {
                 .or_else(|| compound.get("t").map(|s| s.as_str()))
                 .or_else(|| compound.get("token").map(|s| s.as_str()))
                 .unwrap_or("");
-            (!userid.is_empty() && userid != "0") || !kugoo.is_empty() || !token.is_empty()
+            // `kugou-api.js:650-651`: a userid (not "0") or a `KuGoo`
+            // compound means signed in; the token is only needed to play.
+            (!userid.is_empty() && userid != "0") || !kugoo.is_empty()
         }
         Source::Qishui => ["sessionid", "sessionid_ss", "sid_guard", "sid_tt"]
             .iter()
@@ -190,9 +227,14 @@ pub async fn provider_status(http: &reqwest::Client, source: Source) -> Provider
             status.nickname = "网易云用户".to_string();
         }
         Source::Qq => {
-            let uin = get(&map, &["uin", "p_uin"]).unwrap_or("").to_string();
-            status.user_id = uin.trim_start_matches('o').to_string();
-            status.playback_ready = status.logged_in;
+            let uin = qq_uin(&map).unwrap_or("").to_string();
+            status.user_id = uin
+                .trim_start_matches('o')
+                .trim_start_matches('0')
+                .to_string();
+            // `desktop/main.js:2384-2393`: only qm_keyst/qqmusic_key/
+            // music_key/wxskey unlock playback; p_skey is a web-login key.
+            status.playback_ready = qq_uin(&map).is_some() && qq_playback_key(&map).is_some();
             status.nickname = if status.user_id.is_empty() {
                 "QQ 音乐用户".to_string()
             } else {
@@ -237,15 +279,20 @@ pub async fn provider_status(http: &reqwest::Client, source: Source) -> Provider
             let token = get(&map, &["token", "Token", "t", "T"])
                 .or_else(|| compound.get("t").map(|s| s.as_str()))
                 .unwrap_or("");
-            status.playback_ready = status.logged_in && !token.is_empty();
+            // `kugou-api.js:650-651`: playback needs userid + token.
+            let userid_ok = !status.user_id.is_empty() && status.user_id != "0";
+            status.playback_ready = userid_ok && !token.is_empty();
         }
         Source::Qishui => {
             status.nickname = "汽水音乐用户".to_string();
             status.playback_ready = status.logged_in;
         }
     }
+    status.authorization_incomplete = status.logged_in && !status.playback_ready;
     if !status.logged_in {
         status.message = "Cookie 无效或已过期".to_string();
+    } else if status.authorization_incomplete {
+        status.message = "网页登录已同步，播放授权尚未完成，请重新打开官方登录窗口".to_string();
     }
     status
 }
