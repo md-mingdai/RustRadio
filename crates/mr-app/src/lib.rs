@@ -216,6 +216,25 @@ impl AppCore {
             .unwrap_or(false);
         ui.login_connected_providers = mr_providers::stored_logins();
         ui.login_connected = ui.login_connected_providers.iter().any(|v| *v);
+        // `mineradio-account-provider-order-v1`: restore a valid permutation
+        // of the four provider rows, falling back to the default order.
+        if saved.provider_order.len() == 4 {
+            let mut seen = [false; 4];
+            let mut ok = true;
+            for &v in &saved.provider_order {
+                let v = v as usize;
+                if v >= 4 || seen[v] {
+                    ok = false;
+                    break;
+                }
+                seen[v] = true;
+            }
+            if ok {
+                for (slot, &v) in saved.provider_order.iter().enumerate() {
+                    ui.login_order[slot] = v as usize;
+                }
+            }
+        }
         // Restore the previous session's queue so the next/prev and the
         // panels work immediately; playback resumes (paused, at the saved
         // position) once the shell enters the main stage.
@@ -437,6 +456,7 @@ impl AppCore {
             playlist_pinned: self.ui.playlist_pinned,
             fx_fab_auto_hide: self.ui.fx_fab_auto_hide,
             capsule_auto_hide: self.ui.capsule_auto_hide,
+            provider_order: self.ui.login_order.iter().map(|&v| v as u8).collect(),
         }
     }
 
@@ -1601,6 +1621,9 @@ impl AppCore {
                     };
                     self.ui.login_connected_providers[idx] = true;
                     self.ui.login_connected = true;
+                    if self.ui.login_pending == Some(idx) {
+                        self.ui.login_pending = None;
+                    }
                     if source == mr_providers::Source::Netease {
                         self.ui.login_ok = true;
                         self.ui.login_open = false;
@@ -1657,6 +1680,7 @@ impl AppCore {
                     // The node graph shows NetEase as wired once signed in.
                     self.ui.login_connected_providers[0] = true;
                     self.ui.login_connected = true;
+                    self.ui.login_pending = None;
                     self.ui.login_provider = 0;
                     // Auto refresh (original `refreshLoginStatus`): profile,
                     // the user's playlists and the daily mix all refresh the

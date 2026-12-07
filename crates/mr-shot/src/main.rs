@@ -291,18 +291,19 @@ async fn run() -> Result<()> {
             ];
         }
         "login" => {
-            // Node-graph login modal over the visualizer (the resting state
-            // from `login-3.png`, player bar and starfield behind it).
+            // Node-graph login modal over the (visible, dimmed) home
+            // dashboard — the card is translucent in MR and the blur behind
+            // is what gives it the teal cast.
             app.seed_demo_queue();
             app.force_main();
-            app.ui.home = false;
+            app.ui.home = true;
             app.ui.login_open = true;
             app.ui.login_status = "拖动接口到 MR 接入口后开始登录。".to_string();
         }
         "login-drawer" => {
             app.seed_demo_queue();
             app.force_main();
-            app.ui.home = false;
+            app.ui.home = true;
             app.ui.login_open = true;
             app.ui.login_drawer_open = true;
             app.ui.login_connected_providers[0] = true;
@@ -311,12 +312,24 @@ async fn run() -> Result<()> {
         "login-cookie" => {
             app.seed_demo_queue();
             app.force_main();
-            app.ui.home = false;
+            app.ui.home = true;
             app.ui.login_open = true;
             app.ui.login_drawer_open = true;
             app.ui.login_mode = 1;
             app.ui.provider_cookie_input = "MUSIC_U=...; __csrf=...".to_string();
             app.ui.login_status = "等待保存 Cookie".to_string();
+        }
+        "login-pending" => {
+            // A just-dropped wire: gold pending dash + `.connecting` breathe.
+            app.seed_demo_queue();
+            app.force_main();
+            app.ui.home = true;
+            app.ui.login_open = true;
+            app.ui.login_drawer_open = true;
+            app.ui.login_provider = 1;
+            app.ui.login_pending = Some(1);
+            app.ui.login_connecting_until = 999.0;
+            app.ui.login_status = "正在打开官方登录窗口…".to_string();
         }
         "shelf" => {
             app.seed_demo_queue();

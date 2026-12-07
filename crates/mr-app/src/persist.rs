@@ -68,6 +68,14 @@ pub struct PersistedState {
     pub fx_fab_auto_hide: bool,
     /// `mineradio-user-capsule-auto-hide-v1`.
     pub capsule_auto_hide: bool,
+    /// `mineradio-account-provider-order-v1`: display order of the login
+    /// node graph's provider rows (indices into the 4 providers).
+    #[serde(default = "default_provider_order")]
+    pub provider_order: Vec<u8>,
+}
+
+fn default_provider_order() -> Vec<u8> {
+    vec![0, 1, 2, 3]
 }
 
 fn default_quality_prefs() -> Vec<String> {
@@ -107,6 +115,7 @@ impl Default for PersistedState {
             playlist_pinned: false,
             fx_fab_auto_hide: false,
             capsule_auto_hide: false,
+            provider_order: default_provider_order(),
         }
     }
 }

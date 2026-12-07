@@ -204,6 +204,28 @@ pub struct Pulse {
     pub color: Color32,
 }
 
+/// Wire drag from a provider output port to the MR input (`dragging-line`).
+#[derive(Clone, Copy, Default)]
+pub struct LoginWireDrag {
+    /// Provider index the wire starts from.
+    pub provider: usize,
+    /// Source port centre.
+    pub from: Pos2,
+    /// Latest pointer position (unsnapped).
+    pub raw: Pos2,
+    /// Drop test passed on this frame.
+    pub over_hub: bool,
+}
+
+/// Grip drag that reorders provider rows (`sorting-provider`).
+#[derive(Clone, Copy, Default)]
+pub struct LoginRowDrag {
+    pub provider: usize,
+    pub press: Pos2,
+    /// Passed the 5 px threshold.
+    pub active: bool,
+}
+
 pub struct UiState {
     pub home: bool,
     pub diy: bool,
@@ -514,6 +536,15 @@ pub struct UiState {
     /// Providers that already have a live session (draw a connected line and
     /// a champagne border).
     pub login_connected_providers: [bool; 4],
+    /// Active wire drag (port → hub) and grip reorder drag.
+    pub login_wire_drag: Option<LoginWireDrag>,
+    pub login_row_drag: Option<LoginRowDrag>,
+    /// Transient "dropped on MR, waiting for login" provider (`loginWorkflowPendingProvider`).
+    pub login_pending: Option<usize>,
+    /// Display order of provider rows (`mineradio-account-provider-order-v1`).
+    pub login_order: [usize; 4],
+    /// Wall clock until the `.connecting` breathe ends.
+    pub login_connecting_until: f64,
     pub qr_texture: Option<egui::TextureHandle>,
     pub cookie_input: String,
     pub cookie_submit: bool,
@@ -736,6 +767,11 @@ impl UiState {
             login_external: [false; 4],
             login_connected: false,
             login_connected_providers: [false; 4],
+            login_wire_drag: None,
+            login_row_drag: None,
+            login_pending: None,
+            login_order: [0, 1, 2, 3],
+            login_connecting_until: 0.0,
             qr_texture: None,
             cookie_input: String::new(),
             cookie_submit: false,
@@ -8182,8 +8218,11 @@ fn draw_login_modal(
     }
     let scale = 0.965 + 0.035 * panel_mix;
     // `.dual-login-modal { width: fit-content; min-width: min(610px,…);
-    // max-width: min(720px,…); padding: 24px 30px 26px; radius 24 }`.
-    let content_w: f32 = 610.0;
+    // max-width: min(720px,…); padding: 24px 30px 26px; radius 24 }`. The
+    // collapsed auth drawer (`max-height:0; visibility:hidden`) still
+    // contributes its max-content width, so the real window builds the card
+    // at the 720px max — verified against the Windows screenshot.
+    let content_w: f32 = 720.0;
     let panel_w = content_w.min(full.width() - 44.0);
     // `.dual-login-modal` is content-sized (`index.css:7676-7687`,
     // `8920-8970`). Sampled card spans y 312..589 = 277px with the rows at
@@ -8230,22 +8269,15 @@ fn draw_login_modal(
     rounded_gradient(painter, rect, 24, |p| {
         let tx = ((p.x - rect.left()) / rect.width()).clamp(0.0, 1.0);
         let ty = ((p.y - rect.top()) / rect.height()).clamp(0.0, 1.0);
-        // Right-edge column sampled 25 at the top → 2 at the bottom: flat
-        // for the first quarter, then falling off linearly.
-        let base = if ty <= 0.25 {
-            26.0
-        } else {
-            (26.0 - (ty - 0.25) / 0.62 * 24.5).max(1.5)
-        };
-        // The left edge runs ~13 brighter at the top, ~7 through the middle.
-        let lift = (7.5 + 5.5 * (1.0 - (ty / 0.18)).clamp(0.0, 1.0)) * (1.0 - tx).powf(1.35);
-        let v = (base + lift).clamp(0.0, 255.0);
-        Color32::from_rgba_unmultiplied(
-            v as u8,
-            (v + 0.5) as u8,
-            (v + 1.5) as u8,
-            a(247.0),
-        )
+        // The CSS card is only 34% opaque over a blurred, 78%-dimmed home
+        // page, which gives it a strong teal cast over the dashboard:
+        // sampled left edge (19,44,44) → right (6,30,29) at the top,
+        // (13,28,27)/(16,29,30) mid, (6,12,14)/(6,7,8) at the bottom. egui
+        // has no backdrop blur, so the sampled ramp is baked into a
+        // near-opaque fill: G ≈ B, R ≈ 0.43·G with an extra right-edge fall.
+        let g = (44.0 - 30.0 * ty - 14.0 * tx + 1.7 * tx * ty).clamp(4.0, 255.0);
+        let r = (g * 0.43 - 6.0 * tx * (1.0 - ty)).clamp(2.0, 255.0);
+        Color32::from_rgba_unmultiplied(r as u8, g as u8, g as u8, a(243.0))
     });
     // Radial highlight at 18% 10% (white .09) and accent at 78% 62%.
     let glow = painter.with_clip_rect(rect.shrink(8.0));
@@ -8272,12 +8304,12 @@ fn draw_login_modal(
             Pos2::new(rect.left() + 22.0, rect.top() + 0.5),
             Pos2::new(rect.right() - 22.0, rect.top() + 0.5),
         ],
-        Stroke::new(1.0, white_a((26.0 * panel_mix) as u8)),
+        Stroke::new(1.0, Color32::from_rgba_unmultiplied(150, 196, 192, (26.0 * panel_mix) as u8)),
     );
     painter.rect_stroke(
         rect,
         corner(24),
-        Stroke::new(1.0, white_a((15.0 * panel_mix) as u8)),
+        Stroke::new(1.0, Color32::from_rgba_unmultiplied(140, 180, 176, (15.0 * panel_mix) as u8)),
         StrokeKind::Inside,
     );
     // `.login-panel-head` is absolutely positioned at `top:12 right:12` with
@@ -8291,21 +8323,21 @@ fn draw_login_modal(
     painter.circle_filled(close.center(), 14.5, white_a((10.0 + 15.0 * close_h) as u8));
     painter.circle_stroke(close.center(), 14.5, Stroke::new(1.0, white_a(22)));
     // `.login-panel-close` glyph: a thin 11px cross, not a text "×".
-    let xc = lerp_color(white_a(148), Color32::WHITE, close_h);
+    let xc = lerp_color(white_a(170), Color32::WHITE, close_h);
     let xo = 5.5;
     painter.line_segment(
         [
             Pos2::new(close.center().x - xo, close.center().y - xo),
             Pos2::new(close.center().x + xo, close.center().y + xo),
         ],
-        Stroke::new(1.4, xc),
+        Stroke::new(1.8, xc),
     );
     painter.line_segment(
         [
             Pos2::new(close.center().x + xo, close.center().y - xo),
             Pos2::new(close.center().x - xo, close.center().y + xo),
         ],
-        Stroke::new(1.4, xc),
+        Stroke::new(1.8, xc),
     );
     if close_resp.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -8347,6 +8379,10 @@ fn draw_login_modal(
 /// switch / output port) and the hub (input port / MR orb / copy / 扫码 +
 /// Cookie mode nodes). The accent token is **white** (`--fc-accent:#FFF`),
 /// so every node chrome is a white-grey, not mint.
+///
+/// Interactions mirror `03-login-modal-flows.js`: wires drag from the output
+/// port with no threshold and drop on the in-port / hub / 108px halo; the
+/// grip reorders rows past a 5px threshold; edges render under the nodes.
 fn draw_login_graph(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, rect: Rect) {
     let prov_w = 248.0f32;
     let hub_w = 168.0f32;
@@ -8373,33 +8409,216 @@ fn draw_login_graph(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState,
 
     let names = ["网易云", "QQ 音乐", "酷狗音乐", "汽水音乐"];
     let logos = ["NE", "QQ", "KG", "QS"];
+
+    // Rows follow `mineradio-account-provider-order-v1` (drag reorder below).
+    let mut rows: [Rect; 4] = [Rect::NOTHING; 4];
     let mut ports: [Pos2; 4] = [Pos2::ZERO; 4];
-    for i in 0..4 {
-        let row = Rect::from_min_size(
-            Pos2::new(prov_x, graph_top + i as f32 * (row_h + row_gap)),
+    for (slot, &p) in s.login_order.iter().enumerate() {
+        rows[p] = Rect::from_min_size(
+            Pos2::new(prov_x, graph_top + slot as f32 * (row_h + row_gap)),
             Vec2::new(prov_w, row_h),
         );
+        // `.flow-port.out { right: -12px }` on a 40px hit box ⇒ centre 4px
+        // past the row edge.
+        ports[p] = Pos2::new(rows[p].right() + 4.0, rows[p].center().y);
+    }
+    // `.login-node-hub`: 168 × 149 (37px orb row + 9 + two 32px mode nodes
+    // + 13px padding).
+    let hub = Rect::from_center_size(
+        Pos2::new(hub_x + hub_w * 0.5, prov_cy),
+        Vec2::new(hub_w, 149.0),
+    );
+    // `.flow-port.in { left: -10px }` — centre 4px left of the hub edge.
+    let in_port = Pos2::new(hub.left() - 4.0, hub.center().y);
+    let in_hit = Rect::from_center_size(in_port, Vec2::splat(40.0));
+
+    let t_now = ui.input(|i| i.time);
+    let ptr = ui.input(|i| i.pointer.interact_pos());
+    let pressed = ui.input(|i| i.pointer.primary_pressed());
+    let down = ui.input(|i| i.pointer.primary_down());
+    let released = ui.input(|i| i.pointer.any_released());
+
+    // --- Wire drag (`dragging-line`): starts on any output port press with
+    // no movement threshold; drop hits the in-port, the hub or 108px around
+    // the in-port. Release outside cancels silently.
+    if pressed {
+        if let Some(pt) = ptr {
+            for &p in &s.login_order {
+                if Rect::from_center_size(ports[p], Vec2::splat(40.0)).contains(pt) {
+                    s.login_provider = p;
+                    s.login_wire_drag = Some(LoginWireDrag {
+                        provider: p,
+                        from: ports[p],
+                        raw: pt,
+                        over_hub: false,
+                    });
+                    break;
+                }
+            }
+        }
+    }
+    if let Some(mut d) = s.login_wire_drag {
+        if let Some(pt) = ptr {
+            d.raw = pt;
+        }
+        d.over_hub = in_hit.contains(d.raw) || hub.contains(d.raw) || d.raw.distance(in_port) <= 108.0;
+        if released {
+            if d.over_hub {
+                login_start_flow(s, d.provider, t_now);
+            }
+            s.login_wire_drag = None;
+        } else if down {
+            s.login_wire_drag = Some(d);
+            ui.ctx().request_repaint();
+        } else {
+            s.login_wire_drag = None;
+        }
+    }
+    if s.login_wire_drag.is_some() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+    }
+
+    // --- Row reorder (`sorting-provider`): starts on the 18×32 grip only,
+    // 5px threshold, continuous reorder (no drop commit).
+    if pressed {
+        if let Some(pt) = ptr {
+            for &p in &s.login_order {
+                let grip = Rect::from_center_size(
+                    Pos2::new(rows[p].left() + 14.0, rows[p].center().y),
+                    Vec2::new(18.0, 32.0),
+                );
+                if grip.contains(pt) {
+                    s.login_provider = p;
+                    s.login_row_drag = Some(LoginRowDrag { provider: p, press: pt, active: false });
+                    break;
+                }
+            }
+        }
+    }
+    if let Some(mut d) = s.login_row_drag {
+        if let Some(pt) = ptr {
+            if !d.active && (pt - d.press).length() >= 5.0 {
+                d.active = true;
+            }
+            if d.active {
+                let slot = (((pt.y - graph_top) / (row_h + row_gap)).floor() as i32).clamp(0, 3) as usize;
+                let cur = s.login_order.iter().position(|&q| q == d.provider).unwrap_or(0);
+                if slot != cur {
+                    let val = s.login_order[cur];
+                    if cur < slot {
+                        for k in cur..slot {
+                            s.login_order[k] = s.login_order[k + 1];
+                        }
+                    } else {
+                        for k in (slot + 1..=cur).rev() {
+                            s.login_order[k] = s.login_order[k - 1];
+                        }
+                    }
+                    s.login_order[slot] = val;
+                }
+            }
+        }
+        if released {
+            s.login_row_drag = None;
+        } else if down {
+            s.login_row_drag = Some(d);
+            ui.ctx().request_repaint();
+        } else {
+            s.login_row_drag = None;
+        }
+    }
+
+    // --- Edges first (SVG sits under the nodes). Connected wires are a
+    // white .46 core with a 7px halo; a just-dropped provider shows the gold
+    // pending dash until its login state flips.
+    for &p in &s.login_order {
+        if !s.login_connected_providers[p] {
+            continue;
+        }
+        let path = login_wire_points(ports[p], in_port);
+        painter.add(egui::Shape::line(path.clone(), Stroke::new(7.0, white_a(26))));
+        painter.add(egui::Shape::line(path, Stroke::new(1.6, white_a(117))));
+    }
+    if let Some(p) = s.login_pending.filter(|p| !s.login_connected_providers[*p]) {
+        let path = login_wire_points(ports[p], in_port);
+        dashed_polyline(
+            painter,
+            &path,
+            Stroke::new(1.6, Color32::from_rgba_unmultiplied(244, 210, 138, 128)),
+            5.0,
+            6.0,
+            0.0,
+        );
+    }
+    if let Some(d) = s.login_wire_drag {
+        let target = if d.raw.distance(in_port) <= 92.0 { in_port } else { d.raw };
+        let path = login_wire_points(d.from, target);
+        painter.add(egui::Shape::line(path.clone(), Stroke::new(7.0, white_a(18))));
+        // `stroke-dashoffset` animates at 22px/s along a 6/5 dash pattern.
+        let phase = -((t_now as f32 * 22.0) % 11.0);
+        dashed_polyline(painter, &path, Stroke::new(1.6, white_a(194)), 6.0, 5.0, phase);
+    }
+
+    // `.login-node-graph::before`: 1px divider 8px right of the graph
+    // centre, fading in at 18% and out at 82%.
+    let div_stops: [(f32, Color32); 5] = [
+        (0.0, white_a(0)),
+        (0.18, white_a((41.0 * 0.47) as u8)),
+        (0.5, white_a((76.0 * 0.47) as u8)),
+        (0.82, white_a((31.0 * 0.47) as u8)),
+        (1.0, white_a(0)),
+    ];
+    for w in div_stops.windows(2) {
+        let (t0, c0) = w[0];
+        let (t1, c1) = w[1];
+        let seg = Rect::from_min_max(
+            Pos2::new(div_x, div_top + (div_bot - div_top) * t0),
+            Pos2::new(div_x + 1.0, div_top + (div_bot - div_top) * t1),
+        );
+        gradient_rect(painter, seg, c0, c1);
+    }
+
+    // --- Provider rows.
+    let reordering = s.login_row_drag.map(|d| d.provider);
+    for &i in &s.login_order.clone() {
+        let mut row = rows[i];
+        let dragged = reordering == Some(i);
+        if dragged {
+            // `translateY(-1) scale(1.01)` on the lifted row.
+            row = row.translate(egui::vec2(0.0, -1.0)).expand(0.5);
+        }
+        // Non-dragged rows dim to 72% while a reorder is in flight.
+        let dim = if reordering.is_some() && !dragged { 0.72 } else { 1.0 };
         let resp = interact(ui, row, &format!("login-provider-{i}"), Sense::click());
         let h = hover_amount(ui, &resp);
         let selected = s.login_provider == i;
         let connected = s.login_connected_providers[i];
+        let pending = s.login_pending == Some(i) && !connected;
         // `linear-gradient(90deg, rgba(255,255,255,.042), rgba(255,255,255,.014))`
-        // plus `inset 0 1px 0 rgba(255,255,255,.05)`: the row lightens
-        // toward its top-left edge (sampled 61 → 36 across the row, 56 → 47
-        // top to bottom).
-        let hv = 1.0 + 0.22 * h;
+        // with the sampled brightness peak at t≈0.2 (row reads (30,42,43) at
+        // the left, peaks (39,48,48) around 20%, then falls to (18,18,19)).
+        let hv = (1.0 + 0.22 * h) * dim;
         rounded_gradient(painter, row, 13, |p| {
             let tx = ((p.x - row.left()) / row.width()).clamp(0.0, 1.0);
             let ty = ((p.y - row.top()) / row.height()).clamp(0.0, 1.0);
-            let v = (1.5 + 10.0 * (1.0 - tx).powi(2) + 3.0 * (1.0 - ty)) * hv;
+            let bell = (-((tx - 0.20) / 0.22).powi(2)).exp();
+            let v = (1.5 + 6.0 * (1.0 - tx) + 8.0 * bell + 3.0 * (1.0 - ty)) * hv;
             white_a(v.clamp(0.0, 255.0) as u8)
         });
         if selected {
-            painter.rect_filled(row, corner(13), white_a(6));
+            painter.rect_filled(row, corner(13), white_a((6.0 * dim) as u8));
         }
         // `.external-on { background: linear-gradient(135deg, rgba(244,210,138,.09), rgba(255,255,255,.030)) }`
         if s.login_external[i] {
-            painter.rect_filled(row, corner(13), Color32::from_rgba_unmultiplied(244, 210, 138, 12));
+            painter.rect_filled(
+                row,
+                corner(13),
+                Color32::from_rgba_unmultiplied(244, 210, 138, (12.0 * dim) as u8),
+            );
+        }
+        // Pending rows: champagne `.09` gradient + `.26` border.
+        if pending {
+            painter.rect_filled(row, corner(13), Color32::from_rgba_unmultiplied(244, 210, 138, 23));
         }
         painter.rect_stroke(
             row,
@@ -8408,10 +8627,12 @@ fn draw_login_graph(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState,
                 1.0,
                 if connected {
                     Color32::from_rgba_unmultiplied(244, 210, 138, 77)
+                } else if pending {
+                    Color32::from_rgba_unmultiplied(244, 210, 138, 66)
                 } else if s.login_external[i] {
                     Color32::from_rgba_unmultiplied(244, 210, 138, 87)
                 } else {
-                    white_a((13.0 + 18.0 * h) as u8)
+                    white_a(((13.0 + 18.0 * h) * dim) as u8)
                 },
             ),
             StrokeKind::Inside,
@@ -8424,35 +8645,41 @@ fn draw_login_graph(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState,
                     Vec2::new(2.0, row.height() - 24.0),
                 ),
                 corner(1),
-                white_a(if connected { 219 } else { 150 }),
+                white_a(219),
             );
         }
         // `.login-provider-sort-handle`: 18×32 grip, three 8px lines.
         let handle = Rect::from_center_size(Pos2::new(row.left() + 14.0, row.center().y), Vec2::new(18.0, 32.0));
-        painter.rect_filled(handle, corner(9), white_a(10));
+        painter.rect_filled(handle, corner(9), white_a((10.0 * dim) as u8));
         for k in 0..3 {
             painter.line_segment(
                 [
                     Pos2::new(handle.center().x - 4.0, handle.center().y - 3.0 + k as f32 * 3.0),
                     Pos2::new(handle.center().x + 4.0, handle.center().y - 3.0 + k as f32 * 3.0),
                 ],
-                Stroke::new(1.0, white_a(143)),
+                Stroke::new(1.0, white_a((143.0 * dim) as u8)),
             );
         }
         // `.provider-logo`: 31×31 r10, white `.14` fill, initials 10px/950.
         let logo = Rect::from_center_size(Pos2::new(row.left() + 49.0, row.center().y), Vec2::splat(31.0));
-        painter.rect_filled(logo, corner(10), white_a(40));
-        painter.rect_stroke(logo, corner(10), Stroke::new(1.0, white_a(20)), StrokeKind::Inside);
-        text_c_bold(painter, logo.center(), logos[i], 10.0, white_a(245));
+        painter.rect_filled(logo, corner(10), white_a((40.0 * dim) as u8));
+        painter.rect_stroke(
+            logo,
+            corner(10),
+            Stroke::new(1.0, white_a((20.0 * dim) as u8)),
+            StrokeKind::Inside,
+        );
+        text_c_bold(painter, logo.center(), logos[i], 10.0, white_a((245.0 * dim) as u8));
         let name_w = if connected { 60.0 } else { 90.0 };
         text_l_bold(
             painter,
             Pos2::new(logo.right() + 8.0, row.center().y),
             truncate(names[i], name_w, 13.0),
             13.0,
-            white_a(235),
+            white_a((235.0 * dim) as u8),
         );
-        // `.login-provider-state-badge` (only once connected): champagne pill.
+        // `.login-provider-state-badge` (only once connected): champagne pill
+        // with the 135° `#fff3c2 → #f4d28a(46%) → #c9963d` ramp + 10px glow.
         if connected {
             // grid column 4: `auto`, ending 6px before the 56px switch track.
             // grid: 18 / 35 / 1fr / auto / 56, gaps 8, right padding 14.
@@ -8460,7 +8687,22 @@ fn draw_login_graph(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState,
                 Pos2::new(row.right() - 14.0 - 56.0 - 8.0 - 34.0, row.center().y - 7.5),
                 Vec2::new(34.0, 15.0),
             );
-            painter.rect_filled(badge, corner(3), Color32::from_rgb(244, 210, 138));
+            radial_glow(painter, badge.center(), 16.0, Color32::from_rgba_unmultiplied(244, 210, 138, 46));
+            rounded_gradient(painter, badge, 3, |p| {
+                let tx = ((p.x - badge.left()) / badge.width()).clamp(0.0, 1.0);
+                let ty = ((p.y - badge.top()) / badge.height()).clamp(0.0, 1.0);
+                let t = (tx * 0.74 + ty * 0.26).clamp(0.0, 1.0);
+                let (a, b, k) = if t < 0.46 {
+                    ((255.0, 243.0, 194.0), (244.0, 210.0, 138.0), t / 0.46)
+                } else {
+                    ((244.0, 210.0, 138.0), (201.0, 150.0, 61.0), (t - 0.46) / 0.54)
+                };
+                Color32::from_rgb(
+                    (a.0 + (b.0 - a.0) * k) as u8,
+                    (a.1 + (b.1 - a.1) * k) as u8,
+                    (a.2 + (b.2 - a.2) * k) as u8,
+                )
+            });
             text_c(painter, badge.center(), "VIP", 8.5, Color32::from_rgb(32, 19, 3));
         }
         // `.login-provider-external-switch`: 56×22 track, 14px knob.
@@ -8474,7 +8716,7 @@ fn draw_login_graph(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState,
             if on {
                 Color32::from_rgba_unmultiplied(244, 210, 138, 71)
             } else {
-                Color32::from_rgba_unmultiplied(255, 255, 255, 4)
+                Color32::from_rgba_unmultiplied(255, 255, 255, 10)
             },
         );
         painter.rect_stroke(
@@ -8497,82 +8739,69 @@ fn draw_login_graph(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState,
             Pos2::new(label_x, toggle.center().y),
             "展示",
             9.0,
-            if on { Color32::from_rgba_unmultiplied(255, 244, 207, 235) } else { white_a(72) },
+            if on { Color32::from_rgba_unmultiplied(255, 244, 207, 235) } else { white_a(116) },
         );
         let toggle_resp = interact(ui, toggle, &format!("login-external-{i}"), Sense::click());
         if toggle_resp.clicked() {
             s.login_external[i] = !s.login_external[i];
         }
-        // `.flow-port.out`: 11px ring centred on the row's right edge.
-        let port = Pos2::new(row.right() + 3.5, row.center().y);
-        let port_hit = Rect::from_center_size(port, Vec2::splat(40.0));
-        let port_resp = interact(ui, port_hit, &format!("login-port-{i}"), Sense::click());
-        radial_glow(painter, port, 14.0, white_a(if selected || port_resp.hovered() { 46 } else { 26 }));
-        painter.circle_filled(port, 5.5, Color32::from_rgba_unmultiplied(9, 11, 16, 240));
-        painter.circle_stroke(
-            port,
-            5.5,
-            Stroke::new(1.0, white_a(if selected || port_resp.hovered() { 224 } else { 92 })),
-        );
-        painter.circle_filled(port, 2.0, white_a(190));
-        ports[i] = port;
+        // `.flow-port.out`: 14px ring (r7) at the row's right edge, 40×40 hit
+        // box, 4px centre dot.
+        let port = ports[i];
+        let port_resp = interact(ui, Rect::from_center_size(port, Vec2::splat(40.0)), &format!("login-port-{i}"), Sense::click());
+        let port_hot = selected || port_resp.hovered() || s.login_wire_drag.map(|d| d.provider == i).unwrap_or(false);
+        radial_glow(painter, port, 14.0, white_a(if port_hot { 46 } else { 26 }));
+        painter.circle_filled(port, 7.0, Color32::from_rgba_unmultiplied(9, 11, 16, 240));
+        painter.circle_stroke(port, 7.0, Stroke::new(1.0, white_a(if port_hot { 224 } else { 112 })));
+        painter.circle_filled(port, 2.0, white_a(209));
         if resp.hovered() || port_resp.hovered() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         }
-        if resp.clicked() || port_resp.clicked() {
+        // Row click selects; the drawer only opens when the interface is
+        // already wired (connected or pending) — a first login starts by
+        // dragging the wire into MR (`updateLoginProviderUi`).
+        if resp.clicked() {
             s.login_provider = i;
-            s.login_mode = 0;
-            s.login_drawer_open = true;
-            if !s.login_connected_providers[i] {
-                if i == 0 {
-                    s.login_requested = true;
-                    s.login_status = "正在获取二维码…".to_string();
-                } else {
-                    s.login_status = "正在验证 Cookie…".to_string();
-                }
+            if connected || pending {
+                s.login_drawer_open = true;
             }
+        }
+        if port_resp.clicked() && s.login_wire_drag.is_none() {
+            s.login_provider = i;
         }
     }
 
-    // `.login-node-graph::before`: 1px divider 8px right of the graph
-    // centre, fading in at 18% and out at 82%.
-    let div_stops: [(f32, Color32); 5] = [
-        (0.0, white_a(0)),
-        (0.18, white_a((41.0 * 0.47) as u8)),
-        (0.5, white_a((76.0 * 0.47) as u8)),
-        (0.82, white_a((31.0 * 0.47) as u8)),
-        (1.0, white_a(0)),
-    ];
-    for w in div_stops.windows(2) {
-        let (t0, c0) = w[0];
-        let (t1, c1) = w[1];
-        let seg = Rect::from_min_max(
-            Pos2::new(div_x, div_top + (div_bot - div_top) * t0),
-            Pos2::new(div_x + 1.0, div_top + (div_bot - div_top) * t1),
-        );
-        gradient_rect(painter, seg, c0, c1);
-    }
-    // `.login-node-hub`: centered on the provider block; 168 wide,
-    // `min-height 128` + 13 padding around a 37px orb row, a 9px gap and two
-    // 32px mode nodes → 144 tall.
-    let hub = Rect::from_center_size(
-        Pos2::new(hub_x + hub_w * 0.5, prov_cy),
-        Vec2::new(hub_w, 144.0),
-    );
-    // `.login-node-hub`: 145deg white .045 → .018 58% → accent .030.
-    // Sampled: the hub reads only ~2-7 levels above the card at the top and
-    // blends into it at the bottom, so the fill stays very low alpha.
+    // `.login-node-hub`: 145deg white .045 → .018 58% → accent .030. Sampled:
+    // the hub reads ~2-7 levels above the card at the top and blends into it
+    // at the bottom, so the fill stays very low alpha.
     rounded_gradient(painter, hub, 12, |p| {
         let ty = ((p.y - hub.top()) / hub.height()).clamp(0.0, 1.0);
         let tx = ((p.x - hub.left()) / hub.width()).clamp(0.0, 1.0);
         white_a((9.5 - 7.5 * ty + 1.5 * tx).clamp(0.0, 255.0) as u8)
     });
     painter.rect_stroke(hub, corner(12), Stroke::new(1.0, white_a(26)), StrokeKind::Inside);
-    // `.flow-port.in { left: -6px }` — 11px ring straddling the hub edge.
-    let in_port = Pos2::new(hub.left() - 2.5, hub.center().y);
+    // `.connecting`: loginNodeBreathe 0.72s ×2 over 980ms — a pulsing gold
+    // halo while the pending provider finishes its login.
+    if t_now < s.login_connecting_until {
+        let t = ((t_now - (s.login_connecting_until - 0.98)) / 0.72) as f32;
+        let breathe = (std::f32::consts::TAU * t).sin().abs();
+        radial_glow(
+            painter,
+            hub.center(),
+            hub.width() * 0.62,
+            Color32::from_rgba_unmultiplied(244, 210, 138, (16.0 + 44.0 * breathe) as u8),
+        );
+    }
+    // `.flow-port.in` — 14px ring straddling the hub edge; while a wire
+    // hovers the drop zone it scales to 1.06 with an 8px spread / 22px glow.
     let any_connected = s.login_connected_providers.iter().any(|v| *v);
-    painter.circle_filled(in_port, 5.5, Color32::from_rgba_unmultiplied(9, 11, 16, 240));
-    painter.circle_stroke(in_port, 5.5, Stroke::new(1.0, white_a(if any_connected { 224 } else { 92 })));
+    let drop_ready = s.login_wire_drag.map(|d| d.over_hub).unwrap_or(false);
+    let in_r = if drop_ready { 7.4 } else { 7.0 };
+    if drop_ready {
+        radial_glow(painter, in_port, 22.0, white_a(61));
+    }
+    painter.circle_filled(in_port, in_r, Color32::from_rgba_unmultiplied(9, 11, 16, 240));
+    painter.circle_stroke(in_port, in_r, Stroke::new(1.0, white_a(if any_connected || drop_ready { 224 } else { 112 })));
     painter.circle_filled(in_port, 2.0, white_a(209));
     let orb = Rect::from_center_size(Pos2::new(hub.left() + 13.0 + 15.5, hub.top() + 31.5), Vec2::splat(31.0));
     painter.rect_filled(orb, corner(10), white_a(36));
@@ -8580,7 +8809,10 @@ fn draw_login_graph(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState,
     text_l_bold(painter, Pos2::new(hub.left() + 60.0, hub.top() + 20.0), "MR", 13.0, white_a(235));
     // `.login-node-copy small` copy (`03-login-modal-flows.js:473`).
     let connected_n = s.login_connected_providers.iter().filter(|v| **v).count();
-    let hub_sub = if s.login_connected_providers[s.login_provider.min(3)] {
+    let pending = s.login_pending.filter(|p| !s.login_connected_providers[*p]);
+    let hub_sub = if let Some(p) = pending {
+        format!("{} 待登录确认", names[p])
+    } else if s.login_connected_providers[s.login_provider.min(3)] {
         format!("{} 已接入 / 共 {} 个接口", names[s.login_provider.min(3)], connected_n)
     } else if any_connected {
         format!("已接入 {connected_n} 个接口，拖入当前接口可继续添加")
@@ -8594,12 +8826,13 @@ fn draw_login_graph(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState,
         9.5,
         white_a(107),
     );
-    // `.login-mode-nodes`: two 32px nodes with 22px logo, 8px gap.
+    // `.login-mode-nodes`: two 32px nodes with 22px logo, first top +65,
+    // 39px pitch.
     let modes = ["扫码", "Cookie"];
     let mode_logos = ["QR", "CK"];
     for i in 0..2 {
         let m = Rect::from_min_size(
-            Pos2::new(hub.left() + 13.0, hub.top() + 59.0 + i as f32 * 40.0),
+            Pos2::new(hub.left() + 13.0, hub.top() + 65.0 + i as f32 * 39.0),
             Vec2::new(hub.width() - 26.0, 32.0),
         );
         let resp = interact(ui, m, &format!("login-mode-{i}"), Sense::click());
@@ -8628,35 +8861,79 @@ fn draw_login_graph(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState,
             s.login_drawer_open = true;
         }
     }
-    // Connector: cubic bezier from each connected provider port to the hub.
-    for i in 0..4 {
-        if !s.login_connected_providers[i] {
-            continue;
-        }
-        let a = ports[i];
-        let b = in_port;
-        let dx = ((b.x - a.x).abs() * 0.55).clamp(18.0, 86.0);
-        let mut prev = a;
-        let steps = 24;
-        for k in 1..=steps {
-            let t = k as f32 / steps as f32;
-            let mt = 1.0 - t;
-            let p1 = Pos2::new(a.x + dx, a.y);
-            let p2 = Pos2::new(b.x - dx, b.y);
-            let pt = Pos2::new(
-                mt * mt * mt * a.x + 3.0 * mt * mt * t * p1.x + 3.0 * mt * t * t * p2.x + t * t * t * b.x,
-                mt * mt * mt * a.y + 3.0 * mt * mt * t * p1.y + 3.0 * mt * t * t * p2.y + t * t * t * b.y,
-            );
-            painter.line_segment([prev, pt], Stroke::new(1.6, white_a(120)));
-            prev = pt;
-        }
-    }
+
     if !s.login_drawer_open {
         return;
     }
     // `.login-node-graph` bottom (4px graph padding) + 18px drawer margin.
     let drawer_top = rect.top() + 266.0;
     draw_login_drawer(ui, painter, s, rect, drawer_top);
+}
+
+/// Cubic bezier matching the original wire path (`dx = clamp(|Δx|*0.55,
+/// 18, 86)`, horizontal control points).
+fn login_wire_points(a: Pos2, b: Pos2) -> Vec<Pos2> {
+    let dx = ((b.x - a.x).abs() * 0.55).clamp(18.0, 86.0);
+    let p1 = Pos2::new(a.x + dx, a.y);
+    let p2 = Pos2::new(b.x - dx, b.y);
+    let steps = 24;
+    let mut pts = Vec::with_capacity(steps + 1);
+    pts.push(a);
+    for k in 1..=steps {
+        let t = k as f32 / steps as f32;
+        let mt = 1.0 - t;
+        pts.push(Pos2::new(
+            mt * mt * mt * a.x + 3.0 * mt * mt * t * p1.x + 3.0 * mt * t * t * p2.x + t * t * t * b.x,
+            mt * mt * mt * a.y + 3.0 * mt * mt * t * p1.y + 3.0 * mt * t * t * p2.y + t * t * t * b.y,
+        ));
+    }
+    pts
+}
+
+/// Hand-rolled dashed polyline (egui has no offset dashes): walk the path by
+/// arc length at 1.5px steps and keep the runs inside each dash window.
+fn dashed_polyline(painter: &egui::Painter, pts: &[Pos2], stroke: Stroke, dash: f32, gap: f32, phase: f32) {
+    if pts.len() < 2 {
+        return;
+    }
+    let period = (dash + gap).max(0.5);
+    let mut travelled = 0.0f32;
+    for w in pts.windows(2) {
+        let (a, b) = (w[0], w[1]);
+        let seg = (b - a).length();
+        if seg <= 0.01 {
+            continue;
+        }
+        let steps = ((seg / 1.5).ceil() as usize).max(1);
+        for k in 0..steps {
+            let t0 = k as f32 / steps as f32;
+            let t1 = (k + 1) as f32 / steps as f32;
+            let mid = travelled + seg * (t0 + t1) * 0.5;
+            let m = ((mid + phase) % period + period) % period;
+            if m < dash {
+                painter.line_segment([a + (b - a) * t0, a + (b - a) * t1], stroke);
+            }
+        }
+        travelled += seg;
+    }
+}
+
+/// Successful wire drop: mark the provider pending, open the drawer, start
+/// the `.connecting` breathe and kick off the provider's login flow.
+fn login_start_flow(s: &mut UiState, p: usize, now: f64) {
+    s.login_provider = p;
+    s.login_drawer_open = true;
+    if s.login_connected_providers[p] {
+        return;
+    }
+    s.login_pending = Some(p);
+    s.login_connecting_until = now + 0.98;
+    if p == 0 {
+        s.login_requested = true;
+        s.login_status = "正在获取二维码…".to_string();
+    } else {
+        s.login_status = "正在打开官方登录窗口…".to_string();
+    }
 }
 
 /// `#login-auth-drawer.show` (`index.css:8920-8970`): full content width,
