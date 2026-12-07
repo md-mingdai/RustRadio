@@ -316,6 +316,8 @@ impl BeatCamera {
         self.phi_kick = approach(self.phi_kick, phi, 0.70, 0.36);
         self.radius_kick = approach(self.radius_kick, radius, 0.72, 0.34);
         self.roll_kick = approach(self.roll_kick, roll, 0.72, 0.38);
+        // Downbeat accent for the lyric sway: 0.15 s exponential release.
+        self.downbeat *= (-dt / 0.15).exp();
 
         // Camera punch + FOV (applyFreeCameraToCamera / orbit path):
         // targetFOV = 45 - punch * 2.35 * cinemaShake, ease 0.24/0.12.
@@ -347,7 +349,6 @@ impl BeatCamera {
         self.phi_kick *= k;
         self.radius_kick *= k;
         self.roll_kick *= k;
-        self.downbeat *= (-dt / 0.15).exp();
         self.punch *= k;
         self.cam_punch *= k;
     }
