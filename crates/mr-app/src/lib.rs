@@ -2925,6 +2925,12 @@ pub fn install_theme(ctx: &egui::Context) {
     }
     ctx.set_fonts(fonts);
 
+    // egui tessellates shapes with a 1 px feather by default; state it
+    // explicitly so every rounded surface / text edge keeps its AA.
+    ctx.tessellation_options_mut(|o| {
+        o.feathering = true;
+        o.feathering_size_in_pixels = 1.0;
+    });
     let mut visuals = egui::Visuals::dark();
     visuals.panel_fill = Color32::from_rgb(1, 3, 4);
     visuals.window_fill = Color32::from_rgb(12, 16, 20);

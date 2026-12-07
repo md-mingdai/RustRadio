@@ -288,7 +288,10 @@ impl LyricStage {
             stencil: wgpu::StencilState::default(),
             bias: wgpu::DepthBiasState::default(),
         });
-        let multisample = wgpu::MultisampleState::default();
+        let multisample = wgpu::MultisampleState {
+            count: crate::SCENE_SAMPLES,
+            ..Default::default()
+        };
 
         let make = |label: &str, entry: &str, blend: wgpu::BlendState, depth: Option<wgpu::DepthStencilState>| -> wgpu::RenderPipeline {            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(label),

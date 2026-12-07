@@ -25,6 +25,11 @@ use egui_wgpu::{CallbackResources, CallbackTrait, RenderState, ScreenDescriptor}
 
 pub const SCENE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 /// Intermediate format for the glass blur chain.
+/// 4× MSAA for the offscreen scene (particles, lyric planes, glass panels):
+/// egui content is already tessellated with feathering, the wgpu scene was
+/// the aliased half of the UI.
+pub(crate) const SCENE_SAMPLES: u32 = 4;
+
 const GLASS_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 /// Max glass panels per frame, and the uniform slot stride (wgpu's minimum
 /// dynamic-offset alignment is 256). Each slot holds one `GlassUniform`.
@@ -330,6 +335,9 @@ pub struct SceneResources {
     size: [u32; 2],
     scene_tex: wgpu::Texture,
     scene_view: wgpu::TextureView,
+    /// Multisampled colour target; the scene passes render here and resolve
+    /// into `scene_tex`, which the blit/glass passes sample.
+    scene_msaa_view: wgpu::TextureView,
     depth_tex: wgpu::Texture,
     depth_view: wgpu::TextureView,
 
@@ -491,7 +499,7 @@ impl SceneResources {
             cache: None,
         });
 
-        let (scene_tex, scene_view) = create_scene_target(device, 16, 16);
+        let (scene_tex, scene_view, scene_msaa_view) = create_scene_target(device, 16, 16);
         let (depth_tex, depth_view) = create_depth_target(device, 16, 16);
         let blit_uniform = create_uniform_buffer(
             device,
@@ -521,7 +529,10 @@ impl SceneResources {
             fragment: Some(fragment_state(&splash_shader, "fs_main", &splash_targets)),
             primitive: wgpu::PrimitiveState::default(),
             depth_stencil: None,
-            multisample: wgpu::MultisampleState::default(),
+            multisample: wgpu::MultisampleState {
+                count: SCENE_SAMPLES,
+                ..Default::default()
+            },
             multiview_mask: None,
             cache: None,
         });
@@ -562,7 +573,10 @@ impl SceneResources {
             fragment: Some(fragment_state(&bg_shader, "fs_main", &bg_targets)),
             primitive: wgpu::PrimitiveState::default(),
             depth_stencil: Some(always_depth()),
-            multisample: wgpu::MultisampleState::default(),
+            multisample: wgpu::MultisampleState {
+                count: SCENE_SAMPLES,
+                ..Default::default()
+            },
             multiview_mask: None,
             cache: None,
         });
@@ -660,7 +674,10 @@ impl SceneResources {
             }),
             primitive: wgpu::PrimitiveState::default(),
             depth_stencil: Some(always_depth()),
-            multisample: wgpu::MultisampleState::default(),
+            multisample: wgpu::MultisampleState {
+                count: SCENE_SAMPLES,
+                ..Default::default()
+            },
             multiview_mask: None,
             cache: None,
         });
@@ -743,7 +760,10 @@ impl SceneResources {
                 stencil: wgpu::StencilState::default(),
                 bias: wgpu::DepthBiasState::default(),
             }),
-            multisample: wgpu::MultisampleState::default(),
+            multisample: wgpu::MultisampleState {
+                count: SCENE_SAMPLES,
+                ..Default::default()
+            },
             multiview_mask: None,
             cache: None,
         });
@@ -926,7 +946,10 @@ impl SceneResources {
             fragment: Some(fragment_state(&glass_shader, "fs_main", &glass_targets)),
             primitive: wgpu::PrimitiveState::default(),
             depth_stencil: None,
-            multisample: wgpu::MultisampleState::default(),
+            multisample: wgpu::MultisampleState {
+                count: SCENE_SAMPLES,
+                ..Default::default()
+            },
             multiview_mask: None,
             cache: None,
         });
@@ -950,6 +973,7 @@ impl SceneResources {
             size: [16, 16],
             scene_tex,
             scene_view,
+            scene_msaa_view,
             depth_tex,
             depth_view,
             sampler,
@@ -1009,9 +1033,10 @@ impl SceneResources {
         if self.size == size {
             return;
         }
-        let (tex, view) = create_scene_target(device, size[0], size[1]);
+        let (tex, view, msaa_view) = create_scene_target(device, size[0], size[1]);
         self.scene_tex = tex;
         self.scene_view = view;
+        self.scene_msaa_view = msaa_view;
         let (dtex, dview) = create_depth_target(device, size[0], size[1]);
         self.depth_tex = dtex;
         self.depth_view = dview;
@@ -1121,9 +1146,9 @@ impl CallbackTrait for SceneCallback {
                 let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("mr.splash.pass"),
                     color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                        view: &res.scene_view,
+                        view: &res.scene_msaa_view,
                         depth_slice: None,
-                        resolve_target: None,
+                        resolve_target: Some(&res.scene_view),
                         ops: wgpu::Operations {
                             load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
                             store: wgpu::StoreOp::Store,
@@ -1262,9 +1287,9 @@ impl CallbackTrait for SceneCallback {
                 let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("mr.scene.pass"),
                     color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                        view: &res.scene_view,
+                        view: &res.scene_msaa_view,
                         depth_slice: None,
-                        resolve_target: None,
+                        resolve_target: Some(&res.scene_view),
                         ops: wgpu::Operations {
                             load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
                             store: wgpu::StoreOp::Store,
@@ -1384,9 +1409,9 @@ impl CallbackTrait for SceneCallback {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("mr.glass.pass"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &res.scene_view,
+                    view: &res.scene_msaa_view,
                     depth_slice: None,
-                    resolve_target: None,
+                    resolve_target: Some(&res.scene_view),
                     ops: wgpu::Operations {
                         load: wgpu::LoadOp::Load,
                         store: wgpu::StoreOp::Store,
@@ -1526,7 +1551,11 @@ fn make_glass_bg(
     })
 }
 
-fn create_scene_target(device: &wgpu::Device, width: u32, height: u32) -> (wgpu::Texture, wgpu::TextureView) {
+fn create_scene_target(
+    device: &wgpu::Device,
+    width: u32,
+    height: u32,
+) -> (wgpu::Texture, wgpu::TextureView, wgpu::TextureView) {
     let tex = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("mr.scene.hdr"),
         size: wgpu::Extent3d {
@@ -1542,7 +1571,24 @@ fn create_scene_target(device: &wgpu::Device, width: u32, height: u32) -> (wgpu:
         view_formats: &[],
     });
     let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
-    (tex, view)
+    // Multisampled companion; only the view is stored (it keeps the texture
+    // alive).
+    let msaa = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("mr.scene.msaa"),
+        size: wgpu::Extent3d {
+            width: width.max(1),
+            height: height.max(1),
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: SCENE_SAMPLES,
+        dimension: wgpu::TextureDimension::D2,
+        format: SCENE_FORMAT,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+        view_formats: &[],
+    });
+    let msaa_view = msaa.create_view(&wgpu::TextureViewDescriptor::default());
+    (tex, view, msaa_view)
 }
 
 fn create_depth_target(device: &wgpu::Device, width: u32, height: u32) -> (wgpu::Texture, wgpu::TextureView) {
@@ -1554,7 +1600,7 @@ fn create_depth_target(device: &wgpu::Device, width: u32, height: u32) -> (wgpu:
             depth_or_array_layers: 1,
         },
         mip_level_count: 1,
-        sample_count: 1,
+        sample_count: SCENE_SAMPLES,
         dimension: wgpu::TextureDimension::D2,
         format: DEPTH_FORMAT,
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
