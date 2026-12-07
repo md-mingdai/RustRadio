@@ -5825,11 +5825,14 @@ fn draw_playlist_panel(
         40.0,
         mix,
     );
+    // `.panel-glass-bg` rollback: rgba(0,0,0,.90) under blur(22px). The
+    // blur is not reproducible over egui content, so the black is dense
+    // enough that the dashboard behind only ghosts faintly.
     panel(
         painter,
         rect,
         20,
-        Color32::from_rgba_unmultiplied(8, 10, 14, (222.0 * mix) as u8),
+        Color32::from_rgba_unmultiplied(0, 0, 0, (230.0 * mix) as u8),
     );
     rounded_gradient(painter, rect, 20, |p| {
         let tx = ((p.x - rect.left()) / rect.width()).clamp(0.0, 1.0);

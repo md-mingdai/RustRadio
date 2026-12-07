@@ -329,9 +329,14 @@ pub fn draw(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut ShelfState, full
         s.detail_cache = s.detail;
     }
     if !s.open {
-        s.detail = None;
-        s.detail_id = None;
-        s.detail_error = false;
+        // Only clear the detail while the shelf's own close animation is
+        // still running; the queue panel uses `detail` as its inline
+        // expansion state, and it must survive while the 3D shelf is closed.
+        if s.open_anim.value() > 0.01 {
+            s.detail = None;
+            s.detail_id = None;
+            s.detail_error = false;
+        }
         if s.open_anim.value() < 0.01 {
             return;
         }
