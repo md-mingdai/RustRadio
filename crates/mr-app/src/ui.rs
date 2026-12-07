@@ -5993,13 +5993,22 @@ fn draw_playlist_panel(
     glass(s, toolbar, 12.0, [0.043, 0.051, 0.070, 0.88 * mix], 1.2, 1.0, 0.4, 20.0, mix);
     painter.rect_filled(toolbar, corner(12), Color32::from_rgba_unmultiplied(8, 10, 14, (224.0 * mix) as u8));
     painter.rect_stroke(toolbar, corner(12), Stroke::new(1.0, white_a((19.0 * mix) as u8)), StrokeKind::Inside);
-    let chip_label = match s.play_mode {
-        1 => "随机播放",
-        2 => "单曲循环",
-        _ => "顺序循环",
+    // Toolbar per tab (`index.html:1133-1165`): the queue tab shows the play
+    // mode + 切换模式/清空; 我的歌单 shows the platform-mix chip + 刷新.
+    let chip_label = if s.playlist_tab == 1 {
+        "内置歌单可混合全部平台".to_string()
+    } else if s.playlist_tab == 2 {
+        "收藏 / 创建 / 喜欢".to_string()
+    } else {
+        match s.play_mode {
+            1 => "随机播放",
+            2 => "单曲循环",
+            _ => "顺序循环",
+        }
+        .to_string()
     };
     let chip_w = painter
-        .layout_no_wrap(chip_label.to_string(), FontId::proportional(10.5), ink())
+        .layout_no_wrap(chip_label.clone(), FontId::proportional(10.5), ink())
         .size()
         .x
         + 20.0;
@@ -6016,20 +6025,30 @@ fn draw_playlist_panel(
         10.5,
         white_a(166),
     );
-    let mode_btn = Rect::from_min_size(Pos2::new(rect.right() - 18.0 - 58.0 - 66.0, chip_y), Vec2::new(58.0, 26.0));
-    let clear_btn = Rect::from_min_size(Pos2::new(rect.right() - 18.0 - 58.0, chip_y), Vec2::new(58.0, 26.0));
-    if pill(ui, painter, mode_btn, "切换模式", "queue-mode", false, true).clicked() {
-        s.play_mode = (s.play_mode + 1) % 3;
-    }
-    if pill(ui, painter, clear_btn, "清空", "queue-clear", false, true).clicked() {
-        s.queue_clear_request = true;
+    if s.playlist_tab == 0 {
+        let mode_btn = Rect::from_min_size(Pos2::new(rect.right() - 18.0 - 58.0 - 66.0, chip_y), Vec2::new(58.0, 26.0));
+        let clear_btn = Rect::from_min_size(Pos2::new(rect.right() - 18.0 - 58.0, chip_y), Vec2::new(58.0, 26.0));
+        if pill(ui, painter, mode_btn, "切换模式", "queue-mode", false, true).clicked() {
+            s.play_mode = (s.play_mode + 1) % 3;
+        }
+        if pill(ui, painter, clear_btn, "清空", "queue-clear", false, true).clicked() {
+            s.queue_clear_request = true;
+        }
+    } else if s.playlist_tab == 1 {
+        let refresh = Rect::from_min_size(Pos2::new(rect.right() - 18.0 - 58.0, chip_y), Vec2::new(58.0, 26.0));
+        if pill(ui, painter, refresh, "刷新", "pl-refresh", false, true).clicked() {
+            s.playlists_request = true;
+            s.toast("正在刷新歌单…");
+        }
     }
     if s.playlist_tab == 2 {
         text_c(painter, Pos2::new(rect.center().x, list_top + 60.0), "登录后显示我的播客", 12.0, muted());
         return;
     }
-    // 我的歌单: the signed-in account's real playlists (`/api/user/playlist`);
-    // opening one loads its songs into the same panel (detail view).
+    // 我的歌单: grouped by provider, clicking a card expands its songs inline
+    // (`06-lyrics/02-playlist-detail.js:645-695, 282-306`). The expanded card
+    // stays in the list and the detail block follows it; the remaining groups
+    // continue below.
     if s.playlist_tab == 1 {
         if s.shelf.playlists.is_empty() {
             let signed_in = s.login_ok || s.account_nickname.is_some();
@@ -6046,17 +6065,39 @@ fn draw_playlist_panel(
             );
             return;
         }
-        // Local clones: the rows call `track_art(&mut s)` while iterating.
+        const GROUPS: [(&str, &str); 6] = [
+            ("MR", "MINERADIO 内置歌单"),
+            ("NE", "网易云歌单"),
+            ("QQ", "QQ 音乐歌单"),
+            ("KG", "酷狗音乐歌单"),
+            ("QS", "汽水音乐歌单"),
+            ("SP", "Spotify 歌单"),
+        ];
         let playlists = s.shelf.playlists.clone();
         let tracks = s.shelf.tracks.clone();
         let detail = s.shelf.detail.filter(|d| *d < playlists.len());
+        let detail_h = 154.0 + tracks.len().max(1) as f32 * 56.0;
+        // Content height mirrors the draw loop (label 31, card 69).
+        let mut content_h = 0.0f32;
+        let mut known = false;
+        for (tag, _) in GROUPS {
+            let n = playlists.iter().filter(|p| p.source == tag).count();
+            if n == 0 {
+                continue;
+            }
+            known = true;
+            content_h += 31.0 + n as f32 * 69.0;
+            if let Some(di) = detail {
+                if playlists[di].source == tag {
+                    content_h += detail_h;
+                }
+            }
+        }
+        if !known {
+            content_h = playlists.len() as f32 * 69.0;
+        }
         let list_bottom = rect.bottom() - 18.0;
-        // Wheel scroll over the list.
-        let max_scroll = if detail.is_some() {
-            (tracks.len() as f32 * 62.0 - (list_bottom - list_top)).max(0.0)
-        } else {
-            (playlists.len() as f32 * 66.0 - (list_bottom - list_top)).max(0.0)
-        };
+        let max_scroll = (content_h - (list_bottom - list_top)).max(0.0);
         if rect.contains(ui.input(|i| i.pointer.hover_pos()).unwrap_or(Pos2::new(-1.0, -1.0))) {
             let dy = ui.input(|i| i.smooth_scroll_delta.y);
             if dy.abs() > 0.01 {
@@ -6080,131 +6121,280 @@ fn draw_playlist_panel(
         let pc = outer.with_clip_rect(list_clip.intersect(outer.clip_rect()));
         let painter = &pc;
         let mut y = list_top - s.playlist_scroll;
-        match detail {
-            Some(di) => {
-                let pl = playlists[di].clone();
-                for (i, t) in tracks.iter().enumerate() {
-                    if y + 62.0 < list_top {
-                        y += 62.0;
-                        continue;
-                    }
-                    if y > list_bottom {
-                        break;
-                    }
-                    let row = Rect::from_min_size(
-                        Pos2::new(rect.left() + 10.0, y),
-                        Vec2::new(rect.width() - 20.0, 56.0),
-                    );
-                    let resp = interact(ui, row, &format!("pl-song-{i}"), Sense::click());
-                    let rh = hover_anim(ui, &resp, HOVER_ROW_S);
-                    painter.rect_filled(row, corner(10), lerp_color(white_a(6), white_a(14), rh));
-                    painter.rect_stroke(row, corner(10), Stroke::new(1.0, white_a(10)), StrokeKind::Inside);
-                    if resp.hovered() {
-                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                    }
-                    let art = Rect::from_min_size(
-                        Pos2::new(row.left() + 8.0, row.center().y - 19.0),
-                        Vec2::splat(38.0),
-                    );
-                    cover_art(painter, art, 0.55, 8);
-                    text_l(
-                        painter,
-                        Pos2::new(art.right() + 10.0, row.center().y - 9.0),
-                        truncate(&t.title, row.width() - 90.0, 12.5),
-                        12.5,
-                        ink(),
-                    );
-                    text_l(
-                        painter,
-                        Pos2::new(art.right() + 10.0, row.center().y + 8.0),
-                        truncate(&t.artist, row.width() - 90.0, 10.5),
-                        10.5,
-                        white_a(107),
-                    );
-                    if resp.clicked() {
-                        s.shelf.play_track = Some(i);
-                        s.playlist_open = false;
-                    }
-                    y += 62.0;
-                }
-                if tracks.is_empty() {
-                    text_c(painter, Pos2::new(rect.center().x, list_top + 46.0), "正在加载歌单…", 12.0, muted());
-                }
-                // Back to the playlist list, in the tab row (outside the
-                // list clip).
-                let back = Rect::from_min_size(
-                    Pos2::new(rect.right() - 14.0 - 96.0, rect.top() + 64.0),
-                    Vec2::new(96.0, 26.0),
-                );
-                let br = interact(ui, back, "pl-back", Sense::click());
-                let bh = hover_amount(ui, &br);
-                outer.rect_filled(back, corner(13), lerp_color(white_a(10), white_a(20), bh));
-                text_c(outer, back.center(), "‹ 返回歌单", 11.0, white_a(210));
-                if br.clicked() {
-                    s.shelf.detail = None;
-                    s.shelf.detail_id = None;
-                    s.playlist_scroll = 0.0;
-                    s.playlist_scroll_target = 0.0;
-                }
+        for (tag, label) in GROUPS {
+            let members: Vec<usize> = playlists
+                .iter()
+                .enumerate()
+                .filter(|(_, p)| p.source == tag)
+                .map(|(i, _)| i)
+                .collect();
+            if members.is_empty() {
+                continue;
             }
-            None => {
-                for (i, pl) in playlists.iter().enumerate() {
-                    if y + 62.0 < list_top {
-                        y += 66.0;
-                        continue;
-                    }
-                    if y > list_bottom {
-                        break;
-                    }
-                    let row = Rect::from_min_size(
-                        Pos2::new(rect.left() + 10.0, y),
-                        Vec2::new(rect.width() - 20.0, 62.0),
+            if y + 31.0 > list_top && y < list_bottom {
+                text_l(
+                    painter,
+                    Pos2::new(rect.left() + 14.0, y + 16.0),
+                    label,
+                    10.0,
+                    Color32::from_rgba_unmultiplied(0, 245, 212, 128),
+                );
+            }
+            y += 31.0;
+            for i in members {
+                let pl = playlists[i].clone();
+                let expanded = detail == Some(i);
+                if y + 62.0 < list_top {
+                    y += 69.0;
+                    continue;
+                }
+                if y > list_bottom {
+                    break;
+                }
+                let row = Rect::from_min_size(
+                    Pos2::new(rect.left() + 10.0, y),
+                    Vec2::new(rect.width() - 20.0, 62.0),
+                );
+                let resp = interact(ui, row, &format!("playlist-row-{i}"), Sense::click());
+                let rh = hover_anim(ui, &resp, HOVER_ROW_S);
+                let radius = egui::CornerRadius {
+                    nw: 13,
+                    ne: 13,
+                    sw: if expanded { 6 } else { 13 },
+                    se: if expanded { 6 } else { 13 },
+                };
+                painter.rect_filled(
+                    row,
+                    radius,
+                    if expanded {
+                        Color32::from_rgba_unmultiplied(0, 245, 212, 15)
+                    } else {
+                        lerp_color(white_a(6), white_a(14), rh)
+                    },
+                );
+                painter.rect_stroke(
+                    row,
+                    radius,
+                    Stroke::new(
+                        1.0,
+                        if expanded {
+                            Color32::from_rgba_unmultiplied(0, 245, 212, 82)
+                        } else {
+                            white_a(10)
+                        },
+                    ),
+                    StrokeKind::Inside,
+                );
+                if expanded {
+                    painter.rect_filled(
+                        Rect::from_min_size(
+                            Pos2::new(row.left(), row.top() + 6.0),
+                            Vec2::new(3.0, row.height() - 12.0),
+                        ),
+                        corner(2),
+                        Color32::from_rgba_unmultiplied(0, 245, 212, 209),
                     );
-                    let resp = interact(ui, row, &format!("playlist-row-{i}"), Sense::click());
-                    let rh = hover_anim(ui, &resp, HOVER_ROW_S);
-                    if rh > 0.005 {
-                        painter.rect_filled(row, corner(12), white_a((10.0 * rh) as u8));
-                    }
-                    if resp.hovered() {
-                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                    }
-                    let art = Rect::from_min_size(
-                        Pos2::new(row.left() + 6.0, row.center().y - 22.0),
-                        Vec2::splat(44.0),
-                    );
-                    let demo = DemoTrack {
-                        title: pl.name.clone(),
-                        artist: String::new(),
-                        album: String::new(),
-                        duration: pl.count,
-                        hue: pl.hue,
-                        source: "NE",
-                        cover_url: pl.cover_url.clone(),
-                    };
-                    track_art(ui, painter, s, art, &demo, 10);
-                    text_l(
-                        painter,
-                        Pos2::new(art.right() + 10.0, row.center().y - 9.0),
-                        truncate(&pl.name, row.width() - 110.0, 12.5),
-                        12.5,
-                        ink(),
-                    );
-                    let creator = if pl.creator.is_empty() { "我" } else { pl.creator.as_str() };
-                    text_l(
-                        painter,
-                        Pos2::new(art.right() + 10.0, row.center().y + 9.0),
-                        truncate(&format!("{} 首 · {}", pl.count, creator), row.width() - 110.0, 9.5),
-                        9.5,
-                        muted(),
-                    );
-                    if resp.clicked() {
+                }
+                if resp.hovered() {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                }
+                let art = Rect::from_min_size(
+                    Pos2::new(row.left() + 9.0, row.center().y - 22.0),
+                    Vec2::splat(44.0),
+                );
+                let demo = DemoTrack {
+                    title: pl.name.clone(),
+                    artist: String::new(),
+                    album: String::new(),
+                    duration: pl.count,
+                    hue: pl.hue,
+                    source: pl.source,
+                    cover_url: pl.cover_url.clone(),
+                };
+                track_art(ui, painter, s, art, &demo, 8);
+                let name = truncate(&pl.name, row.width() - 110.0, 12.0);
+                let name_w = painter
+                    .layout_no_wrap(name.clone(), FontId::proportional(12.0), ink())
+                    .size()
+                    .x;
+                text_l(
+                    painter,
+                    Pos2::new(art.right() + 10.0, row.center().y - 9.0),
+                    name,
+                    12.0,
+                    ink(),
+                );
+                let chip = Rect::from_min_size(
+                    Pos2::new(art.right() + 10.0 + name_w + 6.0, row.center().y - 16.0),
+                    Vec2::new(22.0, 13.0),
+                );
+                painter.rect_filled(chip, corner(3), white_a(16));
+                text_c(painter, chip.center(), pl.source, 7.5, source_color(pl.source));
+                let creator = if pl.creator.is_empty() {
+                    "我"
+                } else {
+                    pl.creator.as_str()
+                };
+                text_l(
+                    painter,
+                    Pos2::new(art.right() + 10.0, row.center().y + 9.0),
+                    truncate(&format!("{} 首 · {}", pl.count, creator), row.width() - 110.0, 10.0),
+                    10.0,
+                    muted(),
+                );
+                if resp.clicked() {
+                    if expanded {
+                        s.shelf.detail = None;
+                        s.shelf.detail_id = None;
+                    } else {
                         s.shelf.detail = Some(i);
                         s.shelf.detail_id = Some(pl.id.clone());
                         s.shelf.load_playlist = Some(pl.id.clone());
-                        s.playlist_scroll = 0.0;
+                        s.shelf.detail_error = false;
+                    }
+                }
+                y += 69.0;
+                if expanded {
+                    let block = Rect::from_min_size(
+                        Pos2::new(rect.left() + 10.0, y),
+                        Vec2::new(rect.width() - 20.0, detail_h),
+                    );
+                    let dr = egui::CornerRadius {
+                        nw: 0,
+                        ne: 0,
+                        sw: 15,
+                        se: 15,
+                    };
+                    painter.rect_filled(block, dr, Color32::from_rgba_unmultiplied(0, 245, 212, 7));
+                    painter.rect_stroke(
+                        block,
+                        dr,
+                        Stroke::new(1.0, Color32::from_rgba_unmultiplied(0, 245, 212, 46)),
+                        StrokeKind::Inside,
+                    );
+                    let art = Rect::from_min_size(
+                        Pos2::new(block.left() + 10.0, block.top() + 8.0),
+                        Vec2::splat(48.0),
+                    );
+                    track_art(ui, painter, s, art, &demo, 10);
+                    text_l(
+                        painter,
+                        Pos2::new(art.right() + 10.0, block.top() + 20.0),
+                        truncate(&pl.name, block.width() - 110.0, 13.0),
+                        13.0,
+                        ink(),
+                    );
+                    text_l(
+                        painter,
+                        Pos2::new(art.right() + 10.0, block.top() + 40.0),
+                        format!("{} 首 · {}", pl.count, creator),
+                        10.0,
+                        muted(),
+                    );
+                    text_r(
+                        painter,
+                        Pos2::new(block.right() - 10.0, block.top() + 20.0),
+                        format!("{}", tracks.len()),
+                        10.0,
+                        muted(),
+                    );
+                    let play = Rect::from_min_size(
+                        Pos2::new(block.left() + 10.0, block.top() + 62.0),
+                        Vec2::new(98.0, 30.0),
+                    );
+                    if modal_button(ui, painter, play, "播放歌单", &format!("pl-play-{i}"), true) {
+                        s.shelf.play_track = Some(0);
+                    }
+                    let to_top = Rect::from_min_size(
+                        Pos2::new(block.left() + 116.0, block.top() + 62.0),
+                        Vec2::new(82.0, 30.0),
+                    );
+                    if modal_button(ui, painter, to_top, "回到顶部", &format!("pl-top-{i}"), false) {
                         s.playlist_scroll_target = 0.0;
                     }
-                    y += 66.0;
+                    let mut ry = block.top() + 104.0;
+                    if tracks.is_empty() {
+                        text_c(
+                            painter,
+                            Pos2::new(block.center().x, ry + 24.0),
+                            "正在载入首批歌曲…",
+                            11.0,
+                            muted(),
+                        );
+                    } else {
+                        for (k, t) in tracks.iter().enumerate() {
+                            if ry + 50.0 > list_bottom {
+                                break;
+                            }
+                            if ry + 50.0 < list_top {
+                                ry += 56.0;
+                                continue;
+                            }
+                            let r = Rect::from_min_size(
+                                Pos2::new(block.left() + 6.0, ry),
+                                Vec2::new(block.width() - 12.0, 50.0),
+                            );
+                            let rr = interact(ui, r, &format!("pl-song-{i}-{k}"), Sense::click());
+                            let rh = hover_anim(ui, &rr, HOVER_ROW_S);
+                            painter.rect_filled(r, corner(10), lerp_color(white_a(5), white_a(12), rh));
+                            painter.rect_stroke(
+                                r,
+                                corner(10),
+                                Stroke::new(1.0, white_a(9)),
+                                StrokeKind::Inside,
+                            );
+                            if rr.hovered() {
+                                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                            }
+                            let a = Rect::from_min_size(
+                                Pos2::new(r.left() + 7.0, r.center().y - 17.0),
+                                Vec2::splat(34.0),
+                            );
+                            let song = DemoTrack {
+                                title: t.title.clone(),
+                                artist: t.artist.clone(),
+                                album: String::new(),
+                                duration: t.duration,
+                                hue: (pl.hue + k as f32 * 0.05).fract(),
+                                source: pl.source,
+                                cover_url: t.cover_url.clone(),
+                            };
+                            track_art(ui, painter, s, a, &song, 7);
+                            text_l(
+                                painter,
+                                Pos2::new(a.right() + 9.0, r.center().y - 8.0),
+                                truncate(&t.title, r.width() - 72.0, 11.5),
+                                11.5,
+                                ink(),
+                            );
+                            text_l(
+                                painter,
+                                Pos2::new(a.right() + 9.0, r.center().y + 9.0),
+                                truncate(&t.artist, r.width() - 72.0, 10.0),
+                                10.0,
+                                white_a(107),
+                            );
+                            if rr.clicked() {
+                                s.shelf.play_track = Some(k);
+                            }
+                            ry += 56.0;
+                        }
+                    }
+                    let footer = if s.shelf.detail_error {
+                        "歌单加载失败".to_string()
+                    } else if tracks.is_empty() {
+                        "正在预载后续歌曲".to_string()
+                    } else {
+                        format!("已加载全部 {} 首", tracks.len())
+                    };
+                    text_c(
+                        painter,
+                        Pos2::new(block.center().x, block.bottom() - 18.0),
+                        footer,
+                        10.0,
+                        muted(),
+                    );
+                    y += detail_h;
                 }
             }
         }
