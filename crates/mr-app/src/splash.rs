@@ -225,7 +225,7 @@ fn draw_radio(
                 Pos2::new(slot_cx - bar_w * 0.5, baseline - bar_h + bar_h * t0),
                 Pos2::new(slot_cx + bar_w * 0.5, baseline - bar_h + bar_h * t1 + 0.5),
             ),
-            egui::CornerRadius::same(0),
+            egui::CornerRadius::same((0.06 * s) as u8),
             with_alpha(c, opacity),
         );
     }

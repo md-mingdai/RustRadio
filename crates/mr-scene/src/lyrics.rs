@@ -815,7 +815,11 @@ impl LyricStage {
                 if is_current { opacity * 0.86 * 0.74 } else { opacity * 0.86 * 0.52 },
                 0.88,
             ];
-            let glitch = if is_current { beat * 0.85 } else { 0.0 };
+            // The reference defaults to the "float" motion style with the
+            // glitch style fully off (`00-state/04-fx-defaults.js`:
+            // lyricGlitch/slice/chroma = 0); do not invent a beat-driven
+            // glitch, it visibly shreds the current line.
+            let glitch = 0.0;
             u.p2 = [0.35, glitch, 0.6, 0.7];
             u.p3 = [
                 0.8,
