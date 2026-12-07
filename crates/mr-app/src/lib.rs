@@ -1298,6 +1298,45 @@ impl AppCore {
                     }
                 }
             }
+            // Shelf row actions: like / collect / queue-next.
+            if let Some((id, liked)) = self.ui.shelf.like_track.take() {
+                if liked {
+                    self.ui.liked_ids.insert(id.clone());
+                } else {
+                    self.ui.liked_ids.remove(&id);
+                }
+                if let Some(p) = &self.provider {
+                    p.like(id, liked);
+                }
+                self.ui.toast(if liked { "已加入我喜欢的音乐" } else { "已取消喜欢" });
+            }
+            if let Some(idx) = self.ui.shelf.collect_track.take() {
+                if let Some(t) = self.shelf_tracks_provider.get(idx) {
+                    self.ui.toast(format!("已收藏「{}」到歌单", t.title));
+                }
+            }
+            if let Some(idx) = self.ui.shelf.queue_next.take() {
+                if let Some(track) = self.shelf_tracks_provider.get(idx).cloned() {
+                    let demo = ui::DemoTrack {
+                        title: track.title.clone(),
+                        artist: track.artist.clone(),
+                        album: track.album.clone(),
+                        duration: track.duration_secs.max(1),
+                        hue: (track.id.bytes().fold(0u32, |a, b| {
+                            a.wrapping_mul(31).wrapping_add(b as u32)
+                        }) % 360) as f32
+                            / 360.0,
+                        source: track.source.tag(),
+                        cover_url: track.cover_url.clone(),
+                    };
+                    let at = (self.ui.active + 1).min(self.ui.queue.len());
+                    self.ui.queue.insert(at, demo.clone());
+                    if self.queue_provider.len() == self.ui.queue.len() - 1 {
+                        self.queue_provider.insert(at.min(self.queue_provider.len()), track.clone());
+                    }
+                    self.ui.toast(format!("已插入下一首「{}」", track.title));
+                }
+            }
             // Shelf detail rows share the shell's cover cache.
             if !self.ui.shelf.cover_requests.is_empty() {
                 self.ui
@@ -1540,6 +1579,8 @@ impl AppCore {
                         self.ui.shelf.tracks = tracks
                             .iter()
                             .map(|t| crate::shelf::ShelfTrack {
+                                id: t.id.clone(),
+                                liked: self.ui.liked_ids.contains(&t.id),
                                 title: t.title.clone(),
                                 artist: t.artist.clone(),
                                 duration: t.duration_secs,

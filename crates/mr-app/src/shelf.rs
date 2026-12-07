@@ -1,12 +1,14 @@
-//! 3D-ish playlist shelf: a right-hand cover-flow of glass playlist cards,
-//! painted with plain egui primitives (no windows, no wgpu).
+//! 3D playlist shelf: a right-hand cover-flow of glass playlist cards.
 //!
-//! The shelf is a native take on the original `04-shelf` module: the cards
-//! keep the 720×360 (2:1) canvas proportions, stack vertically around a
-//! smooth `center`, shrink and dim with distance, and the centred card gets
-//! the champagne accent border. Mouse wheel / vertical drag scroll the stack,
-//! clicking a side card re-centres it, clicking the centre card opens the
-//! second-level detail panel, right-click toggles the pin and Escape closes.
+//! Port of the original `04-shelf` module. The cards, the second-level
+//! detail panel and its rows are CPU canvases ([`mr_scene::ShelfCanvas`],
+//! the CanvasTexture analogue) mapped onto world-space planes inside the
+//! wgpu scene (`mr_scene::ShelfStage`); this module owns the layout state,
+//! builds the per-frame [`mr_scene::ShelfFrame`] and resolves pointer hits
+//! by inverting the projected quads back to canvas UVs. Mouse wheel /
+//! vertical drag scroll the stack, clicking a side card re-centres it, the
+//! centre card opens the detail list (or plays from the `播放歌单` region),
+//! right-click toggles the pin and Escape closes.
 //!
 //! State lives in [`ShelfState`] on `UiState` so both the windowed app and the
 //! headless shot tool (`--scenario shelf`) render the exact same thing.
@@ -47,10 +49,14 @@ const DEMO_TRACKS: [(&str, &str, u32); 6] = [
 /// One row of the second-level playlist detail.
 #[derive(Clone, Debug, Default)]
 pub struct ShelfTrack {
+    /// Provider id (used for the row like toggle).
+    pub id: String,
     pub title: String,
     pub artist: String,
     pub duration: u32,
     pub cover_url: Option<String>,
+    /// 红心 state, mirrored from the shell's `liked_ids`.
+    pub liked: bool,
 }
 
 // ---------------------------------------------------------------------------
@@ -160,6 +166,23 @@ pub struct ShelfState {
     hover_mix: Vec<f32>,
     /// Card textures cached by content hash.
     card_textures: std::collections::HashMap<u64, std::sync::Arc<mr_scene::ShelfTexture>>,
+    /// Row scroller inside the detail panel (`centerSmooth` of the list).
+    pub detail_center: f32,
+    detail_center_anim: f32,
+    /// Wall clock the current detail panel opened (row stagger anchor).
+    detail_open_at: f64,
+    detail_opened_for: Option<usize>,
+    /// Detail panel + row canvases by content signature.
+    detail_panel_tex: Option<(u64, std::sync::Arc<mr_scene::ShelfTexture>)>,
+    row_textures: std::collections::HashMap<u64, std::sync::Arc<mr_scene::ShelfTexture>>,
+    /// Monotonic revision for the animated panel sweep strip.
+    sweep_rev: u64,
+    /// Row action requests consumed by the shell.
+    pub like_track: Option<(String, bool)>,
+    pub collect_track: Option<usize>,
+    pub queue_next: Option<usize>,
+    /// Panel bbox of the last frame (wheel/drag zone over the detail list).
+    last_detail_rail: Rect,
     /// Cover URLs the shell should fetch.
     pub cover_requests: Vec<String>,
     /// Provider request the app should issue: (playlist id, or track index).
@@ -209,6 +232,17 @@ impl ShelfState {
             audio_beat: 0.0,
             hover_mix: Vec::new(),
             card_textures: std::collections::HashMap::new(),
+            detail_center: 0.0,
+            detail_center_anim: 0.0,
+            detail_open_at: -10.0,
+            detail_opened_for: None,
+            detail_panel_tex: None,
+            row_textures: std::collections::HashMap::new(),
+            sweep_rev: 0,
+            like_track: None,
+            collect_track: None,
+            queue_next: None,
+            last_detail_rail: Rect::NOTHING,
             cover_requests: Vec::new(),
             load_playlist: None,
             play_track: None,
@@ -290,13 +324,6 @@ fn lerp_color(a: Color32, b: Color32, t: f32) -> Color32 {
     )
 }
 
-/// Painter clone with a global alpha multiplier (for fading whole cards).
-fn painter_alpha(painter: &egui::Painter, opacity: f32) -> egui::Painter {
-    let mut p = painter.clone();
-    p.multiply_opacity(opacity.clamp(0.0, 1.0));
-    p
-}
-
 // ---------------------------------------------------------------------------
 // shelf
 // ---------------------------------------------------------------------------
@@ -349,6 +376,21 @@ pub fn draw(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut ShelfState, full
     if s.detail.is_some() {
         s.detail_cache = s.detail;
     }
+    // Row-list timeline anchor + scroller smoothing (`centerSmooth` 0.18).
+    if s.detail != s.detail_opened_for {
+        s.detail_opened_for = s.detail;
+        if s.detail.is_some() {
+            s.detail_open_at = now;
+            s.detail_center = 0.0;
+            s.detail_center_anim = 0.0;
+        }
+    }
+    let max_dc = s.tracks.len().saturating_sub(1) as f32;
+    s.detail_center = s.detail_center.clamp(0.0, max_dc);
+    s.detail_center_anim += (s.detail_center - s.detail_center_anim) * 0.18;
+    if (s.detail_center - s.detail_center_anim).abs() < 0.001 {
+        s.detail_center_anim = s.detail_center;
+    }
     if !s.open {
         // Only clear the detail while the shelf's own close animation is
         // still running; the queue panel uses `detail` as its inline
@@ -399,29 +441,11 @@ pub fn draw(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut ShelfState, full
     );
     s.last_rail = rail;
 
-    // Clicking outside the shelf dismisses it (unless pinned). Registered
-    // before the detail panel and cards so their own widgets win the click.
-    if s.open && !s.pinned {
-        let outside = interact(ui, full, "shelf-outside", Sense::click());
-        if outside.clicked() || outside.secondary_clicked() {
-            s.open = false;
-        }
-    }
-
     let detail_sel = s.detail.or(s.detail_cache);
-    if s.detail_anim.value() > 0.01 {
-        if let Some(sel) = detail_sel {
-            draw_detail(ui, painter, s, full, anchor_left, vis, now, sel);
-        }
-    }
 
-    // Shelf interactions under the cards: right-click pins, vertical drag
-    // (and the wheel below) scrolls. Separate click/drag senses so card
-    // clicks still win over the rail.
-    let rail_click = interact(ui, rail, "shelf-rail", Sense::click());
-    if rail_click.secondary_clicked() {
-        s.toggle_pin();
-    }
+    // Vertical drag over the rail scrolls the stack (the wheel is handled
+    // below). Clicks are resolved against the projected card / detail
+    // polygons further down — the cards are scene quads, not egui widgets.
     let rail_drag = interact(ui, rail, "shelf-drag", Sense::drag());
     if rail_drag.dragged() {
         s.drag_accum = (s.drag_accum + rail_drag.drag_delta().y).clamp(-160.0, 160.0);
@@ -441,7 +465,10 @@ pub fn draw(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut ShelfState, full
     let pointer = ui.input(|i| i.pointer.hover_pos());
     let scroll = ui.input(|i| i.smooth_scroll_delta.y);
     if let Some(p) = pointer {
-        if rail.contains(p) && scroll.abs() > 0.01 {
+        if s.detail.is_some() && s.last_detail_rail.contains(p) && scroll.abs() > 0.01 {
+            let dir = if scroll < 0.0 { 1.0 } else { -1.0 };
+            s.detail_center += dir;
+        } else if rail.contains(p) && scroll.abs() > 0.01 {
             s.wheel_accum = (s.wheel_accum + scroll).clamp(-144.0, 144.0);
             let mut steps = 0;
             while s.wheel_accum >= 36.0 {
@@ -495,12 +522,39 @@ pub fn draw(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut ShelfState, full
         .collect();
     order.sort_by(|a, b| b.1.total_cmp(&a.1));
 
+    // Detail panel + rows first: they sit in front of the card stack, so the
+    // pointer tests below must know their polygons.
+    let mut row_hits: Vec<(usize, [Pos2; 4])> = Vec::new();
+    let mut panel_poly = [Pos2::ZERO; 4];
+    let mut detail_front = false;
+    let mut detail_quads: Vec<mr_scene::ShelfQuad> = Vec::new();
+    let mut detail_group = None;
+    if s.detail_anim.value() > 0.01 {
+        if let Some(sel) = detail_sel {
+            if let Some((dquads, group, rhits, ppoly)) = build_detail(s, full, now, vis, sel) {
+                detail_quads = dquads;
+                detail_group = Some(group);
+                row_hits = rhits;
+                panel_poly = ppoly;
+                detail_front = true;
+                let mut bb = Rect::NOTHING;
+                for pt in panel_poly {
+                    bb = bb.union(Rect::from_min_max(pt, pt));
+                }
+                if bb.is_positive() {
+                    s.last_detail_rail = bb;
+                }
+            }
+        }
+    }
+    let over_panel = |p: Pos2| detail_front && quad_uv(&panel_poly, p).is_some();
+
     if s.hover_mix.len() != s.playlists.len() {
         s.hover_mix = vec![0.0; s.playlists.len()];
     }
     // Front-most projected card under the pointer.
     let mut hover_card: Option<(usize, [f32; 2])> = None;
-    if let (Some(vp), Some(p)) = (vp, pointer.filter(|p| !over_chrome(*p))) {
+    if let (Some(vp), Some(p)) = (vp, pointer.filter(|p| !over_chrome(*p) && !over_panel(*p))) {
         for (idx, _) in &order {
             let pose = card_pose(s, *idx, now, vis, 0.0, detail_open);
             let ndc = mr_scene::project_pose(&vp, s.group_rot, pose.center, pose.size, pose.rot);
@@ -534,6 +588,7 @@ pub fn draw(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut ShelfState, full
         visible: vis,
         rot: s.group_rot,
         quads: Vec::new(),
+        detail_group: None,
     };
     let mut hits: Vec<(usize, [Pos2; 4])> = Vec::new();
     let mut bbox = Rect::NOTHING;
@@ -581,8 +636,11 @@ pub fn draw(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut ShelfState, full
             rot: pose.rot,
             opacity: pose.opacity,
             order: pose.order,
+            in_detail: false,
         });
     }
+    frame.quads.extend(detail_quads);
+    frame.detail_group = detail_group;
     s.scene = Some(frame);
     if bbox.is_positive() {
         s.last_rail = bbox.expand(6.0);
@@ -594,34 +652,82 @@ pub fn draw(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut ShelfState, full
     if click {
         if let Some(p) = pointer.filter(|p| !over_chrome(*p)) {
             let mut handled = false;
-            for (idx, poly) in hits.iter().rev() {
-                if let Some(uv) = quad_uv(poly, p) {
-                    handled = true;
-                    if (*idx as f32 - s.center).abs() < 0.5 {
-                        s.detail = Some(*idx);
-                        s.selected_track = None;
-                        s.tracks.clear();
-                        s.detail_id = None;
-                        s.detail_error = false;
-                        if let Some(pl) = s.playlists.get(*idx) {
-                            if !pl.id.is_empty() {
-                                s.detail_id = Some(pl.id.clone());
-                                s.load_playlist = Some(pl.id.clone());
+            // Detail rows and the panel sit in front of every card.
+            if detail_front {
+                for (row_idx, poly) in row_hits.iter().rev() {
+                    if let Some(uv) = quad_uv(poly, p) {
+                        handled = true;
+                        let region = if (0.20..0.82).contains(&uv[1]) {
+                            if (0.61..0.68).contains(&uv[0]) {
+                                0
+                            } else if (0.68..0.75).contains(&uv[0]) {
+                                1
+                            } else if (0.75..0.82).contains(&uv[0]) {
+                                2
+                            } else {
+                                3
                             }
+                        } else {
+                            3
+                        };
+                        match region {
+                            0 => {
+                                if let Some(t) = s.tracks.get_mut(*row_idx) {
+                                    t.liked = !t.liked;
+                                    if !t.id.is_empty() {
+                                        s.like_track = Some((t.id.clone(), t.liked));
+                                    }
+                                }
+                            }
+                            1 => s.collect_track = Some(*row_idx),
+                            2 => s.queue_next = Some(*row_idx),
+                            _ => s.play_track = Some(*row_idx),
                         }
-                        let in_play = (0.49..=0.72).contains(&uv[0])
-                            && (0.13..=0.42).contains(&uv[1]);
-                        if in_play {
-                            s.play_track = Some(0);
-                        }
-                    } else {
-                        s.center = *idx as f32;
+                        break;
                     }
-                    break;
+                }
+                if !handled && over_panel(p) {
+                    handled = true;
                 }
             }
-            if !handled && s.last_rail.contains(p) {
-                if s.pinned {
+            if !handled && detail_front {
+                // Clicking anywhere off the list closes it first.
+                s.detail = None;
+                s.detail_id = None;
+                s.detail_error = false;
+            }
+            if !handled {
+                for (idx, poly) in hits.iter().rev() {
+                    if let Some(uv) = quad_uv(poly, p) {
+                        handled = true;
+                        if (*idx as f32 - s.center).abs() < 0.5 {
+                            s.detail = Some(*idx);
+                            s.selected_track = None;
+                            s.tracks.clear();
+                            s.detail_id = None;
+                            s.detail_error = false;
+                            if let Some(pl) = s.playlists.get(*idx) {
+                                if !pl.id.is_empty() {
+                                    s.detail_id = Some(pl.id.clone());
+                                    s.load_playlist = Some(pl.id.clone());
+                                }
+                            }
+                            let in_play = (0.49..=0.72).contains(&uv[0])
+                                && (0.13..=0.42).contains(&uv[1]);
+                            if in_play {
+                                s.play_track = Some(0);
+                            }
+                        } else {
+                            s.center = *idx as f32;
+                        }
+                        break;
+                    }
+                }
+            }
+            if !handled {
+                // Empty rail space unpins; anywhere else dismisses the shelf
+                // (original empty-click behaviour).
+                if s.last_rail.contains(p) && s.pinned {
                     s.pinned = false;
                 } else {
                     s.open = false;
@@ -1049,350 +1155,461 @@ fn quad_uv(poly: &[Pos2; 4], p: Pos2) -> Option<[f32; 2]> {
 }
 
 // ---------------------------------------------------------------------------
-// second-level detail panel
+// detail panel art (port of 04-shelf/03-content-list-manager.js)
 // ---------------------------------------------------------------------------
 
-fn draw_detail(
-    ui: &mut egui::Ui,
-    painter: &egui::Painter,
-    s: &mut ShelfState,
-    full: Rect,
-    anchor_left: f32,
-    vis: f32,
-    now: f64,
-    sel: usize,
-) {
-    let Some(pl) = s.playlists.get(sel) else {
-        return;
-    };
-    let da = s.detail_anim.value().clamp(0.0, 1.0);
-    if da < 0.01 {
-        return;
-    }
-    let a = (da * vis).clamp(0.0, 1.0);
-    // Cover art paints opaque gradients, so route it through an opacity
-    // painter to fade with the rest of the panel.
-    let art_painter = painter_alpha(painter, a);
-    let w = 356.0f32.min(full.width() - 80.0).max(280.0);
-    let h = (full.height() - 260.0).clamp(360.0, 500.0);
-    let mut x = anchor_left - w - 24.0;
-    if x < full.left() + 24.0 {
-        x = full.left() + 24.0;
-    }
-    x += (1.0 - da) * 26.0;
-    let rect = Rect::from_min_size(
-        Pos2::new(x, full.center().y - h * 0.5 - 6.0),
-        Vec2::new(w, h),
-    );
-    // Keep clicks on the detail panel from dismissing the whole shelf.
-    let _absorb = interact(ui, rect, "shelf-detail-absorb", Sense::click());
+const PANEL_W: u32 = 900;
+const PANEL_H: u32 = 1024;
+const ROW_W: u32 = 800;
+const ROW_H: u32 = 104;
 
-    for i in 0..4 {
-        painter.rect_filled(
-            rect.expand(i as f32 * 3.0 + 2.0),
-            corner(20),
-            black_a((9.0 * a) as u8),
-        );
-    }
-    painter.rect_filled(
-        rect,
-        corner(20),
-        Color32::from_rgba_unmultiplied(8, 10, 14, (242.0 * a) as u8),
-    );
-    painter.rect_stroke(
-        rect,
-        corner(20),
-        Stroke::new(1.0, white_a((22.0 * a) as u8)),
-        StrokeKind::Inside,
-    );
-    painter.line_segment(
-        [
-            Pos2::new(rect.left() + 20.0, rect.top() + 1.0),
-            Pos2::new(rect.right() - 20.0, rect.top() + 1.0),
-        ],
-        Stroke::new(1.0, white_a((16.0 * a) as u8)),
-    );
+fn accent(a: f32) -> [f32; 4] {
+    // Default accent `#ffffff` (shelfAccentRgba).
+    [1.0, 1.0, 1.0, a]
+}
 
-    let ink_c = Color32::from_rgba_unmultiplied(232, 236, 239, (238.0 * a) as u8);
-    let muted_c = Color32::from_rgba_unmultiplied(138, 144, 153, (220.0 * a) as u8);
+/// `readableInkForHex('#ffffff')` = `#06100f`.
+const INK_DARK: [f32; 4] = [0.024, 0.063, 0.059, 1.0];
 
-    // Header.
-    let close = Rect::from_center_size(
-        Pos2::new(rect.right() - 26.0, rect.top() + 26.0),
-        Vec2::splat(24.0),
-    );
-    let close_resp = interact(ui, close, "shelf-detail-close", Sense::click());
-    let close_h = hover_amount(ui, &close_resp, ROW_HOVER_S);
-    if close_h > 0.005 {
-        painter.circle_filled(close.center(), 12.0, white_a((20.0 * a * close_h) as u8));
-        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+fn ellipsize(c: &ShelfCanvas, text: &str, font: f32, max_w: f32) -> String {
+    if c.measure(text, font, 0.0) <= max_w {
+        return text.to_string();
     }
-    text_c(
-        painter,
-        close.center(),
-        "×",
-        14.0,
-        lerp_color(muted_c, ink_c, close_h),
-    );
-    if close_resp.clicked() {
-        s.detail = None;
-        s.detail_id = None;
-        s.detail_error = false;
-    }
-    text_l(
-        painter,
-        Pos2::new(rect.left() + 20.0, rect.top() + 26.0),
-        truncate(&pl.name, w - 90.0, 15.0),
-        15.0,
-        ink_c,
-    );
-    text_l(
-        painter,
-        Pos2::new(rect.left() + 20.0, rect.top() + 47.0),
-        format!("{} 首 · 来源 {}", pl.count, pl.source),
-        9.5,
-        muted_c,
-    );
-
-    // Play-all transport (demo: toggles the row equaliser, no audio).
-    let play = Rect::from_min_size(
-        Pos2::new(rect.left() + 20.0, rect.top() + 66.0),
-        Vec2::new(116.0, 30.0),
-    );
-    let play_resp = interact(ui, play, "shelf-detail-play", Sense::click());
-    let play_h = hover_amount(ui, &play_resp, HOVER_S);
-    let fill = lerp_color(
-        champagne_a((216.0 * a) as u8),
-        Color32::from_rgba_unmultiplied(252, 228, 174, (240.0 * a) as u8),
-        play_h,
-    );
-    painter.rect_filled(play, corner(15), fill);
-    painter.rect_stroke(
-        play,
-        corner(15),
-        Stroke::new(1.0, white_a((66.0 * a) as u8)),
-        StrokeKind::Inside,
-    );
-    let icon_c = Pos2::new(play.left() + 19.0, play.center().y);
-    let icon = Color32::from_rgba_unmultiplied(18, 16, 11, (240.0 * a) as u8);
-    if s.preview_playing {
-        for dx in [-3.5, 1.5] {
-            painter.rect_filled(
-                Rect::from_center_size(icon_c + Vec2::new(dx, 0.0), Vec2::new(2.6, 10.0)),
-                corner(1),
-                icon,
-            );
-        }
-    } else {
-        painter.add(egui::Shape::convex_polygon(
-            vec![
-                icon_c + Vec2::new(-3.0, -5.0),
-                icon_c + Vec2::new(-3.0, 5.0),
-                icon_c + Vec2::new(5.0, 0.0),
-            ],
-            icon,
-            Stroke::NONE,
-        ));
-    }
-    text_l(
-        painter,
-        Pos2::new(play.left() + 34.0, play.center().y),
-        if s.preview_playing {
-            "暂停试听"
-        } else {
-            "播放全部"
-        },
-        10.5,
-        icon,
-    );
-    if play_resp.hovered() {
-        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-    }
-    if play_resp.clicked() {
-        s.preview_playing = !s.preview_playing;
-        if s.preview_playing && s.selected_track.is_none() {
-            s.selected_track = Some(0);
-        }
-    }
-    text_r(
-        painter,
-        Pos2::new(rect.right() - 20.0, play.center().y),
-        if s.preview_playing { "试听中" } else { "演示音源" },
-        9.5,
-        if s.preview_playing {
-            champagne_a((210.0 * a) as u8)
-        } else {
-            muted_c
-        },
-    );
-
-    // Rows of the opened playlist, staggered in from the detail-open clock
-    // (original `rowDuration .72s expo.out` with `absD * 0.040` per row).
-    // Demo rows are only the offline placeholder when no real sheet is set.
-    let detail_age = s.detail_anim.elapsed();
-    let rows_owned: Vec<ShelfTrack>;
-    let rows: &[ShelfTrack] = if s.tracks.is_empty() {
-        if s.detail_id.is_some() {
-            // A real sheet is open: never pass the demo rows off as its songs;
-            // the fetch result replaces this empty state when it lands.
-            rows_owned = Vec::new();
-        } else {
-            rows_owned = DEMO_TRACKS
-                .iter()
-                .map(|(t, a, d)| ShelfTrack {
-                    title: (*t).to_string(),
-                    artist: (*a).to_string(),
-                    duration: *d,
-                    cover_url: None,
-                })
-                .collect();
-        }
-        &rows_owned
-    } else {
-        &s.tracks
-    };
-    let mut y = play.bottom() + 14.0;
-    for (i, row_track) in rows.iter().enumerate().take(8) {
-        let title = row_track.title.as_str();
-        let artist = row_track.artist.as_str();
-        let dur = row_track.duration;
-        let rt = if s.detail_anim.is_running() {
-            ((detail_age - i as f32 * 0.040) / 0.72).clamp(0.0, 1.0)
-        } else {
-            1.0
-        };
-        let row_st = anim::ease_out_expo(rt);
-        let row = Rect::from_min_size(
-            Pos2::new(rect.left() + 10.0, y + 14.0 * (1.0 - row_st)),
-            Vec2::new(rect.width() - 20.0, 48.0),
-        );
-        let row_a = a * (0.25 + 0.75 * row_st);
-        if row.bottom() > rect.bottom() - 34.0 {
+    let mut out: Vec<char> = Vec::new();
+    for ch in text.chars() {
+        out.push(ch);
+        let candidate: String = out.iter().collect::<String>() + "...";
+        if c.measure(&candidate, font, 0.0) > max_w {
+            out.pop();
             break;
         }
-        let rr = interact(ui, row, &format!("shelf-track-{i}"), Sense::click());
-        if rr.clicked() {
-            s.selected_track = Some(i);
-            s.play_track = Some(i);
-        }
-        let active = s.selected_track == Some(i) || (s.preview_playing && s.selected_track == Some(i));
-        let row_h = hover_amount(ui, &rr, ROW_HOVER_S);
-        if row_h > 0.005 {
-            painter.rect_filled(row, corner(12), white_a((12.0 * row_a * row_h) as u8));
-        }
-        if active {
-            painter.rect_filled(
-                row,
-                corner(12),
-                Color32::from_rgba_unmultiplied(244, 210, 138, (20.0 * a) as u8),
+    }
+    out.iter().collect::<String>() + "..."
+}
+
+fn heart(c: &mut ShelfCanvas, cx: f32, cy: f32, size: f32, color: [f32; 4]) {
+    let s = size.max(4.0);
+    // Two lobes + a lower point (approximation of the canvas bezier heart).
+    c.triangle(
+        (cx - s * 0.46, cy),
+        (cx - s * 0.05, cy - s * 0.42),
+        (cx + s * 0.02, cy),
+        color,
+    );
+    c.triangle(
+        (cx + s * 0.46, cy),
+        (cx + s * 0.05, cy - s * 0.42),
+        (cx - s * 0.02, cy),
+        color,
+    );
+    c.triangle(
+        (cx - s * 0.46, cy),
+        (cx + s * 0.46, cy),
+        (cx, cy + s * 0.44),
+        color,
+    );
+}
+
+/// `drawRow` (`03-content-list-manager.js:321-488`), accent white.
+fn build_row_texture(
+    track: &ShelfTrack,
+    idx: usize,
+    center: bool,
+    cover: Option<&(u32, u32, Vec<u8>)>,
+) -> mr_scene::ShelfTexture {
+    let mut c = mr_scene::ShelfCanvas::new(ROW_W, ROW_H);
+    let (w, h) = (ROW_W as f32, ROW_H as f32);
+    let (x0, y0, x1, y1) = (14.0, 10.0, w - 14.0, h - 10.0);
+    let playable = !track.id.is_empty();
+    // 2: row glass.
+    if center {
+        for i in 0..5 {
+            let t = i as f32 / 4.0;
+            let grow = 1.0 + 7.0 * t;
+            c.stroke_round_rect(
+                x0 - grow,
+                y0 - grow,
+                x1 + grow,
+                y1 + grow,
+                22.0 + grow,
+                1.5 + grow * 0.4,
+                accent(0.05 * (1.0 - t)),
             );
-            painter.rect_filled(
-                Rect::from_min_max(row.min, Pos2::new(row.left() + 2.0, row.bottom())),
-                corner(1),
-                champagne_a((190.0 * a) as u8),
-            );
         }
-        let hue = (pl.hue + i as f32 * 0.07).fract();
-        let art = Rect::from_min_size(
-            Pos2::new(row.left() + 8.0, row.center().y - 17.0),
-            Vec2::splat(34.0),
+        c.round_rect(x0, y0, x1, y1, 22.0, |x, y| {
+            let t = ((x / w) * 0.7 + (y / h) * 0.3).clamp(0.0, 1.0);
+            let (a0, a1) = (0.960f32, 0.935f32);
+            let a = if t < 0.48 {
+                a0 + (0.950 - a0) * (t / 0.48)
+            } else {
+                0.950 + (a1 - 0.950) * ((t - 0.48) / 0.52)
+            };
+            [0.0, 0.0, 0.0, a]
+        });
+        c.stroke_round_rect(x0, y0, x1, y1, 22.0, 1.6, accent(0.48));
+    } else {
+        c.linear_gradient(
+            x0,
+            y0,
+            x1,
+            y1,
+            22.0,
+            [0.063, 0.063, 0.078, 0.77],
+            [0.0, 0.0, 0.0, 0.75],
+            (w, h),
         );
-        let painted_cover = row_track
-            .cover_url
-            .as_ref()
-            .and_then(|u| s.covers.get(u))
-            .map(|tex| tex.id());
-        match painted_cover {
-            Some(tex_id) => {
-                art_painter.image(
-                    tex_id,
-                    art,
-                    Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
-                    Color32::WHITE,
-                );
-            }
-            None => shelf_cover(&art_painter, art, hue, 9),
-        }
-        if let Some(url) = &row_track.cover_url {
-            if !s.covers.contains_key(url) && !s.cover_requests.iter().any(|u| u == url) {
-                s.cover_requests.push(url.clone());
-            }
-        }
-        text_l(
-            painter,
-            Pos2::new(art.right() + 10.0, row.center().y - 8.0),
-            truncate(title, row.width() - 92.0, 12.0),
-            12.0,
-            ink_c,
+        c.stroke_round_rect(x0, y0, x1, y1, 22.0, 1.0, [1.0, 1.0, 1.0, 0.10]);
+    }
+    // 5: index.
+    let num = format!("{:02}", idx + 1);
+    let num_c = if center { accent(0.95) } else { [1.0, 1.0, 1.0, 0.34] };
+    c.text_left(&num, 32.0, 52.0, 18.0, 0.0, num_c, 700.0);
+    // 6: 54px cover.
+    let (cx, cy, cs) = (84.0, 25.0, 54.0);
+    if let Some((sw, sh, rgba)) = cover {
+        c.blit_rgba(rgba, *sw, *sh, cx, cy, cx + cs, cy + cs, 13.0, 1.0);
+    } else {
+        let fill = if center { accent(0.12) } else { [1.0, 1.0, 1.0, 0.07] };
+        c.fill_round_rect(cx, cy, cx + cs, cy + cs, 13.0, fill);
+    }
+    // 7: title / artist.
+    let text_x = if playable { 154.0 } else { 82.0 };
+    let text_max = if center && playable {
+        500.0 - text_x - 24.0
+    } else {
+        w - text_x - 42.0
+    };
+    let (title_font, title_w, title_c, artist_c) = if center {
+        (24.0, 800.0, [1.0, 0.973, 0.878, 0.96], [1.0, 1.0, 1.0, 0.88])
+    } else {
+        (20.0, 600.0, [1.0, 1.0, 1.0, 0.80], [1.0, 1.0, 1.0, 0.64])
+    };
+    let title = ellipsize(&c, &track.title, title_font, text_max);
+    c.text_left(&title, text_x, 44.0, title_font, 0.0, title_c, title_w);
+    let artist = ellipsize(&c, &track.artist, 15.0, text_max);
+    c.text_left(&artist, text_x, 72.0, 15.0, 0.0, artist_c, 500.0);
+    // 9: centre action buttons.
+    if center && playable {
+        let (btn_x, btn_y, btn_w, btn_h) = (656.0, 28.0, 104.0, 48.0);
+        let mini = |c: &mut mr_scene::ShelfCanvas, mx: f32, fill: [f32; 4], stroke: [f32; 4]| {
+            c.fill_round_rect(mx, 30.0, mx + 44.0, 74.0, 15.0, fill);
+            c.stroke_round_rect(mx, 30.0, mx + 44.0, 74.0, 15.0, 1.1, stroke);
+        };
+        // Heart.
+        let (like_x, collect_x, next_x) = (500.0, 552.0, 604.0);
+        mini(
+            &mut c,
+            like_x,
+            if track.liked {
+                [1.0, 0.478, 0.565, 0.18]
+            } else {
+                [1.0, 1.0, 1.0, 0.075]
+            },
+            if track.liked {
+                [1.0, 0.478, 0.565, 0.52]
+            } else {
+                [1.0, 1.0, 1.0, 0.14]
+            },
         );
-        text_l(
-            painter,
-            Pos2::new(art.right() + 10.0, row.center().y + 9.0),
-            truncate(artist, row.width() - 92.0, 9.0),
-            9.0,
-            muted_c,
+        heart(
+            &mut c,
+            like_x + 22.0,
+            54.0,
+            20.0,
+            if track.liked {
+                [1.0, 0.478, 0.565, 1.0]
+            } else {
+                [1.0, 1.0, 1.0, 0.76]
+            },
         );
-        if active {
-            let mut bx = row.right() - 30.0;
-            for b in 0..3 {
-                let phase = now * 6.5 + b as f64 * 1.9 + i as f64 * 0.7;
-                let bh = 4.0 + (phase.sin().abs() as f32) * 8.0;
-                painter.rect_filled(
-                    Rect::from_min_max(
-                        Pos2::new(bx, row.center().y + 5.0 - bh),
-                        Pos2::new(bx + 2.5, row.center().y + 5.0),
-                    ),
-                    corner(1),
-                    champagne_a((200.0 * a) as u8),
-                );
-                bx += 5.0;
+        // Collect (tray + plus).
+        mini(&mut c, collect_x, [1.0, 1.0, 1.0, 0.08], accent(0.22));
+        let (ix, iy) = (collect_x + 22.0, 52.0);
+        c.line(ix - 11.0, iy + 1.0, ix - 11.0, iy + 12.0, 2.35, accent(0.72));
+        c.line(ix - 11.0, iy + 12.0, ix + 11.0, iy + 12.0, 2.35, accent(0.72));
+        c.line(ix + 11.0, iy + 12.0, ix + 11.0, iy + 1.0, 2.35, accent(0.72));
+        c.line(ix, iy - 9.0, ix, iy + 5.0, 2.35, accent(0.72));
+        c.line(ix - 7.0, iy - 2.0, ix + 7.0, iy - 2.0, 2.35, accent(0.72));
+        // Next (a plus in the reference).
+        mini(
+            &mut c,
+            next_x,
+            [0.98, 0.98, 0.98, 0.06],
+            accent(0.24),
+        );
+        let (nx, ny) = (next_x + 22.0, 52.0);
+        c.line(nx, ny - 8.0, nx, ny + 8.0, 2.8, [1.0, 1.0, 1.0, 0.90]);
+        c.line(nx - 8.0, ny, nx + 8.0, ny, 2.8, [1.0, 1.0, 1.0, 0.90]);
+        // Play pill.
+        let (px0, py0, px1, py1) = (btn_x, btn_y, btn_x + btn_w, btn_y + btn_h);
+        let dir = (px1 - px0, py1 - py0);
+        let len = (dir.0 * dir.0 + dir.1 * dir.1).sqrt().max(0.0001);
+        let (dx, dy) = (dir.0 / len, dir.1 / len);
+        let cx = (px0 + px1) * 0.5;
+        let cy = (py0 + py1) * 0.5;
+        let span = (px1 - px0) * dx.abs() + (py1 - py0) * dy.abs();
+        c.round_rect(px0, py0, px1, py1, 18.0, |x, y| {
+            let t = (((x - cx) * dx + (y - cy) * dy) / span + 0.5).clamp(0.0, 1.0);
+            let (a, b, k) = if t < 0.56 {
+                (
+                    [1.0, 1.0, 1.0, 0.88],
+                    [1.0, 1.0, 1.0, 0.94],
+                    t / 0.56,
+                )
+            } else {
+                ([1.0, 1.0, 1.0, 0.94], [1.0, 1.0, 1.0, 0.58], (t - 0.56) / 0.44)
+            };
+            [
+                a[0] + (b[0] - a[0]) * k,
+                a[1] + (b[1] - a[1]) * k,
+                a[2] + (b[2] - a[2]) * k,
+                a[3] + (b[3] - a[3]) * k,
+            ]
+        });
+        c.stroke_round_rect(px0, py0, px1, py1, 18.0, 1.2, accent(0.42));
+        c.text_left("播放", btn_x + 36.0, btn_y + 29.0, 15.0, 0.0, INK_DARK, 700.0);
+    }
+    c.finish(0)
+}
+
+/// `drawPanel` (`03-content-list-manager.js:97-154`), accent white.
+fn build_panel_texture(
+    pl: &ShelfPlaylist,
+    loaded: usize,
+    error: bool,
+    cover: Option<&(u32, u32, Vec<u8>)>,
+) -> mr_scene::ShelfTexture {
+    let mut c = mr_scene::ShelfCanvas::new(PANEL_W, PANEL_H);
+    let (w, h) = (PANEL_W as f32, PANEL_H as f32);
+    let (x0, y0, x1, y1) = (24.0, 28.0, w - 24.0, h - 28.0);
+    // 2: panel glass gradient (0.810 → 0.790 @42% → 0.750).
+    c.round_rect(x0, y0, x1, y1, 34.0, |x, y| {
+        let t = ((x / w) * 0.7 + (y / h) * 0.3).clamp(0.0, 1.0);
+        let a = if t < 0.42 {
+            0.810 + (0.790 - 0.810) * (t / 0.42)
+        } else {
+            0.790 + (0.750 - 0.790) * ((t - 0.42) / 0.58)
+        };
+        [0.0, 0.0, 0.0, a]
+    });
+    c.stroke_round_rect(x0, y0, x1, y1, 34.0, 1.4, [1.0, 1.0, 1.0, 0.16]);
+    // 4: title.
+    let title = ellipsize(&c, &pl.name, 38.0, w - 310.0);
+    c.text_left(&title, 72.0, 92.0, 38.0, 0.0, [1.0, 0.965, 0.863, 0.94], 800.0);
+    // 5: count line.
+    let count_text = if error {
+        "暂无可播放歌曲".to_string()
+    } else if loaded == 0 {
+        "正在载入".to_string()
+    } else if loaded as u32 != pl.count {
+        format!("{}/{} 首已载入", loaded, pl.count)
+    } else {
+        format!("{} 首歌曲", pl.count)
+    };
+    c.text_left(&count_text, 74.0, 128.0, 18.0, 0.0, accent(0.62), 500.0);
+    // 6: 96px cover.
+    let (cx, cy, cs) = (728.0, 56.0, 96.0);
+    if let Some((sw, sh, rgba)) = cover {
+        c.blit_rgba(rgba, *sw, *sh, cx, cy, cx + cs, cy + cs, 22.0, 1.0);
+    } else {
+        c.fill_round_rect(cx, cy, cx + cs, cy + cs, 22.0, [1.0, 1.0, 1.0, 0.06]);
+    }
+    c.finish(0)
+}
+
+/// Animated shine strip at panel y=154 (`03-content-list-manager.js:145-152`).
+fn build_sweep_texture(t: f32) -> mr_scene::ShelfTexture {
+    let mut c = mr_scene::ShelfCanvas::new(756, 4);
+    let sweep = (0.5 + 0.5 * (t * 1.7).sin()).clamp(0.0, 1.0);
+    let hot = sweep * 0.72;
+    c.round_rect(0.0, 0.0, 756.0, 4.0, 1.0, |x, _| {
+        let t = (x / 756.0).clamp(0.0, 1.0);
+        let a = if t <= hot {
+            0.14 * (t / hot.max(0.0001))
+        } else if t <= hot + 0.14 {
+            let k = (t - hot) / 0.14;
+            if k < 0.5 {
+                0.14 + (0.56 - 0.14) * (k * 2.0)
+            } else {
+                0.56 + (0.0 - 0.56) * ((k - 0.5) * 2.0)
             }
         } else {
-            text_r(
-                painter,
-                Pos2::new(row.right() - 12.0, row.center().y),
-                fmt_mmss(dur),
-                9.0,
-                muted_c,
-            );
-        }
-        if rr.hovered() {
-            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-        }
-        if rr.clicked() {
-            s.selected_track = Some(i);
-            s.preview_playing = true;
-        }
-        y += 50.0;
-    }
+            0.0
+        };
+        accent(a)
+    });
+    c.finish(0)
+}
 
-    if rows.is_empty() {
-        text_c(
-            painter,
-            Pos2::new(rect.center().x, play.bottom() + 46.0),
-            if s.detail_error {
-                "歌单加载失败"
-            } else if s.detail_id.is_some() {
-                "正在加载歌单…"
-            } else {
-                "暂无歌曲"
-            },
-            10.0,
-            Color32::from_rgba_unmultiplied(138, 144, 153, (190.0 * a) as u8),
-        );
+/// Detail group pose (`00-layout-hover.js:53-66`, open pose `03:670-685`).
+fn detail_group_pose(s: &ShelfState) -> mr_scene::ShelfGroup {
+    let p = s.detail_anim.value().clamp(0.0, 1.0);
+    let intro = 1.0 - p;
+    let center = [
+        1.0692 + 0.16 * p,
+        0.07 - 0.024 * p,
+        1.414 - 0.070 * p,
+    ];
+    let scale = 1.29168 * (0.965 + 0.035 * p) * (1.0 - intro * 0.035);
+    mr_scene::ShelfGroup {
+        center,
+        rot: [-0.31249, -0.008],
+        scale,
     }
-    let footer = if s.detail_id.is_some() {
-        "点击任意歌曲播放"
+}
+
+/// Builds the panel / sweep / row quads plus their projected hit polygons.
+#[allow(clippy::type_complexity)]
+fn build_detail(
+    s: &mut ShelfState,
+    full: Rect,
+    now: f64,
+    vis: f32,
+    sel: usize,
+) -> Option<(
+    Vec<mr_scene::ShelfQuad>,
+    mr_scene::ShelfGroup,
+    Vec<(usize, [Pos2; 4])>,
+    [Pos2; 4],
+)> {
+    let pl = s.playlists.get(sel)?.clone();
+    let group = detail_group_pose(s);
+    let da = s.detail_anim.value().clamp(0.0, 1.0);
+    if da < 0.01 {
+        return None;
+    }
+    let vp = s
+        .scene_camera
+        .map(|cam| cam.view_proj(s.scene_aspect.max(0.01)));
+    let mut quads: Vec<mr_scene::ShelfQuad> = Vec::new();
+    let mut row_hits: Vec<(usize, [Pos2; 4])> = Vec::new();
+    // Panel canvas.
+    let cover = pl.cover_url.as_ref().and_then(|u| s.cover_pixels.get(u));
+    let has_cover = cover.is_some();
+    let loaded = s.tracks.len();
+    let mut ph = fnv_bytes(0xcbf29ce484222325, pl.name.as_bytes());
+    ph = fnv_bytes(ph, &(sel as u32).to_le_bytes());
+    ph = fnv_bytes(ph, &(loaded as u32).to_le_bytes());
+    ph = fnv_bytes(ph, &[has_cover as u8, s.detail_error as u8]);
+    let cached_panel = s
+        .detail_panel_tex
+        .as_ref()
+        .filter(|(rev, _)| *rev == ph)
+        .map(|(_, t)| t.clone());
+    let panel_tex = if let Some(t) = cached_panel {
+        t
     } else {
-        "演示歌单 · 点击任意歌曲试听"
+        let mut t = build_panel_texture(&pl, loaded, s.detail_error, cover);
+        t.rev = ph;
+        let t = std::sync::Arc::new(t);
+        s.detail_panel_tex = Some((ph, t.clone()));
+        t
     };
-    text_c(
-        painter,
-        Pos2::new(rect.center().x, rect.bottom() - 18.0),
-        footer,
-        9.0,
-        Color32::from_rgba_unmultiplied(138, 144, 153, (170.0 * a) as u8),
-    );
+    let panel_a = 0.86 * da * vis;
+    quads.push(mr_scene::ShelfQuad {
+        tex: panel_tex,
+        center: [-0.02, 0.0, 0.20],
+        size: [2.62, 3.02],
+        rot: [0.0, 0.0, 0.0],
+        opacity: panel_a,
+        order: 232.0,
+        in_detail: true,
+    });
+    // Sweep strip (rebuilt every frame; 756×4 is cheap).
+    s.sweep_rev = s.sweep_rev.wrapping_add(1);
+    let mut sweep = build_sweep_texture(now as f32);
+    sweep.rev = 0xF00D_0000_0000_0000u64.wrapping_add(s.sweep_rev);
+    quads.push(mr_scene::ShelfQuad {
+        tex: std::sync::Arc::new(sweep),
+        center: [-0.02, 1.0559, 0.2005],
+        size: [2.2009, 0.0177],
+        rot: [0.0, 0.0, 0.0],
+        opacity: da * vis,
+        order: 233.0,
+        in_detail: true,
+    });
+    let panel_poly = if let Some(vp) = vp {
+        let model = mr_scene::pose_model_in(
+            s.group_rot,
+            Some(&group),
+            [-0.02, 0.0, 0.20],
+            [2.62, 3.02],
+            [0.0, 0.0, 0.0],
+        );
+        let ndc = mr_scene::project_model(&vp, model);
+        poly_screen(&ndc, full)
+    } else {
+        [Pos2::ZERO; 4]
+    };
+    // Rows: separate scroller, 0.42 step, 0.72s stagger reveal.
+    let row_a = s.detail_anim.value().clamp(0.0, 1.0) * vis;
+    for (idx, track) in s.tracks.iter().enumerate() {
+        let delta = idx as f32 - s.detail_center_anim;
+        let absd = delta.abs();
+        if absd > 5.5 {
+            continue;
+        }
+        let reveal_raw =
+            (((now - s.detail_open_at) as f32 - absd * 0.040) / 0.72).clamp(0.0, 1.0);
+        let reveal = anim::smoothstep(reveal_raw);
+        let px = -0.04 + absd * 0.014 + (1.0 - reveal) * (0.38 + absd * 0.014);
+        let py = -delta * 0.42
+            + (1.0 - reveal) * (0.20 + if delta < 0.0 { -0.10 } else { 0.10 });
+        let pz = (if absd < 0.5 { 0.62 } else { 0.58 - absd * 0.048 })
+            - (1.0 - reveal) * 0.16;
+        let scale = (if absd < 0.5 {
+            1.0
+        } else {
+            (0.94 - absd * 0.070).max(0.66)
+        }) * (0.90 + reveal * 0.10);
+        let opacity = (if absd < 0.5 {
+            1.0
+        } else {
+            (1.0 - absd * 0.12).max(0.34)
+        }) * reveal
+            * row_a;
+        if opacity <= 0.005 {
+            continue;
+        }
+        let center_row = absd < 0.5;
+        let cover = track.cover_url.as_ref().and_then(|u| s.cover_pixels.get(u));
+        let has_cover = cover.is_some();
+        let mut rh = fnv_bytes(0xcbf29ce484222325, track.title.as_bytes());
+        rh = fnv_bytes(rh, track.artist.as_bytes());
+        rh = fnv_bytes(rh, &(idx as u32).to_le_bytes());
+        rh = fnv_bytes(rh, &[center_row as u8, has_cover as u8, track.liked as u8]);
+        let tex = if let Some(t) = s.row_textures.get(&rh) {
+            t.clone()
+        } else {
+            let mut built = build_row_texture(track, idx, center_row, cover);
+            built.rev = rh;
+            let built = std::sync::Arc::new(built);
+            s.row_textures.insert(rh, built.clone());
+            built
+        };
+        if s.row_textures.len() > 240 {
+            s.row_textures.retain(|k, _| *k == rh);
+        }
+        let center = [px, py, pz];
+        let size = [2.50 * scale, 0.36 * scale];
+        let rot = [0.10 + (1.0 - reveal) * 0.052, -delta * 0.022, 0.0];
+        if let Some(vp) = vp {
+            let model =
+                mr_scene::pose_model_in(s.group_rot, Some(&group), center, size, rot);
+            let ndc = mr_scene::project_model(&vp, model);
+            row_hits.push((idx, poly_screen(&ndc, full)));
+        }
+        quads.push(mr_scene::ShelfQuad {
+            tex,
+            center,
+            size,
+            rot,
+            opacity,
+            order: 240.0 + (6.0 - absd.min(6.0)) * 14.0,
+            in_detail: true,
+        });
+    }
+    Some((quads, group, row_hits, panel_poly))
 }
 
 // ---------------------------------------------------------------------------

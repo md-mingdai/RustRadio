@@ -55,6 +55,38 @@ pub struct ShelfQuad {
     pub opacity: f32,
     /// Painter's order (original renderOrder; higher draws on top).
     pub order: f32,
+    /// The quad lives in the detail group's local space
+    /// (`03-content-list-manager.js`: panel at (-0.02, 0, 0.20), rows on a
+    /// 0.42 step inside the tilted group).
+    pub in_detail: bool,
+}
+
+/// A shelf sub-group transform (the detail panel's tilted group).
+#[derive(Clone, Copy, Debug)]
+pub struct ShelfGroup {
+    pub center: [f32; 3],
+    pub rot: [f32; 2],
+    pub scale: f32,
+}
+
+impl Default for ShelfGroup {
+    fn default() -> Self {
+        Self {
+            center: [0.0, 0.0, 0.0],
+            rot: [0.0, 0.0],
+            scale: 1.0,
+        }
+    }
+}
+
+impl ShelfGroup {
+    fn matrix(&self) -> Mat4 {
+        Mat4::from_scale_rotation_translation(
+            Vec3::splat(self.scale.max(0.0001)),
+            Quat::from_rotation_y(self.rot[0]) * Quat::from_rotation_x(self.rot[1]),
+            Vec3::from(self.center),
+        )
+    }
 }
 
 /// Everything the shelf stage needs for one frame.
@@ -66,6 +98,8 @@ pub struct ShelfFrame {
     /// (Euler XYZ like the original lyrist/shelf group).
     pub rot: [f32; 2],
     pub quads: Vec<ShelfQuad>,
+    /// Tilted detail group wrapping the panel and its rows.
+    pub detail_group: Option<ShelfGroup>,
 }
 
 impl ShelfFrame {
@@ -262,6 +296,75 @@ impl ShelfCanvas {
         }
     }
 
+    /// Axis-aligned solid rect (no AA beyond the 1px edge coverage).
+    pub fn fill_rect(&mut self, x0: f32, y0: f32, x1: f32, y1: f32, c: [f32; 4]) {
+        let ix0 = x0.floor().max(0.0) as i32;
+        let iy0 = y0.floor().max(0.0) as i32;
+        let ix1 = x1.ceil().min(self.width as f32) as i32;
+        let iy1 = y1.ceil().min(self.height as f32) as i32;
+        for y in iy0..iy1 {
+            for x in ix0..ix1 {
+                let cov = (x1 - x as f32).min(x as f32 + 1.0 - x0)
+                    .min(y1 - y as f32)
+                    .min(y as f32 + 1.0 - y0)
+                    .clamp(0.0, 1.0);
+                if cov > 0.0 {
+                    self.blend_px(x, y, c, cov);
+                }
+            }
+        }
+    }
+
+    /// Round-capped line.
+    pub fn line(&mut self, x0: f32, y0: f32, x1: f32, y1: f32, width: f32, c: [f32; 4]) {
+        let half = width.max(0.5) * 0.5;
+        let len = ((x1 - x0).powi(2) + (y1 - y0).powi(2)).sqrt();
+        let steps = (len.max(1.0)).ceil() as i32;
+        for k in 0..=steps {
+            let t = k as f32 / steps as f32;
+            let cx = x0 + (x1 - x0) * t;
+            let cy = y0 + (y1 - y0) * t;
+            self.fill_rect(cx - half, cy - half, cx + half, cy + half, c);
+        }
+    }
+
+    /// Scanline-filled triangle (icons).
+    pub fn triangle(
+        &mut self,
+        a: (f32, f32),
+        b: (f32, f32),
+        c: (f32, f32),
+        color: [f32; 4],
+    ) {
+        let min_y = a.1.min(b.1).min(c.1).floor().max(0.0) as i32;
+        let max_y = a.1.max(b.1).max(c.1).ceil().min(self.height as f32) as i32;
+        let edge = |p: (f32, f32), q: (f32, f32), y: f32| -> Option<f32> {
+            if (p.1 - q.1).abs() < 1e-6 {
+                return None;
+            }
+            let t = (y - p.1) / (q.1 - p.1);
+            if (0.0..=1.0).contains(&t) {
+                Some(p.0 + (q.0 - p.0) * t)
+            } else {
+                None
+            }
+        };
+        for y in min_y..max_y {
+            let yf = y as f32 + 0.5;
+            let mut xs: Vec<f32> = Vec::new();
+            for (p, q) in [(a, b), (b, c), (c, a)] {
+                if let Some(x) = edge(p, q, yf) {
+                    xs.push(x);
+                }
+            }
+            if xs.len() >= 2 {
+                let lo = xs.iter().cloned().fold(f32::MAX, f32::min);
+                let hi = xs.iter().cloned().fold(f32::MIN, f32::max);
+                self.fill_rect(lo, yf - 0.5, hi, yf + 0.5, color);
+            }
+        }
+    }
+
     /// Measures one line with the embedded rasterizer.
     pub fn measure(&self, text: &str, font_px: f32, letter_spacing: f32) -> f32 {
         self.raster.measure(text, font_px, letter_spacing)
@@ -435,19 +538,36 @@ pub fn pose_model(
     size: [f32; 2],
     rot: [f32; 3],
 ) -> Mat4 {
-    let group = Mat4::from_quat(
+    pose_model_in(group_rot, None, center, size, rot)
+}
+
+/// Model matrix including the optional detail group.
+pub fn pose_model_in(
+    group_rot: [f32; 2],
+    group: Option<&ShelfGroup>,
+    center: [f32; 3],
+    size: [f32; 2],
+    rot: [f32; 3],
+) -> Mat4 {
+    let outer = Mat4::from_quat(
         Quat::from_rotation_x(group_rot[0]) * Quat::from_rotation_y(group_rot[1]),
     );
     let local = Mat4::from_scale_rotation_translation(
         Vec3::new(size[0], size[1], 1.0),
-        Quat::from_rotation_y(rot[0]) * Quat::from_rotation_x(rot[1]) * Quat::from_rotation_z(rot[2]),
+        Quat::from_rotation_y(rot[0])
+            * Quat::from_rotation_x(rot[1])
+            * Quat::from_rotation_z(rot[2]),
         Vec3::new(center[0], center[1], center[2]),
     );
-    group * local
+    match group {
+        Some(g) => outer * g.matrix() * local,
+        None => outer * local,
+    }
 }
 
-pub fn quad_model(group_rot: [f32; 2], q: &ShelfQuad) -> Mat4 {
-    pose_model(group_rot, q.center, q.size, q.rot)
+pub fn quad_model(group_rot: [f32; 2], group: Option<&ShelfGroup>, q: &ShelfQuad) -> Mat4 {
+    let g = if q.in_detail { group } else { None };
+    pose_model_in(group_rot, g, q.center, q.size, q.rot)
 }
 
 /// Projects the four unit-quad corners into NDC (`+y` up). The caller maps
@@ -459,7 +579,12 @@ pub fn project_pose(
     size: [f32; 2],
     rot: [f32; 3],
 ) -> [[f32; 2]; 4] {
-    let m = vp * pose_model(group_rot, center, size, rot);
+    project_model(vp, pose_model(group_rot, center, size, rot))
+}
+
+/// Projects a prebuilt model matrix's unit-quad corners into NDC.
+pub fn project_model(vp: &Mat4, model: Mat4) -> [[f32; 2]; 4] {
+    let m = vp * model;
     let corners = [(-0.5f32, -0.5f32), (0.5, -0.5), (0.5, 0.5), (-0.5, 0.5)];
     let mut out = [[0.0f32; 2]; 4];
     for (i, (x, y)) in corners.iter().enumerate() {
@@ -470,8 +595,14 @@ pub fn project_pose(
     out
 }
 
-pub fn project_quad(vp: &Mat4, group_rot: [f32; 2], q: &ShelfQuad) -> [[f32; 2]; 4] {
-    project_pose(vp, group_rot, q.center, q.size, q.rot)
+pub fn project_quad(
+    vp: &Mat4,
+    group_rot: [f32; 2],
+    group: Option<&ShelfGroup>,
+    q: &ShelfQuad,
+) -> [[f32; 2]; 4] {
+    let g = if q.in_detail { group } else { None };
+    project_model(vp, pose_model_in(group_rot, g, q.center, q.size, q.rot))
 }
 
 impl ShelfStage {
@@ -721,7 +852,9 @@ impl ShelfStage {
         for (slot, &qi) in order.iter().take(MAX_QUADS).enumerate() {
             let quad = &frame.quads[qi];
             let u = QuadUniform {
-                model: (view_proj * quad_model(frame.rot, quad)).to_cols_array_2d(),
+                model: (view_proj
+                    * quad_model(frame.rot, frame.detail_group.as_ref(), quad))
+                .to_cols_array_2d(),
                 tint: [1.0, 1.0, 1.0, (quad.opacity * frame.visible).clamp(0.0, 1.0)],
             };
             let start = slot * QUAD_SLOT;

@@ -265,24 +265,32 @@ async fn run() -> Result<()> {
             app.ui.shelf.detail_id = Some("demo-0".to_string());
             app.ui.shelf.tracks = vec![
                 mr_app::shelf::ShelfTrack {
+                    id: "demo-0".to_string(),
+                    liked: true,
                     title: "Infinity".to_string(),
                     artist: "Jaymes Young".to_string(),
                     duration: 231,
                     cover_url: None,
                 },
                 mr_app::shelf::ShelfTrack {
+                    id: String::new(),
+                    liked: false,
                     title: "Overlimit".to_string(),
                     artist: "RANGE / NENX".to_string(),
                     duration: 198,
                     cover_url: None,
                 },
                 mr_app::shelf::ShelfTrack {
+                    id: String::new(),
+                    liked: false,
                     title: "BRUTAL (hardtek)".to_string(),
                     artist: "EAST-LHL".to_string(),
                     duration: 225,
                     cover_url: None,
                 },
                 mr_app::shelf::ShelfTrack {
+                    id: String::new(),
+                    liked: false,
                     title: "Gasolina".to_string(),
                     artist: "Daddy Yankee".to_string(),
                     duration: 213,

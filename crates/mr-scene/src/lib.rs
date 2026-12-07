@@ -17,8 +17,8 @@ pub use camera::OrbitCamera;
 pub use cover::CoverPixels;
 pub use lyrics::{LyricPayload, LyricRow, LyricStage, LyricWord};
 pub use shelf::{
-    project_pose, project_quad, quad_model, ShelfCanvas, ShelfFrame, ShelfQuad, ShelfStage,
-    ShelfTexture,
+    pose_model, pose_model_in, project_model, project_pose, project_quad, quad_model, ShelfCanvas,
+    ShelfFrame, ShelfGroup, ShelfQuad, ShelfStage, ShelfTexture,
 };
 
 use std::sync::Arc;
