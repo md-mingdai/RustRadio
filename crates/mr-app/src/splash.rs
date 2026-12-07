@@ -475,7 +475,9 @@ pub fn draw(ui: &mut egui::Ui, full: Rect, elapsed: f32) {
             0.78
         };
         let dy = 10.0 * (1.0 - ease(enter_t));
-        let enter_y = line_y + 1.0 + 22.0 + 6.0 + 8.0 + 13.2 * 0.5 + dy;
+        // Flex column: sub centre = line bottom + 22; the enter block is the
+        // next flex item (gap 16) plus its own margin-top 8.
+        let enter_y = line_y + 1.0 + 22.0 + 6.0 + 16.0 + 8.0 + 13.2 * 0.5 + dy;
         let col = Color32::from_rgba_unmultiplied(255, 255, 255, (0.62 * 255.0 * pulse / 0.78) as u8);
         // Warm/cool glows from `splash-enter-pulse`.
         p.text(
