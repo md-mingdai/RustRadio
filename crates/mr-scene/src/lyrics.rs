@@ -181,6 +181,8 @@ pub struct LyricStage {
     row_pipeline: wgpu::RenderPipeline,
     plain_pipeline: wgpu::RenderPipeline,
     glow_pipeline: wgpu::RenderPipeline,
+    /// Readability halo (`fs_read`): the texture was built but never drawn.
+    read_pipeline: wgpu::RenderPipeline,
     bgl: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
     vbo: wgpu::Buffer,
@@ -342,6 +344,12 @@ impl LyricStage {
                 operation: wgpu::BlendOperation::Add,
             },
         };
+        let read_pipeline = make(
+            "mr.lyrics.read",
+            "fs_read",
+            wgpu::BlendState::ALPHA_BLENDING,
+            depth.clone(),
+        );
         let glow_pipeline = make("mr.lyrics.glow", "fs_glow", additive, depth);
 
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
@@ -358,6 +366,7 @@ impl LyricStage {
             row_pipeline,
             plain_pipeline,
             glow_pipeline,
+            read_pipeline,
             bgl,
             sampler,
             vbo,
@@ -850,7 +859,14 @@ impl LyricStage {
             pass.set_bind_group(0, &self.rows[item.index].bind_group, &[]);
             pass.draw_indexed(0..self.index_count, 0, 0..1);
         }
-        // Pass 2: text. Current line uses the karaoke material, context rows
+        // Pass 2: readability halo behind the glyphs (white outline,
+        // `p5.z` carries its opacity).
+        pass.set_pipeline(&self.read_pipeline);
+        for item in &self.draw_items {
+            pass.set_bind_group(0, &self.rows[item.index].bind_group, &[]);
+            pass.draw_indexed(0..self.index_count, 0, 0..1);
+        }
+        // Pass 3: text. Current line uses the karaoke material, context rows
         // use the plain mask material.
         for item in &self.draw_items {
             pass.set_pipeline(if item.role > 0.5 && item.role < 1.5 {
