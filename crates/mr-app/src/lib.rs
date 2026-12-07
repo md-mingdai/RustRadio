@@ -516,7 +516,7 @@ impl AppCore {
 
     /// Builds the per-frame 3D stage payload (cheap: rows are shared through
     /// an Arc and textures only rebuild when `rev` changes).
-    fn lyric_payload(&self, audio: AudioLevels) -> Option<Arc<mr_scene::LyricPayload>> {
+    fn lyric_payload(&self, audio: AudioLevels, time: f32) -> Option<Arc<mr_scene::LyricPayload>> {
         if self.ui.home || self.lyric_rows.is_empty() {
             return None;
         }
@@ -536,6 +536,16 @@ impl AppCore {
             beat_energy: audio.beat,
             opacity,
             particle_rot: [self.particle_rot.0, self.particle_rot.1],
+            time,
+            energy: audio.energy,
+            beat_cam: [
+                self.beat_cam.punch,
+                self.beat_cam.radius_kick,
+                self.beat_cam.theta_kick,
+                self.beat_cam.phi_kick,
+                self.beat_cam.roll_kick,
+            ],
+            downbeat: self.beat_cam.downbeat,
         }))
     }
 
@@ -1142,7 +1152,7 @@ impl AppCore {
                 );
             }
 
-            let lyric_payload = self.lyric_payload(audio_levels);
+            let lyric_payload = self.lyric_payload(audio_levels, t as f32);
             self.ui.lyrics_3d_active = lyric_payload.is_some();
             let color_mix = self
                 .cover_changed_at

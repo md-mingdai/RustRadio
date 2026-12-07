@@ -29,6 +29,11 @@ struct LyricUniform {
     p3: vec4<f32>,
     // active_mix, displace, _pad0, _pad1
     p4: vec4<f32>,
+    grad_top: vec4<f32>,
+    grad_mid: vec4<f32>,
+    grad_low: vec4<f32>,
+    // glow_opacity, glow_beat, readability_opacity, gradient_mix
+    p5: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> u: LyricUniform;
@@ -147,7 +152,13 @@ fn fs_row(v: VsOut) -> @location(0) vec4<f32> {
         0.0,
     ).r;
 
-    var color = mix(u.base_color.rgb, u.hi_color.rgb, filled * 0.88);
+    // Vertical gradient from the 2D stage CSS (`index.css:16542-16560`);
+    // the 3D material in the reference has no gradient, so this is the
+    // documented egui/scene equivalent of `background-clip: text`.
+    let gy = clamp((uv.y - 0.16) / 0.58, 0.0, 1.0);
+    var grad = mix(u.grad_top.rgb, u.grad_mid.rgb, smoothstep(0.0, 0.55, gy));
+    grad = mix(grad, u.grad_low.rgb, smoothstep(0.55, 1.0, gy));
+    var color = mix(grad, u.hi_color.rgb, filled * 0.35);
     color = color + u.glow_color.rgb * edge * 0.14 * u.p3.w;
     color = color + u.solar_color.rgb * sweep_line * sweep * (0.12 + filled * 0.30);
     color = color + u.glow_color.rgb * fine_line * (0.08 + filled * 0.18);
@@ -180,7 +191,7 @@ fn fs_plain(v: VsOut) -> @location(0) vec4<f32> {
 fn fs_read(v: VsOut) -> @location(0) vec4<f32> {
     let uv = v.uv;
     let halo = textureSampleLevel(t_read, samp, uv, 0.0).r;
-    return vec4<f32>(u.base_color.rgb, halo * u.p1.x);
+    return vec4<f32>(vec3<f32>(1.0), halo * u.p5.z);
 }
 
 // Additive glow quad (row glow texture, or the sun bloom in the original).
@@ -190,6 +201,6 @@ fn fs_read(v: VsOut) -> @location(0) vec4<f32> {
 fn fs_glow(v: VsOut) -> @location(0) vec4<f32> {
     let uv = v.uv;
     let glow = textureSampleLevel(t_glow, samp, uv, 0.0).r;
-    let amount = glow * u.p1.x;
+    let amount = glow * u.p5.x * (1.0 + u.p5.y * 0.46);
     return vec4<f32>(u.base_color.rgb * amount, amount);
 }

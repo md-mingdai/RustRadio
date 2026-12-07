@@ -238,7 +238,9 @@ fn draw_radio(
         let c = Pos2::new(slot_cx, baseline - 0.739 * s + dot_dy);
         let r = 0.071 * s * dot_s;
         cp.circle_filled(c, r, Color32::from_rgba_unmultiplied(255, 255, 255, (255.0 * dot_op * opacity) as u8));
-        for (dr, a) in [(0.42 * s, 44.0), (0.16 * s, 16.0)] {
+        // CSS shadows are `0 0 16px` / `0 0 36px` gold, not fractions of the
+        // font size — keep them in points so the dot stays a dot.
+        for (dr, a) in [(10.0f32, 44.0), (22.0, 16.0)] {
             cp.circle_filled(c, r + dr, Color32::from_rgba_unmultiplied(244, 210, 138, (a * dot_op * opacity) as u8));
         }
     }
@@ -270,7 +272,7 @@ pub fn draw(ui: &mut egui::Ui, full: Rect, elapsed: f32) {
 
     let s = (full.width() * 0.088).clamp(52.0, 112.0);
     let h = (full.width() * 0.12).clamp(70.0, 136.0);
-    let col_h = h + 16.0 + 2.0 + 16.0 + 12.0 + 8.0 + 13.2;
+    let col_h = h + 16.0 + 2.0 + 16.0 + 12.0 + 16.0 + 8.0 + 13.2;
     let wm_cy = full.center().y + 4.0 - (col_h - h) * 0.5;
     let baseline = wm_cy + 0.433 * s;
     let box_cy = baseline - 0.433 * s;

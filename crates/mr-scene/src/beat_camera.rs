@@ -45,6 +45,8 @@ pub struct BeatCamera {
     pub radius_kick: f32,
     /// Roll kick is applied to the camera directly (`camera.rotation.z`).
     pub roll_kick: f32,
+    /// 0..1 downbeat accent (decays over 0.15 s); feeds the lyric sway.
+    pub downbeat: f32,
     /// `fx.cinemaShake` (0..1.8, default 0.5); scales kicks, roll and FOV.
     pub shake: f32,
     beat_count: u32,
@@ -73,6 +75,7 @@ impl Default for BeatCamera {
             phi_kick: 0.0,
             radius_kick: 0.0,
             roll_kick: 0.0,
+            downbeat: 0.0,
             beat_count: 0,
             last_trigger: -10.0,
             shake: 0.5,
@@ -169,6 +172,7 @@ impl BeatCamera {
                 amp *= 1.10;
                 zoom_amp *= 1.18;
                 phi_amp *= 0.72;
+                self.downbeat = 1.0;
             }
             Combo::Push => {
                 amp *= 0.84;
@@ -343,6 +347,7 @@ impl BeatCamera {
         self.phi_kick *= k;
         self.radius_kick *= k;
         self.roll_kick *= k;
+        self.downbeat *= (-dt / 0.15).exp();
         self.punch *= k;
         self.cam_punch *= k;
     }

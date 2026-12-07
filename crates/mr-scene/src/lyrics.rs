@@ -56,6 +56,16 @@ pub struct LyricPayload {
     /// Particle-group rotation (original `stageLyrics.group.quaternion`
     /// copies the particles world quaternion), radians, Euler XYZ.
     pub particle_rot: [f32; 2],
+    /// Monotonic scene clock (seconds). The sway must not use the audio
+    /// clock: seeking would make it jump.
+    pub time: f32,
+    /// 0..1 smoothed energy (feeds the sustained solar bloom).
+    pub energy: f32,
+    /// Beat-camera kicks `[punch, radius, theta, phi, roll]`; the lyric glow
+    /// and sway follow them (`14-stage-lyrics-rendering.js:2048-2074`).
+    pub beat_cam: [f32; 5],
+    /// 0..1 downbeat accent (set by `BeatCamera` on Downbeat combos).
+    pub downbeat: f32,
 }
 
 // -- layout constants (world units, original stage proportions) -------------
@@ -68,20 +78,25 @@ const MASK_H: u32 = 176;
 const PAD_X: u32 = 40;
 /// Current-line font size in texture pixels.
 const FONT_CURRENT: f32 = 96.0;
-/// Context-line font size in texture pixels.
-const FONT_CONTEXT: f32 = 64.0;
-/// Translation font size in texture pixels.
-const FONT_TRANSLATION: f32 = 48.0;
-/// Plane heights in world units.
-const H_CURRENT: f32 = 0.46;
-const H_CONTEXT: f32 = 0.30;
-const H_TRANSLATION: f32 = 0.20;
+/// Context rows keep the same glyph size as the current line in the
+/// reference (`10-lyrics-mask-textures.js:70-80`); they only lose depth,
+/// scale and opacity (`12-lyrics-row-layers.js:1596-1640`).
+const FONT_CONTEXT: f32 = 96.0;
+/// Translation font size in texture pixels (0.65 × the primary glyph).
+const FONT_TRANSLATION: f32 = 62.0;
+/// Plane heights in world units (MR glyph cap ≈ 0.268 world).
+const H_CURRENT: f32 = 0.70;
+const H_CONTEXT: f32 = 0.70;
+const H_TRANSLATION: f32 = 0.70;
 /// Vertical anchors (world Y) for each layer role. The column rolls around
 /// ONE shared scroll position (`mr` 12-lyrics-row-layers.js) with a compact
 /// uniform step.
 const Y_CURRENT: f32 = 0.20;
-const LYRIC_STEP: f32 = 0.60;
-const Y_TRANSLATION: f32 = -0.115;
+/// Compact roller step: MR defaults to ≈0.528 world (about 1.97 glyph
+/// heights) per line.
+const LYRIC_STEP: f32 = 0.55;
+/// Translation baseline sits 0.48 world below its parent line.
+const Y_TRANSLATION: f32 = -0.28;
 /// Plane depth: just in front of the cover particles' origin plane.
 const Z_STAGE: f32 = 1.6;
 /// Grid tessellation of the unit plane.
@@ -102,6 +117,10 @@ struct LyricUniform {
     p2: [f32; 4], // shimmer, glitch, glitch_slice, glitch_chroma
     p3: [f32; 4], // glitch_rate, glitch_seed, glitch_burst, edge_boost
     p4: [f32; 4], // active_mix, displace, pad, pad
+    grad_top: [f32; 4],
+    grad_mid: [f32; 4],
+    grad_low: [f32; 4],
+    p5: [f32; 4], // glow_opacity, glow_beat, readability_opacity, gradient_mix
 }
 
 impl Default for LyricUniform {
@@ -118,6 +137,10 @@ impl Default for LyricUniform {
             p2: [0.35, 0.0, 0.5, 0.7],
             p3: [0.8, 0.0, 0.0, 1.0],
             p4: [1.0, 0.6, 0.0, 0.0],
+            grad_top: [1.0, 1.0, 1.0, 1.0],
+            grad_mid: [0.84, 0.97, 1.0, 1.0],
+            grad_low: [0.52, 0.82, 1.0, 1.0],
+            p5: [0.0, 0.0, 0.5, 0.88],
         }
     }
 }
@@ -175,6 +198,15 @@ pub struct LyricStage {
     scrolled: bool,
     /// Per-row eased opacity.
     row_alpha: Vec<f32>,
+    /// Monotonic clock for the sway (audio time jumps on seek).
+    clock: f32,
+    last_time: f32,
+    /// Asymmetric beat envelope (fast attack, slow release).
+    beat_glow: f32,
+    /// Sustained solar bloom.
+    high_bloom: f32,
+    /// Gated sustained energy follower (`lyricSunEnergy`).
+    sun_energy: f32,
 }
 
 impl LyricStage {
@@ -337,6 +369,11 @@ impl LyricStage {
             scroll: 0.0,
             scrolled: false,
             row_alpha: Vec::new(),
+            clock: 0.0,
+            last_time: 0.0,
+            beat_glow: 0.0,
+            high_bloom: 0.0,
+            sun_energy: 0.0,
         }
     }
 
@@ -612,8 +649,14 @@ impl LyricStage {
     /// Writes per-row uniforms for the current karaoke clock and camera.
     pub fn update(&mut self, queue: &wgpu::Queue, payload: &LyricPayload, view_proj: Mat4) {
         self.view_proj = view_proj;
-        let dt = ((payload.now - self.last_now) as f32).clamp(0.0, 0.12);
+        let dt = if payload.time > 0.0 {
+            (payload.time - self.last_time).clamp(0.0, 0.12)
+        } else {
+            ((payload.now - self.last_now) as f32).clamp(0.0, 0.12)
+        };
+        self.last_time = payload.time;
         self.last_now = payload.now;
+        self.clock += dt;
         self.draw_items.clear();
         let stage_opacity = payload.opacity.clamp(0.0, 1.0);
         if self.rows.is_empty() || stage_opacity <= 0.001 {
@@ -634,6 +677,30 @@ impl LyricStage {
         }
         let frame_scale = (dt * 60.0).clamp(0.25, 3.0);
         let ease = 1.0 - (1.0 - 0.16f32).powf(frame_scale);
+        // ---- beat envelope (`14-stage-lyrics-rendering.js:2048-2074`) ----
+        let t = self.clock;
+        let kf = |base: f32| 1.0 - (1.0 - base).powf(frame_scale);
+        let [punch, rkick, tkick, pkick, rollkick] = payload.beat_cam;
+        let beat_target = (beat * 1.22)
+            .max(punch * 0.86 + rkick * 1.85)
+            .clamp(0.0, 1.35);
+        self.beat_glow += (beat_target - self.beat_glow)
+            * if beat_target > self.beat_glow { kf(0.32) } else { kf(0.10) };
+        let breath_glow = 0.5 + 0.5 * (t * 1.05).sin();
+        let sun_target = ((payload.energy - 0.35) / 0.40).clamp(0.0, 1.0);
+        self.sun_energy += (sun_target - self.sun_energy)
+            * if sun_target > self.sun_energy { kf(0.075) } else { kf(0.030) };
+        let music_bloom = self.sun_energy.max(beat * 0.10);
+        let glow_drive = (0.28f32 / 0.50).clamp(0.0, 1.7);
+        let solar = ((0.18
+            + breath_glow * 0.16
+            + music_bloom * 0.90
+            + self.beat_glow * 1.18
+            + (t * 0.37 + 1.2).sin() * 0.035)
+            * glow_drive)
+            .clamp(0.0, 1.45);
+        self.high_bloom += (solar - self.high_bloom)
+            * if solar > self.high_bloom { kf(0.075) } else { kf(0.050) };
         if !self.scrolled {
             self.scroll = scroll_target;
         } else {
@@ -645,17 +712,20 @@ impl LyricStage {
         for (i, row_gpu) in self.rows.iter().enumerate() {
             // Each row holds a stable offset from the shared scroll.
             let delta = i as f32 * LYRIC_STEP - self.scroll; // + => below current
-            let ad = delta.abs();
-            let (role, height, ta): (f32, f32, f32) = if ad < 0.5 {
+            let slot = delta / LYRIC_STEP;
+            let abs_s = slot.abs();
+            let anchor = abs_s < 0.5;
+            // Continuous context opacity (`12-lyrics-row-layers.js:1450-1730`).
+            let context_alpha =
+                (0.54 * (1.0 - (abs_s - 0.25).max(0.0) * 0.070)).clamp(0.16, 0.92);
+            let vis_radius = 2.5f32;
+            let visible_fade =
+                smoothstep01(((vis_radius + 1.10 - abs_s) / 1.10).clamp(0.0, 1.0));
+            let depth_fade = (1.0 - abs_s * 0.055).clamp(0.54, 1.0) * visible_fade;
+            let (role, height, ta): (f32, f32, f32) = if anchor {
                 (1.0, H_CURRENT, 1.0)
-            } else if ad < 1.5 {
-                (2.0, H_CONTEXT, 0.50)
-            } else if ad < 2.5 {
-                (2.0, H_CONTEXT, 0.28)
-            } else if ad < 3.5 {
-                (2.0, H_CONTEXT, 0.12)
             } else {
-                (2.0, H_CONTEXT, 0.0)
+                (2.0, H_CONTEXT, context_alpha * visible_fade)
             };
             if ta <= 0.0 && self.row_alpha[i] <= 0.01 {
                 continue;
@@ -666,35 +736,35 @@ impl LyricStage {
                 continue;
             }
             let opacity = self.row_alpha[i];
-            let y = Y_CURRENT - delta;
-            let progress = if role > 1.5 {
-                0.0
-            } else {
-                karaoke_progress(&row_gpu.row, now)
-            };
+            // Roller slot plus the per-row breathing/sway of the float style.
+            let seed = i as f32 * 1.37;
+            let breathe_row = ((t * 0.92 + seed).sin() * 0.050
+                + (t * 0.41 + seed * 0.7).sin() * 0.028)
+                * 1.45;
+            let tag = (now - row_gpu.row.start).max(0.0) as f32;
+            let a = smoothstep01((tag / 0.62).min(1.0));
+            let progress = karaoke_progress(&row_gpu.row, now);
+            let row_drift = (0.5 - progress as f32) * 0.120;
+            let y = Y_CURRENT - delta
+                + if anchor {
+                    (t * 0.55 + seed).sin() * 0.046 + (t * 1.35 + seed).sin() * 0.012
+                } else {
+                    row_drift * (0.70 + abs_s * 0.10).clamp(0.65, 1.20)
+                };
+            let z = Z_STAGE - abs_s.min(5.5).powf(1.06) * 0.045;
             let is_current = (role - 1.0).abs() < 0.5;
             let mut u = LyricUniform::default();
             u.view_proj = view_proj.to_cols_array_2d();
             let world_h = height;
             let world_w = (world_h * row_gpu.aspect).min(8.0);
-            // Original per-row entrance (`14-stage-lyrics-rendering`): the
-            // current row's age drives a smoothstep `a`; the row slides in
-            // along its direction and picks up a two-frequency "breathe".
-            let age = (now - row_gpu.row.start).max(0.0) as f32;
-            let a = smoothstep01((age / 0.54).min(1.0));
-            let seed = i as f32 * 1.37;
-            let breathe = (now as f32 * 0.92 + seed).sin() * 0.050
-                + (now as f32 * 0.41 + seed * 0.7).sin() * 0.028;
-            let bob = if is_current {
-                0.34 * (1.0 - a) + breathe * 0.06
+            let depth_scale = (1.0 - abs_s.min(5.5) * 0.026).clamp(0.84, 1.02);
+            let pulse_scale = if anchor {
+                0.96 + 0.055 * a + breathe_row + beat * 0.045
             } else {
-                0.0
+                1.0 + (t * 0.68 + seed + slot * 0.71).sin() * 0.012
             };
-            let scale = if is_current {
-                0.96 + 0.055 * a + breathe + beat * 0.038
-            } else {
-                1.0
-            };
+            let scale = pulse_scale * depth_scale * (1.0 + self.high_bloom * 0.010);
+            let rot_z = (t * 0.34 + seed).sin() * 0.026 + payload.downbeat * 0.008;
             // The original lyric group copies the particle world quaternion
             // (Three.js Euler 'XYZ': R = Rx * Ry), so the whole stage tilts
             // with the drag-spun dot matrix.
@@ -702,8 +772,8 @@ impl LyricStage {
                 * glam::Quat::from_rotation_y(payload.particle_rot[1]);
             let local = Mat4::from_scale_rotation_translation(
                 glam::Vec3::new(world_w * scale, world_h * scale, 1.0),
-                glam::Quat::IDENTITY,
-                glam::Vec3::new(0.0, y + bob, Z_STAGE),
+                glam::Quat::from_rotation_z(rot_z),
+                glam::Vec3::new(0.0, y, z),
             );
             u.model = (Mat4::from_quat(rot) * local).to_cols_array_2d();
             u.base_color = [primary[0], primary[1], primary[2], 1.0];
@@ -715,12 +785,28 @@ impl LyricStage {
             ];
             u.glow_color = [glow[0], glow[1], glow[2], 1.0];
             u.solar_color = [0.96, 0.82, 0.54, 1.0];
-            u.p0 = [now as f32, progress as f32, row_gpu.text_min, row_gpu.text_max];
+            // Vertical white → primary → glow gradient (`index.css:16542`).
+            let mut grad_top = [0.0f32; 3];
+            let mut grad_low = [0.0f32; 3];
+            for c in 0..3 {
+                grad_top[c] = primary[c] + (1.0 - primary[c]) * 0.65;
+                grad_low[c] = primary[c] + (glow[c] - primary[c]) * 0.55;
+            }
+            u.grad_top = [grad_top[0], grad_top[1], grad_top[2], 1.0];
+            u.grad_mid = [primary[0], primary[1], primary[2], 1.0];
+            u.grad_low = [grad_low[0], grad_low[1], grad_low[2], 1.0];
+            u.p0 = [t, progress as f32, row_gpu.text_min, row_gpu.text_max];
             u.p1 = [
-                opacity * stage_opacity,
-                0.06,
+                opacity * stage_opacity * depth_fade,
+                0.055,
                 if is_current { 0.55 } else { 0.18 },
                 if is_current { 0.85 } else { 0.0 },
+            ];
+            u.p5 = [
+                if is_current { 1.0 } else { 0.0 },
+                self.beat_glow,
+                if is_current { opacity * 0.86 * 0.74 } else { opacity * 0.86 * 0.52 },
+                self.high_bloom.min(1.0),
             ];
             let glitch = if is_current { beat * 0.85 } else { 0.0 };
             u.p2 = [0.35, glitch, 0.6, 0.7];
