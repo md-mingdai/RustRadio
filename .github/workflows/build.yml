@@ -179,6 +179,11 @@ jobs:
               --scenario "$shot" --size 1600x900 --time 3.2 \
               --out "out/$shot-3.2.png"
           done
+          # The splash settles at ~5.2 s (CSS animation length); capture the
+          # resting wordmark as well so it can be compared with the reference.
+          cargo run --release $LOCK -p mr-shot -- \
+            --scenario splash --size 1600x900 --time 6.0 \
+            --out "out/splash-settled-6.0.png"
 
       - uses: actions/upload-artifact@v4
         if: always()
