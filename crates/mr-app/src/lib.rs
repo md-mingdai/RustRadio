@@ -400,6 +400,13 @@ impl AppCore {
                 let tex = ctx.load_texture("mineradio-cover", color, egui::TextureOptions::LINEAR);
                 self.ui.covers.insert(url.clone(), tex.clone());
                 self.ui.shelf.covers.insert(url.clone(), tex);
+                if let Ok(thumb) = image::load_from_memory(&bytes) {
+                    let thumb = thumb.thumbnail(128, 128).to_rgba8();
+                    self.ui.shelf.cover_pixels.insert(
+                        url.clone(),
+                        (thumb.width(), thumb.height(), thumb.into_raw()),
+                    );
+                }
                 self.cover_requested.insert(url);
             }
         }
@@ -1227,6 +1234,19 @@ impl AppCore {
                 panel.rect[0] -= full.min.x;
                 panel.rect[1] -= full.min.y;
             }
+            // The 3D shelf renders inside the scene pass; its frame was built
+            // by the previous `ui::draw` (one-frame latency, like the glass
+            // panels, and invisible at 60 fps).
+            if self.ui.shelf.open || self.ui.shelf.open_mix() > 0.001 {
+                frame.shelf = self.ui.shelf.scene.clone();
+            }
+            self.ui.scene_camera = Some(frame.camera);
+            self.ui.scene_aspect = full.width() / full.height().max(1.0);
+            // The shelf shares the particle group's rotation and audio levels
+            // for the card canvases (beat progress line / breathing).
+            self.ui.shelf.group_rot = [self.particle_rot.0, self.particle_rot.1];
+            self.ui.shelf.audio_bass = audio_levels.bass;
+            self.ui.shelf.audio_beat = audio_levels.beat;
             ui.painter()
                 .add(egui_wgpu::Callback::new_paint_callback(
                     full,
@@ -1561,6 +1581,13 @@ impl AppCore {
                                 color,
                                 egui::TextureOptions::LINEAR,
                             );
+                            if let Ok(thumb) = image::load_from_memory(&bytes) {
+                                let thumb = thumb.thumbnail(128, 128).to_rgba8();
+                                self.ui.shelf.cover_pixels.insert(
+                                    url.clone(),
+                                    (thumb.width(), thumb.height(), thumb.into_raw()),
+                                );
+                            }
                             self.ui.covers.insert(url.clone(), tex.clone());
                             self.ui.shelf.covers.insert(url.clone(), tex);
                             // A restored session's active cover arrives after

@@ -9,12 +9,17 @@ pub mod beat_camera;
 pub mod camera;
 pub mod cover;
 pub mod lyrics;
+pub mod shelf;
 pub mod text;
 
 pub use beat_camera::BeatCamera;
 pub use camera::OrbitCamera;
 pub use cover::CoverPixels;
 pub use lyrics::{LyricPayload, LyricRow, LyricStage, LyricWord};
+pub use shelf::{
+    project_pose, project_quad, quad_model, ShelfCanvas, ShelfFrame, ShelfQuad, ShelfStage,
+    ShelfTexture,
+};
 
 use std::sync::Arc;
 
@@ -132,6 +137,8 @@ pub struct SceneFrame {
     /// Liquid-glass panels to composite over the scene this frame
     /// (`public/index.html` `mineradio-*-glass-filter`).
     pub glass: Vec<GlassPanel>,
+    /// 3D playlist shelf (textured cards / detail panel in world space).
+    pub shelf: Option<shelf::ShelfFrame>,
 }
 
 /// One glass surface, in logical points relative to the scene rect.
@@ -171,6 +178,7 @@ impl Default for SceneFrame {
             particle_rot: [0.0, 0.0],
             pointer_ndc: None,
             glass: Vec::new(),
+            shelf: None,
         }
     }
 }
@@ -383,6 +391,7 @@ pub struct SceneResources {
 
     /// 3D lyric stage, fed through `SceneFrame::lyrics`.
     pub(crate) lyric_stage: lyrics::LyricStage,
+    pub(crate) shelf_stage: shelf::ShelfStage,
 
     // --- liquid glass ------------------------------------------------------
     /// Half-resolution ping-pong pair holding the blurred backdrop.
@@ -1010,6 +1019,7 @@ impl SceneResources {
             cover_rev: 0,
             last_cover: vec![0u8; (COVER_SIZE * COVER_SIZE * 4) as usize],
             lyric_stage: lyrics::LyricStage::new(device, target_format),
+            shelf_stage: shelf::ShelfStage::new(device, target_format),
             glass_a_tex,
             glass_a_view,
             glass_b_tex,
@@ -1327,6 +1337,12 @@ impl CallbackTrait for SceneCallback {
                     res.lyric_stage.set_payload(device, queue, payload);
                     res.lyric_stage.update(queue, payload, vp);
                     res.lyric_stage.render(&mut pass);
+                }
+                // 3D playlist shelf (original renderOrder 60+): textured
+                // cards composited inside the same scene as the particles.
+                if let Some(frame) = &self.frame.shelf {
+                    res.shelf_stage.update(device, queue, frame, vp);
+                    res.shelf_stage.render(&mut pass);
                 }
             }
         }

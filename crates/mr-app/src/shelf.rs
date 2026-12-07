@@ -19,11 +19,6 @@ use crate::anim::{self, Animated, Easing};
 
 /// Half of the original 720×360 shelf canvas.
 const BASE_W: f32 = 336.0;
-const BASE_H: f32 = 168.0;
-/// Vertical distance between two neighbouring card slots.
-const SPACING: f32 = 92.0;
-/// Cards further than this many slots from the centre are culled.
-const CULL: f32 = 3.05;
 /// The centred card's left edge sits at `screen.right() - ANCHOR_X`.
 const ANCHOR_X: f32 = 360.0;
 
@@ -147,6 +142,24 @@ pub struct ShelfState {
     pub tracks: Vec<ShelfTrack>,
     /// Texture cache shared with the shell (cloned handle per frame).
     pub covers: std::collections::HashMap<String, egui::TextureHandle>,
+    /// Decoded RGBA pixels of the same covers (the 3D card canvases need
+    /// raw pixels, not egui textures).
+    pub cover_pixels: std::collections::HashMap<String, (u32, u32, Vec<u8>)>,
+    /// Scene frame built by the last `draw` (consumed by the next scene
+    /// callback; the shelf lives inside the wgpu scene, not in egui).
+    pub scene: Option<mr_scene::ShelfFrame>,
+    /// Art revision counter: bumping it invalidates cached card canvases.
+    pub art_rev: u64,
+    /// Particle-group rotation (cards share the cover cloud's world
+    /// quaternion, `01-manager-core.js:774-793`).
+    pub group_rot: [f32; 2],
+    /// Audio levels feeding the card textures (progress line / beat pulse).
+    pub audio_bass: f32,
+    pub audio_beat: f32,
+    /// Per-card eased hover lift (`card.floatMix`).
+    hover_mix: Vec<f32>,
+    /// Card textures cached by content hash.
+    card_textures: std::collections::HashMap<u64, std::sync::Arc<mr_scene::ShelfTexture>>,
     /// Cover URLs the shell should fetch.
     pub cover_requests: Vec<String>,
     /// Provider request the app should issue: (playlist id, or track index).
@@ -188,6 +201,14 @@ impl ShelfState {
             parallax: (0.0, 0.0),
             tracks: Vec::new(),
             covers: std::collections::HashMap::new(),
+            cover_pixels: std::collections::HashMap::new(),
+            scene: None,
+            art_rev: 1,
+            group_rot: [0.0, 0.0],
+            audio_bass: 0.0,
+            audio_beat: 0.0,
+            hover_mix: Vec::new(),
+            card_textures: std::collections::HashMap::new(),
             cover_requests: Vec::new(),
             load_playlist: None,
             play_track: None,
@@ -437,122 +458,179 @@ pub fn draw(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut ShelfState, full
         }
     }
 
-    // Glass rail behind the cards.
-    for i in 0..3 {
-        painter.rect_filled(
-            rail.expand(i as f32 * 3.0 + 2.0),
-            corner(22),
-            black_a((7.0 * vis) as u8),
-        );
-    }
-    painter.rect_filled(
-        rail,
-        corner(22),
-        Color32::from_rgba_unmultiplied(5, 7, 10, (120.0 * vis) as u8),
+    // --- 3D cards ---------------------------------------------------------
+    // The cards are textured planes inside the scene (`04-shelf/
+    // 01-manager-core.js`), so build the shelf frame here and project the
+    // quads back to screen for the pointer tests. The scene callback picks
+    // the frame up on the next paint (same one-frame latency as the glass).
+    let vp = s
+        .scene_camera
+        .map(|cam| cam.view_proj(s.scene_aspect.max(0.01)));
+    let pointer = ui.input(|i| i.pointer.hover_pos());
+    let click = ui.input(|i| i.pointer.primary_clicked());
+    let secondary = ui.input(|i| i.pointer.secondary_clicked());
+    let detail_open = s.detail.is_some();
+    // Header / close / pin chrome floats above the card stack; pointer
+    // events there must not fall through to the card polygons.
+    let close_cx = (rail.right() - 34.0).min(full.right() - 30.0);
+    let close_rect = Rect::from_center_size(
+        Pos2::new(close_cx, rail.top() + 24.0),
+        Vec2::splat(26.0),
     );
-    painter.rect_stroke(
-        rail,
-        corner(22),
-        Stroke::new(1.0, white_a((14.0 * vis) as u8)),
-        StrokeKind::Inside,
+    let pin_rect = Rect::from_center_size(
+        Pos2::new(close_rect.center().x - 64.0, close_rect.center().y),
+        Vec2::new(64.0, 24.0),
     );
-    if s.pinned {
-        painter.rect_stroke(
-            rail,
-            corner(22),
-            Stroke::new(1.0, champagne_a((70.0 * vis) as u8)),
-            StrokeKind::Inside,
-        );
-    }
+    let head_rect = Rect::from_min_size(
+        Pos2::new(rail.left() + 12.0, rail.top() + 12.0),
+        Vec2::new(128.0, 40.0),
+    );
+    let over_chrome = |p: Pos2| {
+        head_rect.contains(p) || close_rect.contains(p) || pin_rect.contains(p)
+    };
 
-    // Cards, far to near so the centred one paints on top.
     let mut order: Vec<(usize, f32)> = (0..s.playlists.len())
         .map(|i| (i, (i as f32 - s.center_anim).abs()))
-        .filter(|(_, d)| *d <= CULL)
+        .filter(|(_, d)| *d <= 5.5)
         .collect();
     order.sort_by(|a, b| b.1.total_cmp(&a.1));
 
-    for (idx, dist) in order {
-        let pl = &s.playlists[idx];
-        let off = idx as f32 - s.center_anim;
-        // Per-card summon reveal (original `revealRaw` with absD*0.035
-        // stagger, smoothstepped): far cards arrive later and further out.
-        // A snapped (idle) shelf is fully revealed; only a live summon
-        // animates the per-card stagger (the headless capture snaps the
-        // transition, and elapsed() is 0 there).
-        let raw = (((now - s.opened_at) as f32 - dist * 0.035) / SUMMON_OPEN_S)
-            .clamp(0.0, 1.0);
-        let reveal = anim::smoothstep(raw);
-        let entry = (1.0 - reveal) * (0.82 + dist * 0.075) * 1.9;
-        let scale = (1.0 - dist * 0.105).max(0.60) * (1.0 - (1.0 - reveal) * 0.12);
-        // Breathing: only while floating (not pinned, no detail panel).
-        let breath = if !s.pinned && s.detail.is_none() {
-            let b = 0.5 + 0.5 * (now as f32 * 1.22 + idx as f32 * 0.74).sin();
-            b * vis
+    if s.hover_mix.len() != s.playlists.len() {
+        s.hover_mix = vec![0.0; s.playlists.len()];
+    }
+    // Front-most projected card under the pointer.
+    let mut hover_card: Option<(usize, [f32; 2])> = None;
+    if let (Some(vp), Some(p)) = (vp, pointer.filter(|p| !over_chrome(*p))) {
+        for (idx, _) in &order {
+            let pose = card_pose(s, *idx, now, vis, 0.0, detail_open);
+            let ndc = mr_scene::project_pose(&vp, s.group_rot, pose.center, pose.size, pose.rot);
+            let poly = poly_screen(&ndc, full);
+            if let Some(uv) = quad_uv(&poly, p) {
+                hover_card = Some((*idx, uv));
+                break;
+            }
+        }
+    }
+    // Hover lift eases 0.20 up / 0.13 down per frame (`card.floatMix`).
+    for idx in 0..s.playlists.len() {
+        let target = if hover_card.map(|h| h.0) == Some(idx) && !detail_open {
+            1.0
         } else {
             0.0
         };
-        let breathe_y = (now as f32 * 0.92 + idx as f32 * 0.64).sin() * 2.6 * breath;
-        let cx = anchor_left + BASE_W * 0.5 + dist * 16.0 + entry * 24.0
-            + s.parallax.0 * 6.0;
-        let cy = cards_cy + off * SPACING + dist * 2.0 + (1.0 - reveal) * 12.0
-            + breathe_y
-            + s.parallax.1 * 4.6;
-        let base = Rect::from_center_size(
-            Pos2::new(cx, cy),
-            Vec2::new(BASE_W * scale, BASE_H * scale),
-        );
+        let k = if target > s.hover_mix[idx] { 0.20 } else { 0.13 };
+        s.hover_mix[idx] += (target - s.hover_mix[idx]) * k;
+        if s.hover_mix[idx] < 0.004 {
+            s.hover_mix[idx] = 0.0;
+        }
+    }
+    if hover_card.is_some() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
 
-        // The hit rect ignores the hover lift so the pointer cannot chase the
-        // card it is hovering.
-        let resp = ui.interact(
-            base.expand(6.0),
-            egui::Id::new(("mineradio", "shelf-card", idx)),
-            Sense::click(),
-        );
-        // Hover lift / fade eases in over .14s instead of popping.
-        let hover = hover_amount(ui, &resp, HOVER_S);
-        if resp.hovered() {
-            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-        }
-        if resp.clicked() {
-            if (idx as f32 - s.center).abs() < 0.5 {
-                s.detail = Some(idx);
-                s.selected_track = None;
-                // Real playlist: ask the shell to fetch its songs.
-                s.tracks.clear();
-                s.detail_id = None;
-                s.detail_error = false;
-                if let Some(pl) = s.playlists.get(idx) {
-                    if !pl.id.is_empty() {
-                        s.detail_id = Some(pl.id.clone());
-                        s.load_playlist = Some(pl.id.clone());
-                    }
-                }
-            } else {
-                s.center = idx as f32;
-            }
-        }
-        if resp.secondary_clicked() {
-            // Inlined instead of `s.toggle_pin()` so the immutable borrow of
-            // `s.playlists` held via `pl` stays disjoint.
-            s.pinned = !s.pinned;
-        }
-        let draw_rect = Rect::from_center_size(
-            base.center() - Vec2::new(0.0, 10.5 * hover),
-            base.size() * (1.0 + 0.075 * hover),
-        );
-        let art_tex = pl
-            .cover_url
-            .as_ref()
-            .and_then(|u| s.covers.get(u))
-            .map(|t| t.id());
+    // Card canvases are cached by content signature; rebuild on cover load,
+    // centre/selection change or a beat-pulse bucket change.
+    let mut frame = mr_scene::ShelfFrame {
+        visible: vis,
+        rot: s.group_rot,
+        quads: Vec::new(),
+    };
+    let mut hits: Vec<(usize, [Pos2; 4])> = Vec::new();
+    let mut bbox = Rect::NOTHING;
+    for (idx, _) in &order {
+        let idx = *idx;
+        let lift = s.hover_mix[idx];
+        let pose = card_pose(s, idx, now, vis, lift, detail_open);
+        let center = (idx as f32 - s.center_anim).abs() < 0.5;
+        let pl = s.playlists[idx].clone();
         if let Some(url) = &pl.cover_url {
-            if !s.covers.contains_key(url) && !s.cover_requests.iter().any(|u| u == url) {
+            if !s.cover_pixels.contains_key(url) && !s.cover_requests.iter().any(|u| u == url) {
                 s.cover_requests.push(url.clone());
             }
         }
-        draw_card(painter, draw_rect, pl, idx, dist, hover, vis * reveal, art_tex);
+        let cover = pl.cover_url.as_ref().and_then(|u| s.cover_pixels.get(u));
+        let has_cover = cover.is_some();
+        let rev = card_signature(&pl, idx, center, has_cover, s.audio_bass, s.audio_beat);
+        let tex = if let Some(t) = s.card_textures.get(&rev) {
+            t.clone()
+        } else {
+            let mut built = build_card_texture(&pl, center, cover, s.audio_bass);
+            // The stage caches uploads by `rev`; use the content signature.
+            built.rev = rev;
+            let built = std::sync::Arc::new(built);
+            s.card_textures.insert(rev, built.clone());
+            built
+        };
+        if s.card_textures.len() > 240 {
+            let keep = rev;
+            s.card_textures.retain(|k, _| *k == keep);
+        }
+        if let Some(vp) = vp {
+            let ndc =
+                mr_scene::project_pose(&vp, s.group_rot, pose.center, pose.size, pose.rot);
+            let poly = poly_screen(&ndc, full);
+            for pt in poly {
+                bbox = bbox.union(Rect::from_min_max(pt, pt));
+            }
+            hits.push((idx, poly));
+        }
+        frame.quads.push(mr_scene::ShelfQuad {
+            tex,
+            center: pose.center,
+            size: pose.size,
+            rot: pose.rot,
+            opacity: pose.opacity,
+            order: pose.order,
+        });
+    }
+    s.scene = Some(frame);
+    if bbox.is_positive() {
+        s.last_rail = bbox.expand(6.0);
+    }
+
+    // Card clicks (`05-card-interactions.js`): centre card → play region
+    // (`uv .49-.72 × .13-.42`) starts playback, otherwise the detail panel
+    // opens; side cards re-centre; empty space dismisses / unpins.
+    if click {
+        if let Some(p) = pointer.filter(|p| !over_chrome(*p)) {
+            let mut handled = false;
+            for (idx, poly) in hits.iter().rev() {
+                if let Some(uv) = quad_uv(poly, p) {
+                    handled = true;
+                    if (*idx as f32 - s.center).abs() < 0.5 {
+                        s.detail = Some(*idx);
+                        s.selected_track = None;
+                        s.tracks.clear();
+                        s.detail_id = None;
+                        s.detail_error = false;
+                        if let Some(pl) = s.playlists.get(*idx) {
+                            if !pl.id.is_empty() {
+                                s.detail_id = Some(pl.id.clone());
+                                s.load_playlist = Some(pl.id.clone());
+                            }
+                        }
+                        let in_play = (0.49..=0.72).contains(&uv[0])
+                            && (0.13..=0.42).contains(&uv[1]);
+                        if in_play {
+                            s.play_track = Some(0);
+                        }
+                    } else {
+                        s.center = *idx as f32;
+                    }
+                    break;
+                }
+            }
+            if !handled && s.last_rail.contains(p) {
+                if s.pinned {
+                    s.pinned = false;
+                } else {
+                    s.open = false;
+                }
+            }
+        }
+    }
+    if secondary && pointer.map(|p| s.last_rail.contains(p)).unwrap_or(false) {
+        s.toggle_pin();
     }
 
     // Floating header + corner controls (registered last so they stay on top
@@ -667,6 +745,306 @@ pub fn draw(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut ShelfState, full
     }
     if pin_resp.clicked() {
         s.toggle_pin();
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 3D card art (port of 04-shelf/01-manager-core.js `drawCard`)
+// ---------------------------------------------------------------------------
+
+const CARD_W: u32 = 720;
+const CARD_H: u32 = 360;
+
+fn fnv_bytes(mut h: u64, bytes: &[u8]) -> u64 {
+    for b in bytes {
+        h ^= *b as u64;
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    h
+}
+
+/// `compactCount` (`04-cover-api-helpers.js:1-6`).
+fn compact_count(n: u32) -> String {
+    if n >= 100_000_000 {
+        format!("{:.1}亿", n as f64 / 1e8)
+    } else if n >= 10_000 {
+        format!("{:.1}万", n as f64 / 1e4)
+    } else {
+        n.to_string()
+    }
+}
+
+/// The `item.tag` label on the card head.
+fn card_tag(pl: &ShelfPlaylist) -> &'static str {
+    match pl.source {
+        "LOCAL" => "内置歌单",
+        "NE" => "网易云歌单",
+        "QQ" => "QQ 歌单",
+        "KG" => "酷狗歌单",
+        "QS" => "汽水歌单",
+        "SP" => "我的播客",
+        _ => "收藏歌单",
+    }
+}
+
+/// Character-by-character wrap (`wrapText`, 01-manager-core.js:102-114):
+/// greedily fills each line up to `max_w`, at most `max_lines` lines.
+fn wrap_text(c: &ShelfCanvas, text: &str, font_px: f32, max_w: f32, max_lines: usize) -> Vec<String> {
+    let mut lines: Vec<String> = Vec::new();
+    let mut cur = String::new();
+    for ch in text.chars() {
+        let mut candidate = cur.clone();
+        candidate.push(ch);
+        if c.measure(&candidate, font_px, 0.0) > max_w && !cur.is_empty() {
+            lines.push(cur.clone());
+            cur.clear();
+            cur.push(ch);
+            if lines.len() + 1 >= max_lines {
+                break;
+            }
+        } else {
+            cur = candidate;
+        }
+    }
+    if !cur.is_empty() {
+        lines.push(cur);
+    }
+    if lines.len() > max_lines {
+        lines.truncate(max_lines);
+    }
+    // Overflow marker on the last line when the text did not fit.
+    if lines.len() == max_lines {
+        let joined: usize = lines.iter().map(|l| l.chars().count()).sum();
+        if joined < text.chars().count() {
+            if let Some(last) = lines.last_mut() {
+                last.push('…');
+            }
+        }
+    }
+    lines
+}
+
+/// Focused-canvas rebuild key (`cardDrawSignature`, 01-manager-core.js:115-126).
+fn card_signature(
+    pl: &ShelfPlaylist,
+    idx: usize,
+    center: bool,
+    has_cover: bool,
+    bass: f32,
+    beat: f32,
+) -> u64 {
+    let mut h = fnv_bytes(0xcbf29ce484222325, pl.name.as_bytes());
+    h = fnv_bytes(h, pl.source.as_bytes());
+    h = fnv_bytes(h, pl.creator.as_bytes());
+    h = fnv_bytes(h, &pl.count.to_le_bytes());
+    h = fnv_bytes(h, &(idx as u32).to_le_bytes());
+    h = fnv_bytes(h, &[center as u8, has_cover as u8]);
+    // The beat progress line and pulse pulse the texture; bucket so it does
+    // not rebuild every frame.
+    let pulse = ((bass + beat * 0.85) * 6.0).round() as i32;
+    h = fnv_bytes(h, &pulse.to_le_bytes());
+    h
+}
+
+/// `drawCard` (`01-manager-core.js:128-242`), default accent `#ffffff`.
+fn build_card_texture(
+    pl: &ShelfPlaylist,
+    center: bool,
+    cover: Option<&(u32, u32, Vec<u8>)>,
+    bass: f32,
+) -> mr_scene::ShelfTexture {
+    let mut c = mr_scene::ShelfCanvas::new(CARD_W, CARD_H);
+    let (w, h) = (CARD_W as f32, CARD_H as f32);
+    let pad = 18.0f32;
+    let (x0, y0, x1, y1) = (pad, pad, w - pad, h - pad);
+    // 2–4: base glass + diagonal sheen + border.
+    c.fill_round_rect(x0, y0, x1, y1, 32.0, [0.0, 0.0, 0.0, 0.79]);
+    c.linear_gradient(
+        x0,
+        y0,
+        x1,
+        y1,
+        32.0,
+        [1.0, 1.0, 1.0, 0.10],
+        [1.0, 1.0, 1.0, 0.018],
+        (w, h),
+    );
+    c.stroke_round_rect(x0, y0, x1, y1, 32.0, 1.1, [1.0, 1.0, 1.0, 0.14]);
+    // 5: selected glow — `shadowBlur 18` + 2.2px accent stroke approximated
+    // with stacked strokes.
+    if center {
+        for i in 0..7 {
+            let t = i as f32 / 6.0;
+            let grow = 2.0 + 9.0 * t;
+            c.stroke_round_rect(
+                20.0 - grow,
+                20.0 - grow,
+                700.0 + grow,
+                340.0 + grow,
+                30.0 + grow,
+                2.0 + grow * 0.5,
+                [1.0, 1.0, 1.0, 0.10 * (1.0 - t)],
+            );
+        }
+        c.stroke_round_rect(20.0, 20.0, 700.0, 340.0, 30.0, 2.2, [1.0, 1.0, 1.0, 0.72]);
+    }
+    // 6: square cover block, 24..340 × 22..338.
+    let (cvx0, cvy0, cvx1, cvy1) = (24.0, 22.0, 340.0, 338.0);
+    if let Some((sw, sh, rgba)) = cover {
+        c.blit_rgba(rgba, *sw, *sh, cvx0, cvy0, cvx1, cvy1, 26.0, 1.0);
+    } else {
+        c.fill_round_rect(cvx0, cvy0, cvx1, cvy1, 26.0, [1.0, 1.0, 1.0, 0.04]);
+    }
+    // 7: tag.
+    let tx = 366.0f32;
+    c.text_left(card_tag(pl), tx, 54.0, 17.0, 0.0, [1.0, 1.0, 1.0, 0.92], 700.0);
+    // 8: title (2 lines, 30px/700, line height 36).
+    let title_lines = wrap_text(&c, &pl.name, 30.0, 322.0, 2);
+    for (i, line) in title_lines.iter().enumerate() {
+        c.text_left(line, tx, 96.0 + i as f32 * 36.0, 30.0, 0.0, [1.0, 1.0, 1.0, 0.96], 700.0);
+    }
+    // 9: sub line (`"<SRC> · <n> 首"`; play counts are not carried by the
+    // providers here, so the compact play segment is omitted).
+    let sub = format!("{} · {} 首", pl.source, compact_count(pl.count));
+    let sub_lines = wrap_text(&c, &sub, 17.0, 322.0, 2);
+    for (i, line) in sub_lines.iter().enumerate() {
+        c.text_left(line, tx, 174.0 + i as f32 * 24.0, 17.0, 0.0, [1.0, 1.0, 1.0, 0.52], 400.0);
+    }
+    // 10: beat progress line (playlists are never "now playing", so the
+    // white `.30` variant).
+    let prog_w = (80.0 + bass * 320.0).min(260.0);
+    c.fill_round_rect(tx, 318.25, tx + prog_w, 321.75, 1.75, [1.0, 1.0, 1.0, 0.30]);
+    // 11: centre-only action row.
+    if center {
+        let (ax, ay) = (tx, 264.0);
+        // Primary `▶ 播放歌单` pill with the 3-stop gradient.
+        let (px0, py0, px1, py1) = (ax, ay, ax + 138.0, ay + 38.0);
+        let dir = (px1 - px0, py1 - py0);
+        let len = (dir.0 * dir.0 + dir.1 * dir.1).sqrt().max(0.0001);
+        let (dx, dy) = (dir.0 / len, dir.1 / len);
+        let span = (px1 - px0) * dx.abs() + (py1 - py0) * dy.abs();
+        let cx = (px0 + px1) * 0.5;
+        let cy = (py0 + py1) * 0.5;
+        c.round_rect(px0, py0, px1, py1, 18.0, |x, y| {
+            let t = (((x - cx) * dx + (y - cy) * dy) / span + 0.5).clamp(0.0, 1.0);
+            let (a, b, k) = if t < 0.55 {
+                (
+                    [1.0, 1.0, 1.0, 0.88],
+                    [1.0, 1.0, 1.0, 0.94],
+                    t / 0.55,
+                )
+            } else {
+                ([1.0, 1.0, 1.0, 0.94], [1.0, 1.0, 1.0, 0.58], (t - 0.55) / 0.45)
+            };
+            [
+                a[0] + (b[0] - a[0]) * k,
+                a[1] + (b[1] - a[1]) * k,
+                a[2] + (b[2] - a[2]) * k,
+                a[3] + (b[3] - a[3]) * k,
+            ]
+        });
+        c.stroke_round_rect(px0, py0, px1, py1, 18.0, 1.1, [1.0, 1.0, 1.0, 0.44]);
+        // `readableInkForHex('#ffffff')` = #06100f.
+        c.text_left(
+            "▶ 播放歌单",
+            ax + 25.0,
+            ay + 24.0,
+            14.0,
+            0.0,
+            [0.024, 0.063, 0.059, 1.0],
+            800.0,
+        );
+        // Secondary `详情` chip.
+        let (sx0, sy0) = (ax + 150.0, ay);
+        c.fill_round_rect(sx0, sy0, sx0 + 104.0, sy0 + 38.0, 18.0, [1.0, 1.0, 1.0, 0.055]);
+        c.stroke_round_rect(sx0, sy0, sx0 + 104.0, sy0 + 38.0, 18.0, 1.1, [1.0, 1.0, 1.0, 0.14]);
+        c.text_left("详情", sx0 + 34.0, sy0 + 24.0, 14.0, 0.0, [1.0, 1.0, 1.0, 0.78], 700.0);
+    }
+    c.finish(0)
+}
+
+/// Default desktop card pose (`01-manager-core.js:437-505`).
+struct CardPose {
+    center: [f32; 3],
+    size: [f32; 2],
+    rot: [f32; 3],
+    opacity: f32,
+    order: f32,
+}
+
+fn card_pose(s: &ShelfState, idx: usize, now: f64, vis: f32, lift: f32, detail_open: bool) -> CardPose {
+    let delta = idx as f32 - s.center_anim;
+    let absd = delta.abs();
+    let reveal_raw = (((now - s.opened_at) as f32 - absd * 0.035) / SUMMON_OPEN_S).clamp(0.0, 1.0);
+    let reveal = anim::smoothstep(reveal_raw);
+    let entry = (1.0 - reveal) * (0.82 + absd * 0.075) * 1.9;
+    let par_weight = (1.0 - absd * 0.16).max(0.0);
+    let (par_x, par_y) = s.parallax;
+    let hover_breath = if !s.pinned && !detail_open { vis } else { 0.0 };
+    let breath_pulse = hover_breath * (0.5 + 0.5 * (now as f32 * 1.22 + idx as f32 * 0.74).sin());
+    let t = now as f32;
+    let mut px = 2.84 + absd * 0.040 + entry * 0.82;
+    let mut py = -0.20 - delta * 0.68
+        + (1.0 - reveal) * if delta < 0.0 { -0.18 } else { 0.18 } * 1.9;
+    let mut pz = 0.98 - absd * 0.170 - (1.0 - reveal) * 0.20 * 1.9;
+    px += par_x * 0.060 * par_weight;
+    py += par_y * 0.046 * par_weight;
+    pz += (par_y * 0.026 - par_x * 0.028) * par_weight;
+    py += (t * 0.92 + idx as f32 * 0.64).sin() * 0.052 * hover_breath * par_weight.max(0.20);
+    pz += (t * 0.78 + idx as f32 * 0.52).cos() * 0.030 * hover_breath * par_weight;
+    if lift > 0.001 {
+        px -= lift * 0.145;
+        py += lift * 0.105;
+        pz += lift * 0.220;
+    }
+    let reveal_scale = 1.0 - (1.0 - reveal) * 0.12;
+    let scale = (if absd < 0.5 { 1.12 } else { (1.04 - absd * 0.14).max(0.55) })
+        * reveal_scale
+        * (1.0 + breath_pulse * 0.026 + lift * 0.075)
+        * 0.92;
+    let rot_y = 0.088014 + (1.0 - reveal) * 0.16 * 1.9 + par_x * 0.038 * par_weight;
+    let rot_x = -delta * 0.042 - par_y * 0.024 * par_weight;
+    let base_op = if absd < 0.5 { 1.0 } else { (1.0 - absd * 0.30).max(0.22) };
+    let opacity = (base_op * vis * reveal + breath_pulse * 0.035).clamp(0.0, 1.0);
+    let order = 60.0 + (6.0 - absd.min(6.0)) * 10.0 + lift * 70.0;
+    CardPose {
+        center: [px, py, pz],
+        size: [2.05 * scale, 1.025 * scale],
+        rot: [rot_y, rot_x, 0.0],
+        opacity,
+        order,
+    }
+}
+
+/// Maps NDC corners (`+y` up) to screen points.
+fn poly_screen(ndc: &[[f32; 2]; 4], full: Rect) -> [Pos2; 4] {
+    let mut out = [Pos2::ZERO; 4];
+    for (i, [x, y]) in ndc.iter().enumerate() {
+        out[i] = Pos2::new(
+            full.left() + (x * 0.5 + 0.5) * full.width(),
+            full.top() + (0.5 - y * 0.5) * full.height(),
+        );
+    }
+    out
+}
+
+/// Affine inverse of the projected (unit-quad) corners: returns the
+/// bottom-left-origin UV when the point is inside the quad.
+fn quad_uv(poly: &[Pos2; 4], p: Pos2) -> Option<[f32; 2]> {
+    // poly: [bottom-left, bottom-right, top-right, top-left]
+    let e1 = poly[1] - poly[0];
+    let e2 = poly[3] - poly[0];
+    let d = p - poly[0];
+    let det = e1.x * e2.y - e1.y * e2.x;
+    if det.abs() < 1e-6 {
+        return None;
+    }
+    let u = (d.x * e2.y - d.y * e2.x) / det;
+    let v = (e1.x * d.y - e1.y * d.x) / det;
+    if (0.0..=1.0).contains(&u) && (0.0..=1.0).contains(&v) {
+        Some([u, v])
+    } else {
+        None
     }
 }
 
@@ -1015,222 +1393,6 @@ fn draw_detail(
         9.0,
         Color32::from_rgba_unmultiplied(138, 144, 153, (170.0 * a) as u8),
     );
-}
-
-// ---------------------------------------------------------------------------
-// individual card
-// ---------------------------------------------------------------------------
-
-fn draw_card(
-    painter: &egui::Painter,
-    rect: Rect,
-    pl: &ShelfPlaylist,
-    index: usize,
-    dist: f32,
-    hover: f32,
-    vis: f32,
-    art_tex: Option<egui::TextureId>,
-) {
-    let is_center = dist < 0.45;
-    let radius = (18.0 - dist * 1.6).max(14.0) as u8;
-    let dim = (1.0 - dist * 0.18).clamp(0.45, 1.0) * vis;
-
-    // Soft drop shadow.
-    for i in 0..3 {
-        painter.rect_filled(
-            rect.expand(i as f32 * 2.0 + 1.0),
-            corner(radius),
-            black_a(((10.0 - dist * 1.5).max(4.0) * vis) as u8),
-        );
-    }
-    let fill_a = if is_center {
-        238.0
-    } else {
-        (224.0 - dist * 10.0).max(150.0)
-    };
-    painter.rect_filled(
-        rect,
-        corner(radius),
-        Color32::from_rgba_unmultiplied(11, 13, 17, (fill_a * vis) as u8),
-    );
-    painter.line_segment(
-        [
-            Pos2::new(rect.left() + radius as f32, rect.top() + 1.0),
-            Pos2::new(rect.right() - radius as f32, rect.top() + 1.0),
-        ],
-        Stroke::new(1.0, white_a((14.0 * vis) as u8)),
-    );
-    if is_center {
-        // Champagne accent border + soft outer glow.
-        painter.rect_stroke(
-            rect,
-            corner(radius),
-            Stroke::new(1.6, champagne_a((215.0 * vis) as u8)),
-            StrokeKind::Inside,
-        );
-        painter.rect_stroke(
-            rect.expand(2.0),
-            corner(radius + 2),
-            Stroke::new(1.0, champagne_a((46.0 * vis) as u8)),
-            StrokeKind::Outside,
-        );
-    } else {
-        painter.rect_stroke(
-            rect,
-            corner(radius),
-            Stroke::new(
-                1.0,
-                white_a(((22.0 - dist * 3.0).max(8.0) * vis) as u8),
-            ),
-            StrokeKind::Inside,
-        );
-    }
-
-    // Cover art (the original card keeps a full-height square on the left).
-    let pad = 12.0;
-    let cs = (rect.height() - pad * 2.0).max(8.0);
-    let cover = Rect::from_min_size(
-        Pos2::new(rect.left() + pad, rect.top() + pad),
-        Vec2::splat(cs),
-    );
-    // Cover art is painted opaque; fade it with the shelf's visibility.
-    let art_painter = painter_alpha(painter, vis);
-    match art_tex {
-        Some(tex) => {
-            art_painter.image(
-                tex,
-                cover,
-                Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
-                Color32::WHITE,
-            );
-        }
-        None => shelf_cover(&art_painter, cover, pl.hue, 12),
-    }
-
-    // "Visual preview" hover: play glyph over the cover.
-    if hover > 0.02 {
-        let ga = (hover * 0.72 * dim * 255.0) as u8;
-        painter.circle_filled(cover.center(), cs * 0.24, black_a(ga));
-        let c = cover.center();
-        painter.add(egui::Shape::convex_polygon(
-            vec![
-                c + Vec2::new(-3.2, -6.0),
-                c + Vec2::new(-3.2, 6.0),
-                c + Vec2::new(5.6, 0.0),
-            ],
-            white_a(ga),
-            Stroke::NONE,
-        ));
-    }
-
-    let ink_c = Color32::from_rgba_unmultiplied(232, 236, 239, (236.0 * dim) as u8);
-    let muted_c = Color32::from_rgba_unmultiplied(138, 144, 153, (225.0 * dim) as u8);
-    let tx = cover.right() + 13.0;
-    let text_w = (rect.right() - 12.0 - tx).max(20.0);
-
-    // Source chip (NE / QQ / KG / QS / LOCAL).
-    let src = source_color(pl.source);
-    let chip_w = 14.0 + pl.source.chars().count() as f32 * 6.0;
-    let chip = Rect::from_min_size(
-        Pos2::new(tx, rect.top() + 13.0),
-        Vec2::new(chip_w, 16.0),
-    );
-    painter.rect_filled(chip, corner(8), with_a(src, (46.0 * dim) as u8));
-    text_c(painter, chip.center(), pl.source, 9.0, with_a(src, (240.0 * dim) as u8));
-
-    text_l(
-        painter,
-        Pos2::new(tx, rect.top() + 41.0),
-        truncate(&pl.name, text_w, 14.5),
-        14.5,
-        ink_c,
-    );
-    text_l(
-        painter,
-        Pos2::new(tx, rect.top() + 60.0),
-        if pl.creator.is_empty() {
-            format!("{} 首 · 歌单", pl.count)
-        } else {
-            format!("{} 首 · {}", pl.count, truncate(&pl.creator, text_w - 34.0, 10.0))
-        },
-        10.0,
-        muted_c,
-    );
-
-    if is_center {
-        // Centre card shows the "播放歌单 / 详情" affordances (the whole card
-        // is the hit target and opens the detail panel).
-        let btn = Rect::from_min_size(
-            Pos2::new(tx, rect.bottom() - 34.0),
-            Vec2::new(98.0, 22.0),
-        );
-        painter.rect_filled(btn, corner(11), champagne_a((226.0 * vis) as u8));
-        painter.rect_stroke(
-            btn,
-            corner(11),
-            Stroke::new(1.0, white_a((70.0 * vis) as u8)),
-            StrokeKind::Inside,
-        );
-        let icon = Color32::from_rgba_unmultiplied(18, 16, 11, (240.0 * vis) as u8);
-        let pc = Pos2::new(btn.left() + 14.0, btn.center().y);
-        painter.add(egui::Shape::convex_polygon(
-            vec![
-                pc + Vec2::new(-2.6, -4.2),
-                pc + Vec2::new(-2.6, 4.2),
-                pc + Vec2::new(4.2, 0.0),
-            ],
-            icon,
-            Stroke::NONE,
-        ));
-        text_l(
-            painter,
-            Pos2::new(pc.x + 9.0, btn.center().y),
-            "播放歌单",
-            10.0,
-            icon,
-        );
-        if text_w > 132.0 {
-            text_l(
-                painter,
-                Pos2::new(btn.right() + 10.0, btn.center().y),
-                "详情 ›",
-                9.5,
-                muted_c,
-            );
-        }
-    } else {
-        // Side cards get a quiet "track bar" and their slot number.
-        let line_y = rect.bottom() - 20.0;
-        painter.line_segment(
-            [
-                Pos2::new(tx, line_y),
-                Pos2::new(tx + text_w * 0.55, line_y),
-            ],
-            Stroke::new(2.5, white_a((26.0 * dim) as u8)),
-        );
-        if hover > 0.15 {
-            painter.line_segment(
-                [
-                    Pos2::new(tx, line_y),
-                    Pos2::new(tx + text_w * 0.55 * hover, line_y),
-                ],
-                Stroke::new(2.5, champagne_a((140.0 * dim * hover) as u8)),
-            );
-        }
-        text_r(
-            painter,
-            Pos2::new(rect.right() - 14.0, line_y),
-            format!("#{}", index + 1),
-            9.0,
-            white_a((72.0 * dim) as u8),
-        );
-    }
-
-    // Distance dimming, applied last so cover, text and border all recede.
-    if dist > 0.3 {
-        let a = ((dist - 0.3) * 44.0 * vis).min(96.0) as u8;
-        painter.rect_filled(rect, corner(radius), black_a(a));
-    }
 }
 
 // ---------------------------------------------------------------------------
