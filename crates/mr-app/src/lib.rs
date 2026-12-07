@@ -16,6 +16,7 @@ mod cuefield;
 mod lyrics;
 pub mod persist;
 pub mod shelf;
+mod splash;
 mod ui;
 mod update;
 pub use ui::{FxSettings, UiState};
@@ -2661,100 +2662,9 @@ impl AppCore {
     }
 
     fn draw_splash(&self, ui: &mut egui::Ui, full: egui::Rect, elapsed: f32) {
-        // `.splash-content`: column, gap 16, translateY(4px)
-        // (`index.css:1323`); the wordmark is `clamp(52px,8.8vw,112px)` /
-        // 720 / ls -.055em (`1335`), "Mine" white then "radio" in the
-        // white→champagne→mint gradient with a champagne "o"; a 2px signal
-        // line, 10px/600/ls .22em sub, and the pulsing 点击进入
-        // (`1427-1480`).
-        let center = full.center();
-        let p = ui.painter();
-        let size = (full.width() * 0.088).clamp(52.0, 112.0);
-        let font = FontId::proportional(size);
-        let mine_t = ((elapsed - 0.45) / 1.6).clamp(0.0, 1.0);
-        let radio_t = ((elapsed - 0.95) / 1.6).clamp(0.0, 1.0);
-        let e_mine = crate::anim::ease_out_cubic(mine_t);
-        let e_radio = crate::anim::ease_out_cubic(radio_t);
-        let mine = "Mine";
-        let radio = "radio";
-        let w_mine = p.layout_no_wrap(mine.to_string(), font.clone(), Color32::WHITE).size().x;
-        let w_radio = p.layout_no_wrap(radio.to_string(), font.clone(), Color32::WHITE).size().x;
-        let total = w_mine + w_radio;
-        let left = center.x - total * 0.5;
-        let base_y = center.y - 12.0;
-        // `splash-mine-in`: slides in from the left with letter-spacing
-        // collapsing; the radio half rises from below with the gradient.
-        p.text(
-            Pos2::new(left - (1.0 - e_mine) * 40.0, base_y),
-            Align2::LEFT_CENTER,
-            mine,
-            font.clone(),
-            Color32::from_rgba_unmultiplied(248, 248, 242, (255.0 * e_mine) as u8),
-        );
-        // Gradient text: paint the white→champagne→mint ramp in three bands.
-        let rx = left + w_mine;
-        let ry = base_y + (1.0 - e_radio) * 22.0;
-        let bands = [
-            Color32::from_rgba_unmultiplied(255, 255, 255, (255.0 * e_radio) as u8),
-            Color32::from_rgba_unmultiplied(244, 210, 138, (250.0 * e_radio) as u8),
-            Color32::from_rgba_unmultiplied(122, 215, 194, (230.0 * e_radio) as u8),
-        ];
-        for (i, col) in bands.iter().enumerate() {
-            p.text(
-                Pos2::new(rx + i as f32 * 0.6, ry),
-                Align2::LEFT_CENTER,
-                radio,
-                font.clone(),
-                *col,
-            );
-        }
-        // Signal line: `scaleX(.12) → 1`, gradient mint→white→champagne→pink.
-        let line_t = ((elapsed - 1.55) / 1.3).clamp(0.0, 1.0);
-        if line_t > 0.0 {
-            let w = (full.width() * 0.54).min(460.0) * (0.12 + 0.88 * crate::anim::ease_out_cubic(line_t));
-            let y = base_y + size * 0.62;
-            let steps = 12;
-            for i in 0..steps {
-                let t0 = i as f32 / steps as f32;
-                let t1 = (i + 1) as f32 / steps as f32;
-                let col = match i * 4 / steps {
-                    0 => Color32::from_rgba_unmultiplied(122, 215, 194, 56),
-                    1 => Color32::from_rgba_unmultiplied(255, 255, 255, 199),
-                    2 => Color32::from_rgba_unmultiplied(244, 210, 138, 168),
-                    _ => Color32::from_rgba_unmultiplied(255, 83, 103, 56),
-                };
-                p.line_segment(
-                    [
-                        Pos2::new(center.x - w * 0.5 + w * t0, y),
-                        Pos2::new(center.x - w * 0.5 + w * t1, y),
-                    ],
-                    Stroke::new(2.0, col),
-                );
-            }
-        }
-        // `.splash-sub`: 10px / 600 / ls .22em uppercase, `.34`.
-        let sub_t = ((elapsed - 1.9) / 0.9).clamp(0.0, 1.0);
-        if sub_t > 0.0 {
-            p.text(
-                Pos2::new(center.x, base_y + size * 0.62 + 28.0),
-                Align2::CENTER_CENTER,
-                "PRIVATE VISUAL RADIO",
-                FontId::proportional(10.0),
-                Color32::from_rgba_unmultiplied(255, 255, 255, (87.0 * sub_t) as u8),
-            );
-        }
-        // `.splash-enter` (`#splash.ready`): 11px / 700 / ls .24em, pulsing.
-        let ready_t = ((elapsed - 2.5) / 0.62).clamp(0.0, 1.0);
-        if ready_t > 0.0 {
-            let pulse = 0.78 + 0.22 * (0.5 + 0.5 * (elapsed * 1.6).sin());
-            p.text(
-                Pos2::new(center.x, base_y + size * 0.62 + 66.0 + 10.0 * (1.0 - ready_t)),
-                Align2::CENTER_CENTER,
-                "点击进入",
-                FontId::proportional(11.0),
-                Color32::from_rgba_unmultiplied(255, 255, 255, (158.0 * ready_t * pulse) as u8),
-            );
-        }
+        // Port of `10-shell/03-splash.js` + `index.css:1323-1676`; see the
+        // module docs for the egui mappings (slice-clipped gradient text).
+        crate::splash::draw(ui, full, elapsed);
     }
 
     /// Advances the drag/inertia rig and the damped orbit camera. Port of
@@ -2982,6 +2892,19 @@ pub fn install_theme(ctx: &egui::Context) {
         Arc::new(egui::FontData::from_static(include_bytes!(
             "../../../assets/fonts/NotoSansCJKsc-Regular.otf"
         ))),
+    );
+    // The CSS wordmark asks for weight 720, which font matching resolves to
+    // Noto Sans CJK Black (900). egui has no synthetic weight, so the splash
+    // gets a bundled Black subset as its own family.
+    fonts.font_data.insert(
+        "splash_black".to_owned(),
+        Arc::new(egui::FontData::from_static(include_bytes!(
+            "../../../assets/fonts/NotoSansCJKsc-Black-Latin.otf"
+        ))),
+    );
+    fonts.families.insert(
+        egui::FontFamily::Name("splash_black".into()),
+        vec!["splash_black".to_owned()],
     );
     for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
         fonts
