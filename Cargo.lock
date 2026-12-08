@@ -2682,6 +2682,7 @@ dependencies = [
  "reqwest",
  "serde",
  "serde_json",
+ "sha1",
  "single-instance",
  "tracing",
  "tracing-subscriber",
