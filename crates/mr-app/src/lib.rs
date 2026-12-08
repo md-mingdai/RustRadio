@@ -1400,7 +1400,7 @@ impl AppCore {
             let dt_secs = (self.last_frame_dt as f64).clamp(1.0 / 240.0, 0.1);
             let mut beat_level = audio_levels.beat;
             if let Some(engine) = self.audio.as_mut() {
-                if engine.has_track() {
+                if engine.has_track() && self.ui.playing {
                     if let Some((spec, sr)) = engine.spectrum_bytes(512) {
                         if (sr - self.sonic_rate).abs() > 1.0 {
                             self.sonic = mr_audio::beat_tracker::SonicMonitor::new(sr as u32);
@@ -1417,6 +1417,9 @@ impl AppCore {
                             ((frame.energy - self.sonic_energy_avg) * 0.03) as f32;
                         self.tick_beat_map(t as f64, dt_secs as f32, &sample, &frame);
                     }
+                } else if engine.has_track() {
+                    // Paused: the original decays every sonic field fast.
+                    let _ = self.sonic.update(&[], dt_secs);
                 }
             }
             beat_level = beat_level.max(self.scheduled_pulse);
