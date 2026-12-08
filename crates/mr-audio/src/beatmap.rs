@@ -2076,3 +2076,115 @@ fn build_intro_pattern(
         None
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tuple_layout_roundtrips() {
+        let beat = BeatEvent {
+            time: 1.23456,
+            strength: 0.42,
+            confidence: 0.72,
+            impact: 0.42,
+            low: 0.62,
+            body: 0.22,
+            snap: 0.16,
+            combo_idx: 0,
+            flags: 0,
+            mass: 0.62,
+            sharpness: 0.12,
+            step: 0.0,
+            groove: 0.0,
+        }
+        .with_flags(true, true, true);
+        let t = beat.to_tuple();
+        assert_eq!(t[0], 1.235);
+        assert_eq!(t[8], 7.0);
+        let back = BeatEvent::from_tuple(&t);
+        assert!(back.primary() && back.camera() && back.pulse());
+        assert_eq!(back.combo(), "");
+        let mut flags0 = t;
+        flags0[8] = 0.0;
+        let none = BeatEvent::from_tuple(&flags0);
+        assert!(!none.primary() && !none.camera() && !none.pulse());
+        assert_eq!(COMBO_NAMES[3], "drop");
+    }
+
+    fn synth_kicks(bpm: f64, secs: f64, sr: u32) -> Vec<f32> {
+        let n = (secs * sr as f64) as usize;
+        let mut mono = vec![0.0f32; n];
+        let period = 60.0 / bpm;
+        let mut t = 0.0;
+        while t < secs {
+            let start = (t * sr as f64) as usize;
+            let len = (0.16 * sr as f64) as usize;
+            for i in 0..len {
+                if start + i >= n {
+                    break;
+                }
+                let x = i as f64 / sr as f64;
+                let env = (-x * 28.0).exp();
+                let v = (std::f64::consts::TAU * 58.0 * x).sin() * env * 0.9;
+                mono[start + i] += v as f32;
+            }
+            // Offbeat hat.
+            let hat = ((t + period * 0.5) * sr as f64) as usize;
+            let hlen = (0.05 * sr as f64) as usize;
+            for i in 0..hlen {
+                if hat + i >= n {
+                    break;
+                }
+                let x = i as f64 / sr as f64;
+                let env = (-x * 60.0).exp() * 0.18;
+                let v = (std::f64::consts::TAU * 4200.0 * x).sin() * env;
+                mono[hat + i] += v as f32;
+            }
+            t += period;
+        }
+        mono
+    }
+
+    #[test]
+    fn synthetic_120_bpm_grid_is_found() {
+        let sr = 44_100u32;
+        let mono = synth_kicks(120.0, 10.0, sr);
+        let map = analyze(&mono, sr, AnalysisProfile::DEFAULT);
+        assert!(
+            (0.40..=0.62).contains(&map.grid_step),
+            "grid step {}",
+            map.grid_step
+        );
+        assert!(map.camera_beats.len() >= 8, "beats {}", map.camera_beats.len());
+        assert!(!map.pulse_beats.is_empty());
+        let on_beat = map
+            .camera_beats
+            .iter()
+            .filter(|b| {
+                let phase = (b.time / 0.5).fract();
+                phase < 0.14 || phase > 0.86
+            })
+            .count();
+        let ratio = on_beat as f64 / map.camera_beats.len().max(1) as f64;
+        assert!(ratio > 0.6, "on-beat ratio {ratio}");
+    }
+
+    #[test]
+    fn dj_map_emits_kick_only_grid() {
+        let sr = 44_100u32;
+        let mono = synth_kicks(120.0, 10.0, sr);
+        let map = crate::dj_map::analyze_dj(&mono, sr);
+        assert!(
+            (0.40..=0.62).contains(&map.grid_step),
+            "dj grid {}",
+            map.grid_step
+        );
+        assert!(map.camera_beats.len() >= 8);
+        assert!(map.camera_beats.iter().all(|b| b.kick_only() && b.dj()));
+        assert_eq!(
+            map.section_steps.len(),
+            ((map.duration / 72.0).ceil() as usize).max(1)
+        );
+    }
+}
