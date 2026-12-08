@@ -14,7 +14,13 @@ providers. Spotify and other non-domestic providers are intentionally not includ
 Current build includes:
 
 - Native splash shader, cinematic orbit/beat camera, 13 particle presets, the requiem skull
-  point cloud, star field, cover crossfades and a 3D playlist shelf.
+  point cloud, star field, cover crossfades and the 3D playlist shelf rendered inside the
+  scene (world-space cards, the tilted detail panel and its row planes).
+- Cinematic beat analysis: the 4-band offline map (WebAudio-Q band renders, onset peak
+  picking, the vendored music-tempo agent tracker, phase scan, local ghost grid, the
+  sunset-boulevard soft-groove profile) and the DJ low-only map, cached as v1 tuples under
+  `<config>/beatmaps/`, plus a live sonic monitor (8 bands, 6 kick windows, drum gate,
+  noise-floor kick envelope) that schedules the beat camera in realtime.
 - Home dashboard, search with NetEase / QQ / Kugou / Qishui tabs, player bar, queue/playlist
   panel, FX console, login modal, toasts and desktop lyrics (`Alt+L`).
 - Real playback through `symphonia` + `cpal` with soft gain fades and an FFT-driven analyser.
@@ -22,11 +28,22 @@ Current build includes:
 - NetEase search, QR/Cookie login, streaming and lyrics; QQ/Kugou guest catalog search and
   free-track playback; Qishui public catalog search with automatic NetEase cross-source
   fallback. Paid/VIP tracks require the corresponding account cookie.
+- Multi-platform login through a real Chromium bridge: system Chrome/Chromium/Edge/Brave
+  detection (snap skipped), an optional embedded Chrome for Testing package, and the
+  official login page of QQ / Kugou / Qishui opened in a dedicated profile with
+  `--no-sandbox` and without `--enable-automation`, polling the cookie jar for the
+  web-login + playback keys. Login traffic is serialized per platform (280-360 ms gaps).
+- RustRadio's own settings page (titlebar gear): playback/tray/pointer behaviour, browser
+  detection + embedded Chromium download/delete/custom path/profile cleanup, per-platform
+  sessions with cookie paths, and an about tab documenting the browser policy.
 - Global hotkeys (`Ctrl+Alt+Space/←/→/↑/↓/L`), single-instance lock, frameless window,
   embedded Noto Sans SC, and headless screenshots in CI.
 
-Not yet ported: the Windows-only desktop embedding modes (WorkerW/Wallpaper Engine), tray
-menu, in-app updater, and some advanced FX controls. The full roadmap is in the plan file.
+Not yet ported: the Windows-only desktop embedding modes (WorkerW/Wallpaper Engine), the
+self-updater install step, and some advanced FX controls. Qishui login drives the official
+web player in a headful Chromium window (the reference's embedded bdms security host is
+closed source); the captured cookie + page UA drive subsequent HTTP playback. The full
+roadmap is in the plan file.
 
 ## Build
 
