@@ -613,11 +613,19 @@ pub fn draw(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut ShelfState, full
         }
         let cover = pl.cover_url.as_ref().and_then(|u| s.cover_pixels.get(u));
         let has_cover = cover.is_some();
-        let rev = card_signature(&pl, idx, center, has_cover, s.audio_bass, s.audio_beat);
+        // Only the centred card animates its beat line / pulse bucket in the
+        // original (`cardDrawSignature`); rebuilding every side card per beat
+        // would re-rasterise 11 full canvases a second.
+        let (bass, beat) = if center {
+            (s.audio_bass, s.audio_beat)
+        } else {
+            (0.0, 0.0)
+        };
+        let rev = card_signature(&pl, idx, center, has_cover, bass, beat);
         let tex = if let Some(t) = s.card_textures.get(&rev) {
             t.clone()
         } else {
-            let mut built = build_card_texture(&pl, center, cover, s.audio_bass);
+            let mut built = build_card_texture(&pl, center, cover, bass);
             // The stage caches uploads by `rev`; use the content signature.
             built.rev = rev;
             let built = std::sync::Arc::new(built);
