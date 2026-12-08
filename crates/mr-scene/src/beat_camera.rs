@@ -695,7 +695,7 @@ impl BeatCamera {
         } else {
             (0.460f32 * 0.72).max(0.255)
         };
-        if now - self.last_live_at < interval && strength < if dj { 0.66 } else { 0.68 } {
+        if now - self.last_live_at < interval as f64 && strength < if dj { 0.66 } else { 0.68 } {
             return false;
         }
         self.last_live_at = now;

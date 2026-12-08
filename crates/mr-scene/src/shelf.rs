@@ -854,11 +854,11 @@ impl ShelfStage {
         let mut bytes = vec![0u8; MAX_QUADS * QUAD_SLOT];
         for (slot, &qi) in order.iter().take(MAX_QUADS).enumerate() {
             let quad = &frame.quads[qi];
+            let dim = quad.dim.clamp(0.0, 1.0);
             let u = QuadUniform {
                 model: (view_proj
                     * quad_model(frame.rot, frame.detail_group.as_ref(), quad))
                 .to_cols_array_2d(),
-                let dim = quad.dim.clamp(0.0, 1.0);
                 tint: [dim, dim, dim, (quad.opacity * frame.visible).clamp(0.0, 1.0)],
             };
             let start = slot * QUAD_SLOT;
