@@ -11,6 +11,7 @@
 //! `public/js/modules/03-beat/`).
 
 pub mod beat;
+pub mod biquad;
 pub mod deck;
 
 pub use beat::{AnalyzedBeat, BeatAnalysis, analyze_beats};
