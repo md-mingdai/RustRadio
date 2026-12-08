@@ -106,7 +106,7 @@ fn plan_blocking(from: PlanSide, to: PlanSide) -> Result<PlanResult, String> {
 /// `beatMapSongKey` (`00-tempo-worker-cache-prefetch.js:264-277`).
 fn beat_map_song_key(track: &mr_providers::Track) -> Option<String> {
     let source = track.source.tag().to_ascii_lowercase();
-    let duration = track.duration as f64;
+    let duration = track.duration_secs as f64;
     let key = match source.as_str() {
         "qq" => format!("qq:{}", track.id),
         "netease" => format!("song:{}", track.id),
