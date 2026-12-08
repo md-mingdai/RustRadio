@@ -352,12 +352,12 @@ impl BeatCamera {
         amp *= dyn_scale;
         let attack = (self.attack * (1.18 - sharpness * 0.55)).clamp(0.014, 0.038);
         let hold = (self.hold * (0.62 + low_tone * 0.55 + body_tone * 0.25)).clamp(0.014, 0.052);
-        let mut release = (self.release
+        let release = (self.release
             * (0.76 + mass * 0.56 + body_tone * 0.18 - sharpness * 0.18))
             .clamp(0.110, 0.255);
         let mut zoom_amp = 0.070 + mass * 0.190 + if mode == 0 { 0.095 } else { 0.018 }
             + strength * 0.045;
-        let mut theta_amp = 0.00035;
+        let theta_amp = 0.00035;
         let mut phi_amp = 0.002
             + match mode {
                 1 => 0.012,
@@ -693,7 +693,7 @@ impl BeatCamera {
         let interval = if dj {
             (self.tempo_interval_hint() * 0.54).clamp(0.255, 0.430)
         } else {
-            (0.460 * 0.72).max(0.255)
+            (0.460f32 * 0.72).max(0.255)
         };
         if now - self.last_live_at < interval && strength < if dj { 0.66 } else { 0.68 } {
             return false;
