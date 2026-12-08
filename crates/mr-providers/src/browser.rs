@@ -719,7 +719,9 @@ mod login {
                     name: c.name,
                     value: c.value,
                     domain: c.domain,
-                    expires: c.expires.unwrap_or(-1.0),
+                    // chromiumoxide exposes the CDP `expires` as f64
+                    // (-1 / 0 = session cookie).
+                    expires: c.expires,
                 })
                 .collect();
             Ok(cookie_header(self.source, &captured))

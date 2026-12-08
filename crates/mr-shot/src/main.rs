@@ -349,6 +349,35 @@ async fn run() -> Result<()> {
             // down the cover-flow.
             app.ui.shelf.center = 2.0;
         }
+        "settings" => {
+            // RustRadio settings: 通用 tab.
+            app.seed_demo_queue();
+            app.force_main();
+            app.ui.home = true;
+            app.ui.settings_open = true;
+            app.ui.settings_tab = 0;
+        }
+        "settings-browser" => {
+            // 浏览器 tab with a plausible detection result.
+            app.seed_demo_queue();
+            app.force_main();
+            app.ui.home = true;
+            app.ui.settings_open = true;
+            app.ui.settings_tab = 1;
+            app.ui.browser_probe_state = 2;
+            app.ui.browser_candidates = vec![
+                (
+                    "Google Chrome".to_string(),
+                    "131.0.6778.204".to_string(),
+                    "/usr/bin/google-chrome".to_string(),
+                ),
+                (
+                    "Chromium".to_string(),
+                    "130.0.6723.91".to_string(),
+                    "/usr/bin/chromium".to_string(),
+                ),
+            ];
+        }
         "shelf-detail" => {
             // Shelf with the second-level detail list open (scene panel).
             app.seed_demo_queue();

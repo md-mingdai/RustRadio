@@ -869,7 +869,7 @@ impl Netease {
                 }
             }
             ProviderCmd::BrowserDownload => {
-                let ev = ev.clone();
+                if let Some(ev) = ev.clone() {
                 std::thread::Builder::new()
                     .name("mr-browser-download".to_string())
                     .spawn(move || {
@@ -894,6 +894,7 @@ impl Netease {
                         let _ = ev.send(ProviderEvent::BrowserDownloadDone { ok, message });
                     })
                     .ok();
+                }
             }
             ProviderCmd::BrowserDelete => {
                 let _ = browser::delete_embedded();
