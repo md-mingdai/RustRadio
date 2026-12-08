@@ -1262,7 +1262,7 @@ pub fn analyze(mono: &[f32], sample_rate: u32, profile: AnalysisProfile) -> Beat
                     step: 0.0,
                     groove: 0.0,
                 }
-                .with_flags(b.primary, b.camera, false)
+                .with_flags(b.primary, b.camera, true)
             })
             .collect(),
         pulse_beats: Vec::new(),
@@ -1328,7 +1328,8 @@ pub fn analyze(mono: &[f32], sample_rate: u32, profile: AnalysisProfile) -> Beat
                 sharpness: b.sharpness,
                 step: 0.0,
                 groove: 0.0,
-            })
+            }
+            .with_flags(b.primary, b.camera, true))
             .collect();
         map.grid_step = median_gap(
             &map.camera_beats.iter().map(|b| b.time).collect::<Vec<_>>(),
