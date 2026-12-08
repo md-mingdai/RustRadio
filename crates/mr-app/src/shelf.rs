@@ -298,7 +298,7 @@ impl ShelfState {
         self.pinned = !self.pinned;
     }
 
-    fn step(&mut self, dir: i32) {
+    pub fn step(&mut self, dir: i32) {
         let max = self.playlists.len().saturating_sub(1) as f32;
         self.center = (self.center + dir as f32).clamp(0.0, max);
     }

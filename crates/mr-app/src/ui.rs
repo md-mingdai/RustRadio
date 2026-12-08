@@ -1428,6 +1428,15 @@ pub fn draw(ui: &mut egui::Ui, s: &mut UiState) {
         }
     }
 
+    // Shelf wheel-equivalent keys (`[`, `]`, PageUp / PageDown).
+    if s.shelf.open {
+        if ui.input(|i| i.key_pressed(egui::Key::OpenBracket) || i.key_pressed(egui::Key::PageUp)) {
+            s.shelf.step(-1);
+        }
+        if ui.input(|i| i.key_pressed(egui::Key::CloseBracket) || i.key_pressed(egui::Key::PageDown)) {
+            s.shelf.step(1);
+        }
+    }
     if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
         if s.settings_open {
             s.settings_open = false;

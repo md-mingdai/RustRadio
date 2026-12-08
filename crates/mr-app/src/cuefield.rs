@@ -168,6 +168,50 @@ pub(crate) fn analyze_with_cache(
                 tracing::info!(path = %path.display(), "beat map cache hit");
                 return Ok(cached);
             }
+            // v1 packed cache (`{v:1, cameraBeats:[[...12 numbers]]}`).
+            if let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) {
+                if value.get("v").and_then(|v| v.as_u64()) == Some(1) {
+                    let tuples = |key: &str| -> Vec<[f64; 12]> {
+                        value
+                            .get(key)
+                            .and_then(|v| v.as_array())
+                            .map(|rows| {
+                                rows.iter()
+                                    .filter_map(|row| {
+                                        let arr = row.as_array()?;
+                                        let mut out = [0.0f64; 12];
+                                        for (i, slot) in out.iter_mut().enumerate() {
+                                            *slot = arr
+                                                .get(i)
+                                                .and_then(|v| v.as_f64())
+                                                .unwrap_or(0.0);
+                                        }
+                                        Some(out)
+                                    })
+                                    .collect()
+                            })
+                            .unwrap_or_default()
+                    };
+                    let camera = tuples("cameraBeats");
+                    if !camera.is_empty() {
+                        let pulse = tuples("pulseBeats");
+                        return Ok(mr_audio::beatmap::BeatMap::from_tuples(
+                            &camera,
+                            &pulse,
+                            value.get("gridStep").and_then(|v| v.as_f64()).unwrap_or(0.0),
+                            value.get("duration").and_then(|v| v.as_f64()).unwrap_or(0.0),
+                            value
+                                .get("tempoSource")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("local"),
+                            value
+                                .get("analysisProfile")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("default"),
+                        ));
+                    }
+                }
+            }
         }
     }
     let (samples, rate) =
@@ -178,12 +222,30 @@ pub(crate) fn analyze_with_cache(
         mono.push((samples[2 * i] + samples[2 * i + 1]) * 0.5);
     }
     let profile = mr_audio::beatmap::AnalysisProfile::detect(&track.title, &track.artist);
-    let analysis = mr_audio::beatmap::analyze(&mono, rate, profile);
+    let duration = mono.len() as f64 / rate.max(1) as f64;
+    // The podcast DJ path (`buildPodcastDjLowOnlyBeatMap`) is the only DJ
+    // analysis the reference actually runs client-side; long mixes take it.
+    let analysis = if duration > 3300.0 {
+        mr_audio::dj_map::analyze_dj(&mono, rate)
+    } else {
+        mr_audio::beatmap::analyze(&mono, rate, profile)
+    };
     if let Some(path) = &path {
         if let Some(dir) = path.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
-        if let Ok(json) = serde_json::to_string(&analysis) {
+        let payload = serde_json::json!({
+            "v": 1,
+            "duration": analysis.duration,
+            "gridStep": analysis.grid_step,
+            "sectionSteps": analysis.section_steps,
+            "tempoSource": analysis.tempo_source,
+            "analysisProfile": analysis.analysis_profile,
+            "visualBeatCount": analysis.visual_beat_count,
+            "cameraBeats": analysis.camera_tuples(),
+            "pulseBeats": analysis.pulse_tuples(),
+        });
+        if let Ok(json) = serde_json::to_string(&payload) {
             if let Err(err) = std::fs::write(path, json) {
                 tracing::warn!(?err, path = %path.display(), "beat map cache write failed");
             } else {
