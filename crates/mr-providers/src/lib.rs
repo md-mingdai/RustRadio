@@ -911,6 +911,9 @@ impl Netease {
             ProviderCmd::BrowserCleanProfile => {
                 let _ = browser::clean_profile();
             }
+            // Handled on the worker loop (they spawn / cancel the login
+            // thread) before the command reaches `dispatch`.
+            ProviderCmd::BrowserLogin { .. } | ProviderCmd::BrowserLoginCancel => {}
             ProviderCmd::BrowserCaptured {
                 source,
                 cookie,
