@@ -308,6 +308,16 @@ async fn run() -> Result<()> {
             app.ui.login_open = true;
             app.ui.login_status = "拖动接口到 MR 接入口后开始登录。".to_string();
         }
+        "login-connected" => {
+            // Post-login resting card: NetEase wired, drawer closed.
+            app.seed_demo_queue();
+            app.force_main();
+            app.ui.home = true;
+            app.ui.login_open = true;
+            app.ui.login_connected_providers[0] = true;
+            app.ui.login_connected = true;
+            app.ui.login_provider = 0;
+        }
         "login-drawer" => {
             app.seed_demo_queue();
             app.force_main();
