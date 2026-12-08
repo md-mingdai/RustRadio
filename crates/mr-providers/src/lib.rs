@@ -261,6 +261,24 @@ pub fn cached_cover(url: &str) -> Option<Vec<u8>> {
     std::fs::read(path).ok().filter(|b| !b.is_empty())
 }
 
+/// Network command source for the per-platform pacing (`None` = local /
+/// browser commands that do not hit the platform HTTP APIs).
+fn network_source_of(cmd: &ProviderCmd) -> Option<Source> {
+    match cmd {
+        ProviderCmd::Search { source, .. } => Some(*source),
+        ProviderCmd::Play { track, .. } => Some(track.source),
+        ProviderCmd::Prefetch { track, .. } => Some(track.source),
+        ProviderCmd::Daily => Some(Source::Netease),
+        ProviderCmd::Playlists => Some(Source::Netease),
+        ProviderCmd::PlaylistSongs { .. } => Some(Source::Netease),
+        ProviderCmd::Lyric { track } => Some(track.source),
+        ProviderCmd::HotComment { .. } => Some(Source::Netease),
+        ProviderCmd::ProviderStatus(source) => Some(*source),
+        ProviderCmd::Account | ProviderCmd::Accounts => Some(Source::Netease),
+        _ => None,
+    }
+}
+
 pub struct ProviderHandle {
     tx: Sender<ProviderCmd>,
     rx: Receiver<ProviderEvent>,
@@ -289,11 +307,40 @@ impl ProviderHandle {
                 };
                 let mut provider = Netease::new(cookie);
                 provider.events = Some(ev_tx.clone());
+                // Per-provider pacing: the original runs inside Electron's
+                // browser context, so its requests carry a full UA/Referer
+                // and never burst. The Rust worker serializes network calls
+                // per platform with a 280-360 ms gap to keep request shapes
+                // inside what the platform risk-control expects.
+                let mut last_net: [std::time::Instant; 4] = [
+                    std::time::Instant::now(),
+                    std::time::Instant::now(),
+                    std::time::Instant::now(),
+                    std::time::Instant::now(),
+                ];
+                let mut net_pace = 0u32;
                 // Cancel flag shared with the (single) browser-login thread.
                 let browser_cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(
                     false,
                 ));
                 while let Ok(cmd) = cmd_rx.recv() {
+                    if let Some(source) = network_source_of(&cmd) {
+                        let idx = match source {
+                            Source::Netease => 0,
+                            Source::Qq => 1,
+                            Source::Kugou => 2,
+                            Source::Qishui => 3,
+                        };
+                        let gap = std::time::Duration::from_millis(
+                            280 + (net_pace % 3) as u64 * 40,
+                        );
+                        net_pace = net_pace.wrapping_add(1);
+                        let elapsed = last_net[idx].elapsed();
+                        if elapsed < gap {
+                            std::thread::sleep(gap - elapsed);
+                        }
+                        last_net[idx] = std::time::Instant::now();
+                    }
                     match cmd {
                         ProviderCmd::BrowserLoginCancel => {
                             browser_cancel.store(true, std::sync::atomic::Ordering::Relaxed);
