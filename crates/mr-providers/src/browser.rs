@@ -564,6 +564,7 @@ mod login {
 
     use anyhow::{anyhow, Context, Result};
     use chromiumoxide::browser::{Browser, BrowserConfig};
+    use chromiumoxide::cdp::js_protocol::runtime::EvaluateParams;
     use chromiumoxide::page::Page;
     use futures::StreamExt;
 
@@ -725,9 +726,12 @@ mod login {
         }
 
         async fn user_agent(&self) -> Result<String> {
+            let mut params = EvaluateParams::new("navigator.userAgent");
+            params.await_promise = Some(true);
+            params.return_by_value = Some(true);
             let raw = self
                 .page
-                .evaluate("navigator.userAgent")
+                .evaluate(params)
                 .await
                 .context("读取浏览器 UA 失败")?;
             raw.into_value::<String>().context("UA 取值失败")
