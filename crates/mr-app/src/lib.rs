@@ -9,6 +9,9 @@ use lofty::file::TaggedFileExt;
 use lofty::probe::Probe;
 use lofty::tag::Accessor;
 use mr_scene::camera::OrbitCamera;
+use mr_audio::beat_tracker::{SonicCameraSample, SonicFrame, SonicMonitor};
+use mr_audio::beatmap::{BeatEvent as MapBeat, BeatMap};
+use mr_scene::beat_camera::BeatInput;
 use mr_scene::{AudioLevels, CoverPixels, SceneCallback, SceneFrame, SceneMode};
 
 mod anim;
@@ -127,6 +130,21 @@ pub struct AppCore {
     local_paths: Vec<Option<PathBuf>>,
     last_active: usize,
     beat_cam: mr_scene::BeatCamera,
+    /// Live sonic monitor (realtime beat detection).
+    sonic: SonicMonitor,
+    sonic_rate: f64,
+    /// Offline beat map for the current track + its scheduling cursors.
+    beat_map: Option<BeatMap>,
+    beat_map_for: Option<String>,
+    beat_map_rx: std::sync::mpsc::Receiver<(String, BeatMap)>,
+    beat_map_tx: std::sync::mpsc::Sender<(String, BeatMap)>,
+    beat_cam_cursor: usize,
+    beat_pulse_cursor: usize,
+    scheduled_pulse: f32,
+    beat_track_scale: f32,
+    beat_live_cycle: u32,
+    sonic_low_avg: f32,
+    sonic_energy_avg: f32,
     enter_time: Option<f64>,
     cover_changed_at: Option<f64>,
     preset_burst: f32,
@@ -173,6 +191,7 @@ impl AppCore {
         let hotkeys = install_hotkeys();
         // Restore the previous session from `settings.json` (volume, preset,
         // lyric offset, display modes, listening stats, window rect).
+        let (beat_map_tx, beat_map_rx) = std::sync::mpsc::channel();
         let saved = persist::load();
         let mut ui = UiState::new();
         ui.volume = saved.volume.clamp(0.0, 1.0);
@@ -331,6 +350,19 @@ impl AppCore {
             // resolve a provider play before the main stage opens.
             last_active: ui.active,
             beat_cam: mr_scene::BeatCamera::default(),
+            sonic: mr_audio::beat_tracker::SonicMonitor::new(48_000),
+            sonic_rate: 48_000.0,
+            beat_map: None,
+            beat_map_for: None,
+            beat_map_rx,
+            beat_map_tx,
+            beat_cam_cursor: 0,
+            beat_pulse_cursor: 0,
+            scheduled_pulse: 0.0,
+            beat_track_scale: 1.0,
+            beat_live_cycle: 0,
+            sonic_low_avg: 0.0,
+            sonic_energy_avg: 0.0,
             enter_time: None,
             cover_changed_at: None,
             preset_burst: 0.0,
@@ -559,6 +591,199 @@ impl AppCore {
         rows
     }
 
+    /// Spawns the offline cinematic analysis for one track (decode + the
+    /// 4-band / music-tempo map or the DJ map). The result comes back through
+    /// `beat_map_rx` and is installed only when its track is still active.
+    fn spawn_beat_analysis(&mut self, track: &mr_providers::Track) {
+        let Some(bytes) = self.current_bytes.clone() else {
+            return;
+        };
+        if self.beat_map_for.as_deref() == Some(track.id.as_str()) && self.beat_map.is_some() {
+            return;
+        }
+        self.beat_map = None;
+        self.beat_map_for = None;
+        self.beat_cam_cursor = 0;
+        self.beat_pulse_cursor = 0;
+        self.scheduled_pulse = 0.0;
+        let tx = self.beat_map_tx.clone();
+        let key = track.id.clone();
+        let title = track.title.clone();
+        let artist = track.artist.clone();
+        // DJ maps are used when the cuefield DJ analyzer is active; the
+        // shared UiState carries no DJ flag yet, so the MR profile is default.
+        let dj = false;
+        std::thread::Builder::new()
+            .name("mr-beat-analysis".to_string())
+            .spawn(move || {
+                let Ok((samples, rate)) = mr_audio::decode_bytes((*bytes).clone()) else {
+                    return;
+                };
+                let frames = samples.len() / 2;
+                if frames == 0 {
+                    return;
+                }
+                let mut mono = Vec::with_capacity(frames);
+                for i in 0..frames {
+                    mono.push((samples[2 * i] + samples[2 * i + 1]) * 0.5);
+                }
+                let map = if dj {
+                    mr_audio::dj_map::analyze_dj(&mono, rate)
+                } else {
+                    let profile = mr_audio::beatmap::AnalysisProfile::detect(&title, &artist);
+                    mr_audio::beatmap::analyze(&mono, rate, profile)
+                };
+                let _ = tx.send((key, map));
+            })
+            .ok();
+    }
+
+    /// Installs a freshly analysed map and seeds the cinema profile scale
+    /// from its density/impact statistics (`applyCinemaProfileFromBeatMap`).
+    fn install_beat_map(&mut self, key: String, map: BeatMap) {
+        let n = map.camera_beats.len();
+        let duration = map.duration.max(1.0);
+        let density = n as f64 / duration.max(20.0);
+        let mut impact_sum = 0.0;
+        let mut low_sum = 0.0;
+        let mut primary = 0usize;
+        for b in &map.camera_beats {
+            impact_sum += b.impact;
+            low_sum += b.low;
+            if b.primary() {
+                primary += 1;
+            }
+        }
+        let count = n.max(1) as f64;
+        let avg_impact = impact_sum / count;
+        let avg_low = low_sum / count;
+        let primary_ratio = primary as f64 / count;
+        let target = 0.44
+            + ((avg_impact - 0.20) / 0.55).clamp(0.0, 1.0) * 0.38
+            + ((avg_low - 0.24) / 0.48).clamp(0.0, 1.0) * 0.18
+            + ((density - 0.45) / 1.65).clamp(0.0, 1.0) * 0.20
+            + primary_ratio.clamp(0.0, 1.0) * 0.08;
+        let target = target.clamp(0.28, 1.12) as f32;
+        let k = if target < self.beat_track_scale { 0.55 } else { 0.22 };
+        self.beat_track_scale += (target - self.beat_track_scale) * k;
+        self.beat_map = Some(map);
+        self.beat_map_for = Some(key);
+        self.beat_cam_cursor = 0;
+        self.beat_pulse_cursor = 0;
+        self.scheduled_pulse = 0.0;
+        self.beat_live_cycle = 0;
+    }
+
+    /// `triggerScheduledBeat` pulse for one map event.
+    fn map_pulse(&self, b: &MapBeat) -> f32 {
+        let strength = b.strength.clamp(0.0, 1.0) as f32;
+        let impact = b.impact.clamp(0.0, 1.0) as f32;
+        if impact < 0.18 && strength < 0.52 {
+            return 0.0;
+        }
+        let body = b.body.clamp(0.0, 1.0) as f32;
+        let combo_lift = match b.combo_idx {
+            1 => 0.08,
+            3 => 0.04,
+            _ => 0.0,
+        };
+        let dyn_scale = self.beat_cam.camera_dynamics_scale(0.88 + impact * 0.16);
+        if b.dj() {
+            let pulse = (0.12 + strength * 0.50 + impact * 0.28 + combo_lift * 0.70)
+                * dyn_scale.clamp(0.78, 1.18);
+            pulse.min(0.92)
+        } else {
+            let pulse = (0.14 + strength * 0.46 + impact * 0.18 + body * 0.08 + combo_lift)
+                * dyn_scale;
+            pulse.min(0.78)
+        }
+    }
+
+    /// `tickBeatMap`: schedules map beats inside the 75 ms lookahead and fires
+    /// pulse events at the audio clock; the realtime detector keeps priority
+    /// unless the music-tempo grid is locked.
+    fn tick_beat_map(
+        &mut self,
+        now: f64,
+        dt: f32,
+        sample: &SonicCameraSample,
+        frame: &SonicFrame,
+    ) {
+        let dts = (dt as f64).clamp(1.0 / 240.0, 0.1);
+        self.scheduled_pulse *= 0.32f64.powf(dts) as f32;
+        let lookahead = 0.075;
+        let grid_locked = self
+            .beat_map
+            .as_ref()
+            .map(|m| m.tempo_source == "music-tempo" && m.camera_beats.len() >= 4)
+            .unwrap_or(false);
+        let fresh_window = (self.sonic.tempo_gap().max(0.40) * 1.18).max(0.50);
+        let realtime_lock = now - self.sonic.last_hit_at() < fresh_window;
+        let map_wins = grid_locked || !realtime_lock;
+        if let Some(map) = &self.beat_map {
+            while self.beat_cam_cursor < map.camera_beats.len() {
+                let b = map.camera_beats[self.beat_cam_cursor];
+                if b.time > now + lookahead {
+                    break;
+                }
+                if map_wins && b.time > now - 0.25 {
+                    let input = beat_input_of(&b);
+                    if b.dj() {
+                        let _ = self.beat_cam.schedule_dj_map_beat(
+                            &input,
+                            self.beat_track_scale,
+                            self.sonic_low_avg,
+                            self.sonic_energy_avg,
+                        );
+                    } else {
+                        let _ = self.beat_cam.schedule_map_beat(&input, self.beat_track_scale);
+                    }
+                }
+                self.beat_cam_cursor += 1;
+            }
+            while self.beat_pulse_cursor < map.pulse_beats.len()
+                && map.pulse_beats[self.beat_pulse_cursor].time <= now
+            {
+                let b = map.pulse_beats[self.beat_pulse_cursor];
+                if map_wins {
+                    self.scheduled_pulse = self.scheduled_pulse.max(self.map_pulse(&b));
+                }
+                self.beat_pulse_cursor += 1;
+            }
+        }
+        // Realtime path: schedule straight from the sonic monitor while the
+        // grid is not locked (or no map is available).
+        let live_ok = !grid_locked || self.beat_map.is_none();
+        if live_ok && frame.triggered {
+            let slot = self.beat_live_cycle % 4;
+            let mut combo = (slot + 1) as u8;
+            if sample.strength > 0.84 && slot != 0 {
+                combo = 5;
+            }
+            let input = BeatInput {
+                time: now,
+                strength: sample.strength,
+                confidence: sample.score,
+                impact: sample.score,
+                low: sample.low_presence,
+                body: frame.body,
+                snap: frame.snap,
+                mass: sample.low_dominance.min(1.0),
+                sharpness: frame.sharpness,
+                combo,
+                primary: true,
+                dj: false,
+                step: 0.0,
+            };
+            if self
+                .beat_cam
+                .schedule_live_beat(&input, now, self.beat_track_scale, false, false)
+            {
+                self.beat_live_cycle += 1;
+            }
+        }
+    }
+
     /// Builds the per-frame 3D stage payload (cheap: rows are shared through
     /// an Arc and textures only rebuild when `rev` changes).
     fn lyric_payload(&self, audio: AudioLevels, time: f32) -> Option<Arc<mr_scene::LyricPayload>> {
@@ -769,6 +994,7 @@ impl AppCore {
         self.adopt_track_ui(&incoming.track, duration);
         self.current_provider = Some(incoming.track.clone());
         self.current_bytes = Some(incoming.bytes.clone());
+        self.spawn_beat_analysis(&incoming.track);
         self.current_lrc.clear();
         if let Some(p) = &self.provider {
             p.lyric_track(&incoming.track);
@@ -859,6 +1085,7 @@ impl AppCore {
         match engine.load_bytes((*incoming.bytes).clone()) {
             Ok(duration) => {
                 self.current_bytes = Some(incoming.bytes.clone());
+                self.spawn_beat_analysis(&incoming.track);
                 self.current_lrc.clear();
                 self.adopt_track_ui(&incoming.track, duration);
                 self.current_provider = Some(incoming.track.clone());
@@ -1157,7 +1384,7 @@ impl AppCore {
             }
             self.preset_burst *= 0.90;
 
-            let audio_levels = if let Some(engine) = self.audio.as_mut() {
+            let mut audio_levels = if let Some(engine) = self.audio.as_mut() {
                 if engine.has_track() {
                     let b = engine.levels();
                     mr_scene::AudioLevels {
@@ -1178,24 +1405,42 @@ impl AppCore {
             // and advance the choreography (port of the original beat-camera
             // runtime, non-DJ path).
             self.beat_cam.shake = self.ui.fx.cinema_shake.clamp(0.0, 1.8);
+            // Drain freshly analysed beat maps for the active track.
+            while let Ok((key, map)) = self.beat_map_rx.try_recv() {
+                if self.ui.active_track_id.as_deref() == Some(key.as_str()) {
+                    self.install_beat_map(key, map);
+                }
+            }
+            // Live sonic monitor + map scheduling (original `tickBeatMap` /
+            // `scheduleBeatCamera`): the analyser spectrum feeds the realtime
+            // detector; cached map beats schedule ahead of the audio clock.
+            let dt_secs = (self.last_frame_dt as f64).clamp(1.0 / 240.0, 0.1);
+            let mut beat_level = audio_levels.beat;
+            if let Some(engine) = self.audio.as_mut() {
+                if engine.has_track() {
+                    if let Some((spec, sr)) = engine.spectrum_bytes(512) {
+                        if (sr - self.sonic_rate).abs() > 1.0 {
+                            self.sonic = mr_audio::beat_tracker::SonicMonitor::new(sr as u32);
+                            self.sonic_rate = sr;
+                        }
+                        let frame = self.sonic.update(&spec, dt_secs);
+                        let sample = self.sonic.camera_sample(&frame);
+                        beat_level = beat_level
+                            .max(frame.kick_envelope)
+                            .max(frame.trigger_pulse);
+                        self.sonic_low_avg +=
+                            ((sample.low - self.sonic_low_avg) * 0.03) as f32;
+                        self.sonic_energy_avg +=
+                            ((frame.energy - self.sonic_energy_avg) * 0.03) as f32;
+                        self.tick_beat_map(t as f64, dt_secs as f32, &sample, &frame);
+                    }
+                }
+            }
+            beat_level = beat_level.max(self.scheduled_pulse);
+            audio_levels.beat = beat_level.min(1.4);
             self.beat_cam
                 .update(self.last_frame_dt, t as f64, audio_levels.energy, audio_levels.bass);
             self.tick_orbit(dt_drag, now);
-            if audio_levels.beat > 0.30 {
-                let strength = (0.24
-                    + audio_levels.beat * 0.36
-                    + audio_levels.bass * 0.34
-                    + 0.07)
-                    .clamp(0.0, 1.0);
-                self.beat_cam.trigger(
-                    t as f64,
-                    strength,
-                    audio_levels.bass,
-                    audio_levels.mid,
-                    audio_levels.treble,
-                    0.7,
-                );
-            }
 
             let lyric_payload = self.lyric_payload(audio_levels, t as f32);
             self.ui.lyrics_3d_active = lyric_payload.is_some();
@@ -1559,6 +1804,7 @@ impl AppCore {
                     match loaded {
                         Ok(duration) => {
                             self.current_bytes = Some(cache);
+                            self.spawn_beat_analysis(&track);
                             self.current_lrc.clear();
                             self.ui.track_loading = false;
                             self.ui.switch_ghost = None;
@@ -3576,4 +3822,24 @@ fn install_hotkeys() -> (Option<GlobalHotKeyManager>, HotkeyIds) {
         }
     }
     (Some(manager), ids)
+}
+
+
+/// Maps a cached map event into the camera scheduler input.
+fn beat_input_of(b: &MapBeat) -> BeatInput {
+    BeatInput {
+        time: b.time,
+        strength: b.strength as f32,
+        confidence: b.confidence as f32,
+        impact: b.impact as f32,
+        low: b.low as f32,
+        body: b.body as f32,
+        snap: b.snap as f32,
+        mass: b.mass as f32,
+        sharpness: b.sharpness as f32,
+        combo: b.combo_idx,
+        primary: b.primary(),
+        dj: b.dj(),
+        step: b.step,
+    }
 }

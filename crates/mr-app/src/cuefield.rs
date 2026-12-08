@@ -103,35 +103,68 @@ fn plan_blocking(from: PlanSide, to: PlanSide) -> Result<PlanResult, String> {
     plan_transition(&req).map_err(|err| format!("规划失败：{err:?}"))
 }
 
-/// On-disk beat-analysis cache (the original keeps one too): keyed by
-/// source + track id under `<config>/RustRadio/beats/`. A corrupt or
-/// mismatched entry simply falls through to a fresh analysis.
-fn beat_cache_path(track: &mr_providers::Track) -> Option<std::path::PathBuf> {
-    let dir = crate::persist::config_dir()?.join("beats");
-    let key: String = track
-        .id
-        .chars()
-        .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
-        .collect();
-    if key.is_empty() {
-        return None;
+/// `beatMapSongKey` (`00-tempo-worker-cache-prefetch.js:264-277`).
+fn beat_map_song_key(track: &mr_providers::Track) -> Option<String> {
+    let source = track.source.tag().to_ascii_lowercase();
+    let duration = track.duration as f64;
+    let key = match source.as_str() {
+        "qq" => format!("qq:{}", track.id),
+        "netease" => format!("song:{}", track.id),
+        _ => {
+            let secs = if duration > 10_000.0 {
+                duration / 1000.0
+            } else {
+                duration
+            };
+            format!("{source}:{}:{}", track.id, secs.round())
+        }
+    };
+    if key.len() > 240 || track.id.is_empty() {
+        None
+    } else {
+        Some(key)
     }
-    Some(dir.join(format!(
-        "{}-{key}.json",
-        track.source.tag().to_ascii_lowercase()
-    )))
 }
 
-/// Decodes + analyzes a side's bytes, reusing the cached analysis when the
-/// file already has one.
+/// On-disk beat-map cache (`server.js:734-739`): the sanitized label plus the
+/// SHA-1 of the raw key under `<config>/RustRadio/beatmaps/`. A corrupt or
+/// mismatched entry falls through to a fresh analysis.
+fn beat_cache_path(track: &mr_providers::Track) -> Option<std::path::PathBuf> {
+    use sha1::{Digest, Sha1};
+    let dir = crate::persist::config_dir()?.join("beatmaps");
+    let key = beat_map_song_key(track)?;
+    let label: String = key
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' || c == '.' || c == '-' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let label = label.trim_matches('_');
+    let label = if label.is_empty() { "beatmap" } else { &label[..label.len().min(48)] };
+    let mut hasher = Sha1::new();
+    hasher.update(key.as_bytes());
+    let digest: String = hasher
+        .finalize()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    Some(dir.join(format!("{label}-{digest}.json")))
+}
+
+/// Decodes + analyzes a side's bytes, reusing the cached map when the file
+/// already has one.
 fn analyze_with_cache(
     track: &mr_providers::Track,
     bytes: &Arc<Vec<u8>>,
-) -> Result<mr_audio::beat::BeatAnalysis, String> {
+) -> Result<mr_audio::beatmap::BeatMap, String> {
     let path = beat_cache_path(track);
     if let Some(path) = &path {
         if let Ok(text) = std::fs::read_to_string(path) {
-            if let Ok(cached) = serde_json::from_str::<mr_audio::beat::BeatAnalysis>(&text) {
+            if let Ok(cached) = serde_json::from_str::<mr_audio::beatmap::BeatMap>(&text) {
                 tracing::info!(path = %path.display(), "beat map cache hit");
                 return Ok(cached);
             }
@@ -139,7 +172,13 @@ fn analyze_with_cache(
     }
     let (samples, rate) =
         mr_audio::decode_bytes((**bytes).clone()).map_err(|e| format!("解码失败：{e}"))?;
-    let analysis = mr_audio::beat::analyze_beats(&samples, rate);
+    let frames = samples.len() / 2;
+    let mut mono = Vec::with_capacity(frames);
+    for i in 0..frames {
+        mono.push((samples[2 * i] + samples[2 * i + 1]) * 0.5);
+    }
+    let profile = mr_audio::beatmap::AnalysisProfile::detect(&track.title, &track.artist);
+    let analysis = mr_audio::beatmap::analyze(&mono, rate, profile);
     if let Some(path) = &path {
         if let Some(dir) = path.parent() {
             let _ = std::fs::create_dir_all(dir);
@@ -156,15 +195,20 @@ fn analyze_with_cache(
 }
 
 /// Converts the offline analysis into the planner's packed beat map.
-pub(crate) fn beat_map_from(    analysis: &mr_audio::beat::BeatAnalysis,
+pub(crate) fn beat_map_from(
+    analysis: &mr_audio::beatmap::BeatMap,
     track: &mr_providers::Track,
 ) -> BeatMap {
     BeatMap {
-        duration: analysis.duration_sec,
+        duration: analysis.duration,
         grid_step: analysis.grid_step,
-        section_steps: vec![analysis.grid_step.max(0.001)],
+        section_steps: if analysis.section_steps.is_empty() {
+            vec![analysis.grid_step.max(0.001)]
+        } else {
+            analysis.section_steps.clone()
+        },
         camera_beats: analysis
-            .beats
+            .camera_beats
             .iter()
             .map(|b| CameraBeat {
                 time: b.time,
@@ -174,24 +218,24 @@ pub(crate) fn beat_map_from(    analysis: &mr_audio::beat::BeatAnalysis,
                 low: b.low,
                 body: b.body,
                 snap: b.snap,
-                combo: b.combo.clone(),
-                downbeat: b.downbeat,
-                phrase: b.phrase,
-                primary: b.primary,
-                camera: b.camera,
-                pulse: b.pulse,
-                dj: b.dj,
-                grid: b.grid,
-                kick_only: b.kick_only,
+                combo: b.combo().to_string(),
+                downbeat: b.combo_idx == 1,
+                phrase: false,
+                primary: b.primary(),
+                camera: b.camera(),
+                pulse: b.pulse(),
+                dj: b.dj(),
+                grid: b.grid(),
+                kick_only: b.kick_only(),
                 mass: b.mass,
                 sharpness: b.sharpness,
                 step: b.step,
             })
             .collect(),
-        camera_beat_tuples: None,
-        pulse_beat_tuples: None,
-        tempo_source: "offline-autocorrelation".to_string(),
-        visual_beat_count: analysis.beats.len(),
+        camera_beat_tuples: Some(analysis.camera_tuples()),
+        pulse_beat_tuples: Some(analysis.pulse_tuples()),
+        tempo_source: analysis.tempo_source.clone(),
+        visual_beat_count: analysis.visual_beat_count,
         partial: false,
         partial_until_sec: 0.0,
         analyzed_at: 0.0,
@@ -201,7 +245,7 @@ pub(crate) fn beat_map_from(    analysis: &mr_audio::beat::BeatAnalysis,
             id: track.id.clone(),
             title: track.title.clone(),
             artist: track.artist.clone(),
-            duration: analysis.duration_sec,
+            duration: analysis.duration,
         }),
         camelot: None,
         key: None,

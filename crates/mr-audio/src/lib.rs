@@ -11,8 +11,10 @@
 //! `public/js/modules/03-beat/`).
 
 pub mod beat;
+pub mod beat_tracker;
 pub mod beatmap;
 pub mod biquad;
+pub mod dj_map;
 pub mod deck;
 
 pub use beat::{AnalyzedBeat, BeatAnalysis, analyze_beats};
@@ -390,6 +392,43 @@ impl AudioEngine {
     /// ramps its gain, like the cuefield prepared-media flow.
     pub fn load_into(&self, deck: DeckId, bytes: Vec<u8>, label: &str) -> Result<f64> {
         self.decks().load_into(deck, bytes, label)
+    }
+
+    /// AnalyserNode-style byte spectrum: `bins` magnitudes over 0..Nyquist
+    /// mapped through `(20*log10(mag) + 100) / 70 → 0..1` (the WebAudio
+    /// `minDecibels -100 / maxDecibels -30` default), computed from the most
+    /// recent `2 * bins` history samples with a Blackman window.
+    pub fn spectrum_bytes(&mut self, bins: usize) -> Option<(Vec<f32>, f64)> {
+        let bins = bins.clamp(64, 1024);
+        let fft_size = bins * 2;
+        let (samples, rate) = {
+            let m = self.mixer.lock();
+            if m.history.len() < fft_size {
+                return None;
+            }
+            let mut v: Vec<f32> = m.history.iter().copied().collect();
+            v.resize(HISTORY.max(fft_size), 0.0);
+            (v, m.sample_rate)
+        };
+        let tail = &samples[samples.len() - fft_size..];
+        let mut buf: Vec<Complex<f32>> = tail
+            .iter()
+            .enumerate()
+            .map(|(i, s)| {
+                let x = std::f32::consts::TAU * i as f32 / (fft_size - 1) as f32;
+                let w = 0.42 - 0.5 * x.cos() + 0.08 * (2.0 * x).cos();
+                Complex::new(*s * w, 0.0)
+            })
+            .collect();
+        self.plan.process(&mut buf);
+        let norm = 1.0 / fft_size as f32;
+        let mut out = Vec::with_capacity(bins);
+        for c in buf.iter().take(bins) {
+            let mag = c.norm() * norm;
+            let db = 20.0 * mag.max(1e-6).log10();
+            out.push(((db + 100.0) / 70.0).clamp(0.0, 1.0));
+        }
+        Some((out, rate as f64))
     }
 
     pub fn levels(&mut self) -> Bands {
