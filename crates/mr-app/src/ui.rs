@@ -574,6 +574,9 @@ pub struct UiState {
     pub browser_prompt_never: bool,
     pub settings_logout: Option<usize>,
     pub settings_clear_sessions: bool,
+    /// Provider whose browser login the shell should open (node-graph drop or
+    /// the drawer's 开始登录 for QQ/Kugou/Qishui).
+    pub provider_browser_login: Option<usize>,
     pub qr_texture: Option<egui::TextureHandle>,
     pub cookie_input: String,
     pub cookie_submit: bool,
@@ -825,6 +828,7 @@ impl UiState {
             browser_prompt_never: false,
             settings_logout: None,
             settings_clear_sessions: false,
+            provider_browser_login: None,
             qr_texture: None,
             cookie_input: String::new(),
             cookie_submit: false,
@@ -9447,6 +9451,7 @@ fn login_start_flow(s: &mut UiState, p: usize, now: f64) {
         s.login_requested = true;
         s.login_status = "正在获取二维码…".to_string();
     } else {
+        s.provider_browser_login = Some(p.min(3));
         s.login_status = "正在打开官方登录窗口…".to_string();
     }
 }
@@ -9643,7 +9648,10 @@ fn draw_login_drawer(
             s.login_requested = true;
             s.login_status = "正在获取二维码…".to_string();
         } else {
-            s.login_status = "请在官方窗口完成登录".to_string();
+            // QQ / Kugou / Qishui have no protocol-level QR: the official
+            // page runs inside Chromium, exactly like MR's BrowserWindow.
+            s.provider_browser_login = Some(s.login_provider.min(3));
+            s.login_status = "正在打开官方登录窗口…".to_string();
         }
     }
 }

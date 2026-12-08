@@ -8,7 +8,7 @@ authors.workspace = true
 
 [dependencies]
 ncm-api-rs = "=0.1.0"
-reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "blocking"] }
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "time"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -23,13 +23,19 @@ png.workspace = true
 anyhow.workspace = true
 tracing.workspace = true
 
-# Headless Chrome CDP driver used only by the `qishui-browser` feature; the
-# default build never touches a browser.
+# Chrome CDP driver behind the `browser-login` feature (multi-platform QR
+# login through the official web pages; see src/browser.rs).
 chromiumoxide = { version = "0.7", optional = true, default-features = false, features = ["tokio-runtime"] }
 # chromiumoxide's CDP event loop is polled through `futures::StreamExt`.
 futures = { version = "0.3", optional = true }
+# Embedded Chrome for Testing package (download / extract).
+zip = { version = "0.6", default-features = false, features = ["deflate"] }
 
 [features]
-# Signed Qishui session capture + page-context API calls via a system
-# Chrome/Chromium/Edge (see src/qishui_browser.rs). Off by default.
+default = ["browser-login"]
+# Real-browser login bridge: launch a system/embedded Chromium with a
+# dedicated profile, open the official login page and capture the cookies.
+browser-login = ["dep:chromiumoxide", "dep:futures", "qishui-browser"]
+# Legacy name kept for the signed Qishui session path (src/qishui_browser.rs);
+# enabling `browser-login` turns it on.
 qishui-browser = ["dep:chromiumoxide", "dep:futures"]

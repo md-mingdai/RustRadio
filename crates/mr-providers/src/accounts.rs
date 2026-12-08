@@ -210,6 +210,30 @@ pub fn cookie_logged_in(source: Source, header: &str) -> bool {
     }
 }
 
+/// True when the cookie carries the playback ticket a platform needs beyond
+/// the web login (QQ `qm_keyst`, Kugou userid+token). Mirrors the
+/// `playbackReady` rules in [`provider_status`] without any network I/O.
+pub fn cookie_playback_ready(source: Source, header: &str) -> bool {
+    let map = parse_cookie(header);
+    match source {
+        Source::Qq => qq_uin(&map).is_some() && qq_playback_key(&map).is_some(),
+        Source::Kugou => {
+            let kugoo = get(&map, &["KuGoo", "kugou", "Kugou"]).unwrap_or("");
+            let compound = parse_kugoo_compound(kugoo);
+            let userid = get(&map, &["userid", "UserId", "KugooID", "kugouID"])
+                .or_else(|| compound.get("KugooID").map(|s| s.as_str()))
+                .or_else(|| compound.get("userid").map(|s| s.as_str()))
+                .unwrap_or("");
+            let token = get(&map, &["token", "Token", "t", "T"])
+                .or_else(|| compound.get("t").map(|s| s.as_str()))
+                .or_else(|| compound.get("token").map(|s| s.as_str()))
+                .unwrap_or("");
+            !userid.is_empty() && userid != "0" && !token.is_empty()
+        }
+        _ => cookie_logged_in(source, header),
+    }
+}
+
 /// Parses whatever profile data the cookie carries, then (QQ) probes the
 /// public profile endpoint for nickname/avatar.
 pub async fn provider_status(http: &reqwest::Client, source: Source) -> ProviderLoginStatus {

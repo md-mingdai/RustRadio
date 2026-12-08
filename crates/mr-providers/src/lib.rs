@@ -15,6 +15,7 @@ use reqwest::header::{REFERER, SET_COOKIE, USER_AGENT};
 use serde_json::{json, Value};
 
 pub mod accounts;
+pub mod browser;
 pub mod kugou;
 pub mod qishui;
 pub mod qishui_audio;
@@ -146,6 +147,31 @@ pub enum ProviderEvent {
     PlaylistSongs { id: String, tracks: Vec<Track> },
     QrCode(Vec<u8>),
     QrStatus(String),
+    /// Browser probe result for the settings page: (name, version, path),
+    /// embedded version, embedded size in MB.
+    BrowserProbeResult {
+        system: Vec<(String, String, String)>,
+        embedded_version: Option<String>,
+        embedded_mb: f32,
+    },
+    /// Embedded Chrome for Testing download progress (0..1).
+    BrowserDownloadProgress(f32),
+    BrowserDownloadDone {
+        ok: bool,
+        message: String,
+    },
+    /// The login browser window opened (`BrowserLogin` was accepted).
+    BrowserLoginStarted(Source),
+    /// Browser login finished; the worker already persisted the session.
+    BrowserLoginDone {
+        source: Source,
+    },
+    BrowserLoginFailed {
+        source: Source,
+        message: String,
+    },
+    /// No system/embedded/custom Chromium could be resolved.
+    BrowserLoginUnavailable(Source),
     LoginOk,
     /// Audio resolved ahead of time for the next queue entry (Cuefield's
     /// post-switch preload / album gapless): the same payload as `Audio` but
@@ -203,6 +229,29 @@ enum ProviderCmd {
     ProviderLogout(Source),
     /// Toggles one NetEase song's like state on the account.
     Like { id: String, liked: bool },
+    /// Settings page: rescan the system browsers + embedded package.
+    BrowserProbe,
+    /// Settings page: download the embedded Chrome for Testing package.
+    BrowserDownload,
+    /// Settings page: delete the embedded package.
+    BrowserDelete,
+    /// Settings page: wipe the login browser profiles.
+    BrowserCleanProfile,
+    /// Open the platform's official login page in Chromium and capture the
+    /// session. `mode` is 0 system / 1 embedded / 2 custom path.
+    BrowserLogin {
+        source: Source,
+        mode: u8,
+        custom: String,
+        headful: bool,
+    },
+    BrowserLoginCancel,
+    /// Internal: the login thread captured a session (worker persists it).
+    BrowserCaptured {
+        source: Source,
+        cookie: String,
+        user_agent: String,
+    },
     Logout,
 }
 
@@ -221,6 +270,10 @@ impl ProviderHandle {
     pub fn spawn(cookie: Option<String>) -> Self {
         let (tx, cmd_rx) = mpsc::channel::<ProviderCmd>();
         let (ev_tx, rx) = mpsc::channel::<ProviderEvent>();
+        // Cloned before the worker moves `tx`: browser-login threads report
+        // their capture back through the command channel so all session
+        // persistence stays on the worker.
+        let cmd_tx = tx.clone();
         std::thread::Builder::new()
             .name("mr-provider-netease".to_string())
             .spawn(move || {
@@ -236,7 +289,114 @@ impl ProviderHandle {
                 };
                 let mut provider = Netease::new(cookie);
                 provider.events = Some(ev_tx.clone());
+                // Cancel flag shared with the (single) browser-login thread.
+                let browser_cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(
+                    false,
+                ));
                 while let Ok(cmd) = cmd_rx.recv() {
+                    match cmd {
+                        ProviderCmd::BrowserLoginCancel => {
+                            browser_cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+                            continue;
+                        }
+                        ProviderCmd::BrowserLogin {
+                            source,
+                            mode,
+                            custom,
+                            headful,
+                        } => {
+                            let Some(exe) = browser::resolve_login_browser(mode, &custom) else {
+                                let _ =
+                                    ev_tx.send(ProviderEvent::BrowserLoginUnavailable(source));
+                                continue;
+                            };
+                            browser_cancel.store(false, std::sync::atomic::Ordering::Relaxed);
+                            let cancel = browser_cancel.clone();
+                            let ev = ev_tx.clone();
+                            let tx = cmd_tx.clone();
+                            let profile = browser::profile_dir();
+                            std::thread::Builder::new()
+                                .name("mr-browser-login".to_string())
+                                .spawn(move || {
+                                    let Some(profile) = profile else {
+                                        let _ = ev.send(ProviderEvent::BrowserLoginFailed {
+                                            source,
+                                            message: "无法定位配置目录".to_string(),
+                                        });
+                                        return;
+                                    };
+                                    let rt = tokio::runtime::Builder::new_current_thread()
+                                        .enable_all()
+                                        .build();
+                                    let Ok(rt) = rt else {
+                                        let _ = ev.send(ProviderEvent::BrowserLoginFailed {
+                                            source,
+                                            message: "浏览器线程启动失败".to_string(),
+                                        });
+                                        return;
+                                    };
+                                    rt.block_on(async move {
+                                        let _ = ev.send(ProviderEvent::BrowserLoginStarted(source));
+                                        #[cfg(feature = "browser-login")]
+                                        {
+                                            match browser::LoginBrowser::launch(
+                                                source, &exe, &profile, None, headful,
+                                            )
+                                            .await
+                                            {
+                                                Ok(mut login) => {
+                                                    let outcome = login
+                                                        .wait_for_login(
+                                                            &cancel,
+                                                            std::time::Duration::from_secs(300),
+                                                            |_| {},
+                                                        )
+                                                        .await;
+                                                    login.close().await;
+                                                    match outcome {
+                                                        Ok(outcome) => {
+                                                            let _ = tx.send(
+                                                                ProviderCmd::BrowserCaptured {
+                                                                    source,
+                                                                    cookie: outcome.cookie,
+                                                                    user_agent: outcome.user_agent,
+                                                                },
+                                                            );
+                                                        }
+                                                        Err(err) => {
+                                                            let _ = ev.send(
+                                                                ProviderEvent::BrowserLoginFailed {
+                                                                    source,
+                                                                    message: format!("{err:#}"),
+                                                                },
+                                                            );
+                                                        }
+                                                    }
+                                                }
+                                                Err(err) => {
+                                                    let _ = ev.send(
+                                                        ProviderEvent::BrowserLoginFailed {
+                                                            source,
+                                                            message: format!("{err:#}"),
+                                                        },
+                                                    );
+                                                }
+                                            }
+                                        }
+                                        #[cfg(not(feature = "browser-login"))]
+                                        {
+                                            let _ = (exe, profile, headful, cancel, tx);
+                                            let _ = ev.send(ProviderEvent::BrowserLoginUnavailable(
+                                                source,
+                                            ));
+                                        }
+                                    });
+                                })
+                                .ok();
+                            continue;
+                        }
+                        _ => {}
+                    }
                     let result = runtime.block_on(provider.dispatch(cmd));
                     if let Err(e) = result {
                         let _ = ev_tx.send(ProviderEvent::Error(format!("{e:#}")));
@@ -338,6 +498,42 @@ impl ProviderHandle {
     /// Imports a cookie for one platform (`/api/<provider>/login/cookie`).
     pub fn set_provider_cookie(&self, source: Source, cookie: String) {
         let _ = self.tx.send(ProviderCmd::SetProviderCookie { source, cookie });
+    }
+
+    /// Rescans the system browsers and the embedded package.
+    pub fn browser_probe(&self) {
+        let _ = self.tx.send(ProviderCmd::BrowserProbe);
+    }
+
+    /// Downloads the embedded Chrome for Testing package.
+    pub fn browser_download(&self) {
+        let _ = self.tx.send(ProviderCmd::BrowserDownload);
+    }
+
+    /// Deletes the embedded browser package.
+    pub fn browser_delete(&self) {
+        let _ = self.tx.send(ProviderCmd::BrowserDelete);
+    }
+
+    /// Wipes the login browser profiles.
+    pub fn browser_clean_profile(&self) {
+        let _ = self.tx.send(ProviderCmd::BrowserCleanProfile);
+    }
+
+    /// Opens the official login page in Chromium (`mode`: 0 system, 1
+    /// embedded, 2 custom executable path).
+    pub fn browser_login(&self, source: Source, mode: u8, custom: String, headful: bool) {
+        let _ = self.tx.send(ProviderCmd::BrowserLogin {
+            source,
+            mode,
+            custom,
+            headful,
+        });
+    }
+
+    /// Cancels the running browser login (closes the window).
+    pub fn browser_login_cancel(&self) {
+        let _ = self.tx.send(ProviderCmd::BrowserLoginCancel);
     }
 
     /// Requests one platform's login status.
@@ -659,6 +855,110 @@ impl Netease {
                 let status = accounts::provider_status(&self.http, source).await;
                 if let Some(ev) = ev {
                     let _ = ev.send(ProviderEvent::ProviderStatus(status));
+                }
+            }
+            ProviderCmd::BrowserProbe => {
+                let probe = browser::probe();
+                let (system, embedded_version, embedded_mb) = probe.packed();
+                if let Some(ev) = ev {
+                    let _ = ev.send(ProviderEvent::BrowserProbeResult {
+                        system,
+                        embedded_version,
+                        embedded_mb,
+                    });
+                }
+            }
+            ProviderCmd::BrowserDownload => {
+                let ev = ev.clone();
+                std::thread::Builder::new()
+                    .name("mr-browser-download".to_string())
+                    .spawn(move || {
+                        let cancel = std::sync::atomic::AtomicBool::new(false);
+                        let mut last = -1.0f32;
+                        let result = browser::download_embedded(
+                            &mut |p| {
+                                if p - last > 0.02 || p >= 1.0 {
+                                    last = p;
+                                    let _ = ev.send(ProviderEvent::BrowserDownloadProgress(p));
+                                }
+                            },
+                            &cancel,
+                        );
+                        let (ok, message) = match result {
+                            Ok(emb) => (
+                                true,
+                                format!("内嵌 Chromium {} 已就绪", emb.version),
+                            ),
+                            Err(err) => (false, format!("下载失败：{err:#}")),
+                        };
+                        let _ = ev.send(ProviderEvent::BrowserDownloadDone { ok, message });
+                    })
+                    .ok();
+            }
+            ProviderCmd::BrowserDelete => {
+                let _ = browser::delete_embedded();
+                let probe = browser::probe();
+                let (system, embedded_version, embedded_mb) = probe.packed();
+                if let Some(ev) = ev {
+                    let _ = ev.send(ProviderEvent::BrowserProbeResult {
+                        system,
+                        embedded_version,
+                        embedded_mb,
+                    });
+                }
+            }
+            ProviderCmd::BrowserCleanProfile => {
+                let _ = browser::clean_profile();
+            }
+            ProviderCmd::BrowserCaptured {
+                source,
+                cookie,
+                user_agent,
+            } => {
+                if !accounts::cookie_logged_in(source, &cookie) {
+                    if let Some(ev) = ev.as_ref() {
+                        let _ = ev.send(ProviderEvent::BrowserLoginFailed {
+                            source,
+                            message: "登录窗口已关闭，但未捕获到有效 Cookie".to_string(),
+                        });
+                    }
+                    return Ok(());
+                }
+                accounts::save_provider_cookie(source, &cookie);
+                if source == Source::Qishui {
+                    // Mirror into the signed-Qishui session file, carrying
+                    // the real browser UA captured alongside the cookies.
+                    #[cfg(feature = "qishui-browser")]
+                    {
+                        let session = qishui_browser::QishuiSession {
+                            cookies: cookie.clone(),
+                            ms_token: Some(qishui_browser::generate_ms_token()),
+                            user_agent,
+                            captured_at_unix: std::time::SystemTime::now()
+                                .duration_since(std::time::UNIX_EPOCH)
+                                .map(|d| d.as_secs())
+                                .unwrap_or(0),
+                            device_id: None,
+                            install_id: None,
+                        };
+                        if let Err(err) = qishui_browser::save_session(&session) {
+                            tracing::warn!(?err, "qishui session write failed");
+                        }
+                    }
+                } else {
+                    let _ = user_agent;
+                }
+                if source == Source::Netease {
+                    self.cookie_jar = accounts::parse_cookie(&cookie);
+                    self.client.set_cookie(self.cookie_header());
+                    save_cookie(&self.cookie_header());
+                    self.saved_cookie = self.cookie_header();
+                }
+                let status = accounts::provider_status(&self.http, source).await;
+                if let Some(ev) = ev {
+                    let _ = ev.send(ProviderEvent::ProviderLoginOk(source));
+                    let _ = ev.send(ProviderEvent::ProviderStatus(status));
+                    let _ = ev.send(ProviderEvent::BrowserLoginDone { source });
                 }
             }
             ProviderCmd::Like { id, liked } => {

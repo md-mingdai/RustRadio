@@ -1317,6 +1317,48 @@ impl AppCore {
                     }
                 }
             }
+            // Browser login request (QQ / Kugou / Qishui official page).
+            if let Some(idx) = self.ui.provider_browser_login.take() {
+                let source = match idx {
+                    1 => mr_providers::Source::Qq,
+                    2 => mr_providers::Source::Kugou,
+                    3 => mr_providers::Source::Qishui,
+                    _ => mr_providers::Source::Netease,
+                };
+                if let Some(p) = &self.provider {
+                    p.browser_login(
+                        source,
+                        self.ui.browser_mode,
+                        self.ui.browser_path_saved.clone(),
+                        true,
+                    );
+                }
+            }
+            // Settings: browser maintenance requests.
+            if self.ui.browser_probe_request {
+                self.ui.browser_probe_request = false;
+                if let Some(p) = &self.provider {
+                    p.browser_probe();
+                }
+            }
+            if self.ui.browser_download_request {
+                self.ui.browser_download_request = false;
+                if let Some(p) = &self.provider {
+                    p.browser_download();
+                }
+            }
+            if self.ui.browser_delete_request {
+                self.ui.browser_delete_request = false;
+                if let Some(p) = &self.provider {
+                    p.browser_delete();
+                }
+            }
+            if self.ui.browser_clean_profile_request {
+                self.ui.browser_clean_profile_request = false;
+                if let Some(p) = &self.provider {
+                    p.browser_clean_profile();
+                }
+            }
             // RustRadio settings: per-provider logout and the full session
             // wipe both reuse the provider's own logout path.
             if let Some(idx) = self.ui.settings_logout.take() {
@@ -1725,6 +1767,66 @@ impl AppCore {
                 }
                 mr_providers::ProviderEvent::QrStatus(status) => {
                     self.ui.login_status = status;
+                }
+                mr_providers::ProviderEvent::BrowserProbeResult {
+                    system,
+                    embedded_version,
+                    embedded_mb,
+                } => {
+                    self.ui.browser_candidates = system;
+                    self.ui.browser_probe_state = 2;
+                    match embedded_version {
+                        Some(version) => {
+                            self.ui.browser_embedded_ready = true;
+                            self.ui.browser_embedded_version = version;
+                            self.ui.browser_embedded_mb = embedded_mb;
+                        }
+                        None => {
+                            self.ui.browser_embedded_ready = false;
+                            self.ui.browser_embedded_version.clear();
+                            self.ui.browser_embedded_mb = 0.0;
+                        }
+                    }
+                }
+                mr_providers::ProviderEvent::BrowserDownloadProgress(p) => {
+                    self.ui.browser_downloading = true;
+                    self.ui.browser_download_progress = p;
+                }
+                mr_providers::ProviderEvent::BrowserDownloadDone { ok, message } => {
+                    self.ui.browser_downloading = false;
+                    self.ui.browser_download_progress = if ok { 1.0 } else { 0.0 };
+                    self.ui.toast(message);
+                    self.ui.browser_probe_request = true;
+                }
+                mr_providers::ProviderEvent::BrowserLoginStarted(source) => {
+                    self.ui.login_status =
+                        format!("已打开 {} 官方登录窗口，请在浏览器中完成扫码/登录", source.tag());
+                    self.ui.op_toast(format!("{} 官方登录窗口已打开", source.tag()));
+                }
+                mr_providers::ProviderEvent::BrowserLoginDone { source } => {
+                    self.ui.login_status = format!("{} 登录成功", source.tag());
+                }
+                mr_providers::ProviderEvent::BrowserLoginFailed { source, message } => {
+                    self.ui.login_status = format!("{} 登录失败：{message}", source.tag());
+                    self.ui.toast(format!("{} 登录失败：{message}", source.tag()));
+                }
+                mr_providers::ProviderEvent::BrowserLoginUnavailable(source) => {
+                    let idx = match source {
+                        mr_providers::Source::Netease => 0,
+                        mr_providers::Source::Qq => 1,
+                        mr_providers::Source::Kugou => 2,
+                        mr_providers::Source::Qishui => 3,
+                    };
+                    self.ui.login_open = true;
+                    self.ui.login_drawer_open = true;
+                    self.ui.login_provider = idx;
+                    if self.persisted.browser_download_declined || self.ui.browser_prompt_never {
+                        self.ui.login_mode = 1;
+                        self.ui.login_status =
+                            "未找到可用 Chromium，已切换为 Cookie 导入".to_string();
+                    } else {
+                        self.ui.browser_prompt = Some(idx);
+                    }
                 }
                 mr_providers::ProviderEvent::ProviderLoginOk(source) => {
                     let idx = match source {
