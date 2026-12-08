@@ -72,6 +72,25 @@ pub struct PersistedState {
     /// node graph's provider rows (indices into the 4 providers).
     #[serde(default = "default_provider_order")]
     pub provider_order: Vec<u8>,
+    /// RustRadio settings (independent of the MR compat layer).
+    #[serde(default = "default_true")]
+    pub restore_last: bool,
+    #[serde(default = "default_true")]
+    pub close_to_tray: bool,
+    #[serde(default = "default_true")]
+    pub pointer_auto_hide: bool,
+    /// Browser login backend: 0 followed system, 1 embedded, 2 custom path.
+    #[serde(default)]
+    pub browser_mode: u8,
+    #[serde(default)]
+    pub browser_path: String,
+    /// The user asked not to be prompted about the embedded Chromium again.
+    #[serde(default)]
+    pub browser_download_declined: bool,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 fn default_provider_order() -> Vec<u8> {
@@ -116,6 +135,12 @@ impl Default for PersistedState {
             fx_fab_auto_hide: false,
             capsule_auto_hide: false,
             provider_order: default_provider_order(),
+            restore_last: true,
+            close_to_tray: true,
+            pointer_auto_hide: true,
+            browser_mode: 0,
+            browser_path: String::new(),
+            browser_download_declined: false,
         }
     }
 }

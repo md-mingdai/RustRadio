@@ -216,6 +216,13 @@ impl AppCore {
             .unwrap_or(false);
         ui.login_connected_providers = mr_providers::stored_logins();
         ui.login_connected = ui.login_connected_providers.iter().any(|v| *v);
+        // RustRadio settings (restore behaviour + browser backend).
+        ui.restore_last = saved.restore_last;
+        ui.close_to_tray = saved.close_to_tray;
+        ui.pointer_auto_hide = saved.pointer_auto_hide;
+        ui.browser_mode = saved.browser_mode.min(2);
+        ui.browser_path_saved = saved.browser_path.clone();
+        ui.browser_path_input = saved.browser_path.clone();
         // `mineradio-account-provider-order-v1`: restore a valid permutation
         // of the four provider rows, falling back to the default order.
         if saved.provider_order.len() == 4 {
@@ -238,7 +245,7 @@ impl AppCore {
         // Restore the previous session's queue so the next/prev and the
         // panels work immediately; playback resumes (paused, at the saved
         // position) once the shell enters the main stage.
-        let mut queue_provider = saved.queue.clone();
+        let mut queue_provider = if ui.restore_last { saved.queue.clone() } else { Vec::new() };
         let mut ui = ui;
         if !queue_provider.is_empty() {
             ui.queue = queue_provider
@@ -464,6 +471,17 @@ impl AppCore {
             fx_fab_auto_hide: self.ui.fx_fab_auto_hide,
             capsule_auto_hide: self.ui.capsule_auto_hide,
             provider_order: self.ui.login_order.iter().map(|&v| v as u8).collect(),
+            restore_last: self.ui.restore_last,
+            close_to_tray: self.ui.close_to_tray,
+            pointer_auto_hide: self.ui.pointer_auto_hide,
+            browser_mode: self.ui.browser_mode,
+            browser_path: if self.ui.browser_path_saved.is_empty() {
+                self.persisted.browser_path.clone()
+            } else {
+                self.ui.browser_path_saved.clone()
+            },
+            browser_download_declined: self.persisted.browser_download_declined
+                || self.ui.browser_prompt_never,
         }
     }
 
@@ -1298,6 +1316,33 @@ impl AppCore {
                     }
                     }
                 }
+            }
+            // RustRadio settings: per-provider logout and the full session
+            // wipe both reuse the provider's own logout path.
+            if let Some(idx) = self.ui.settings_logout.take() {
+                let source = match idx {
+                    1 => mr_providers::Source::Qq,
+                    2 => mr_providers::Source::Kugou,
+                    3 => mr_providers::Source::Qishui,
+                    _ => mr_providers::Source::Netease,
+                };
+                if let Some(p) = &self.provider {
+                    p.provider_logout(source);
+                }
+                self.ui.toast(format!("已退出 {}", source.tag()));
+            }
+            if self.ui.settings_clear_sessions {
+                self.ui.settings_clear_sessions = false;
+                if let Some(p) = &self.provider {
+                    p.provider_logout(mr_providers::Source::Netease);
+                    p.provider_logout(mr_providers::Source::Qq);
+                    p.provider_logout(mr_providers::Source::Kugou);
+                    p.provider_logout(mr_providers::Source::Qishui);
+                }
+                self.ui.login_connected_providers = [false; 4];
+                self.ui.login_connected = false;
+                self.ui.login_ok = false;
+                self.ui.toast("已清除全部平台会话");
             }
             // Shelf row actions: like / collect / queue-next.
             if let Some((id, liked)) = self.ui.shelf.like_track.take() {
@@ -3115,6 +3160,13 @@ impl EframeApp {
                 || i.smooth_scroll_delta != egui::Vec2::ZERO;
             (moved, i.pointer.hover_pos())
         });
+        if !self.core.ui.pointer_auto_hide {
+            if self.cursor_hidden {
+                self.cursor_hidden = false;
+                ctx.send_viewport_cmd(egui::ViewportCommand::CursorVisible(true));
+            }
+            return;
+        }
         let moved = activity || pos != self.cursor_last;
         self.cursor_last = pos;
         // The original arms the hide timer at init and re-arms it on every
@@ -3144,7 +3196,7 @@ impl eframe::App for EframeApp {
         // process still end up on native Wayland (no DISPLAY), minimise is the
         // only available fallback; the tray's 退出 still quits everywhere.
         if ui.input(|i| i.viewport().close_requested()) {
-            if self.tray.is_some() {
+            if self.tray.is_some() && self.core.ui.close_to_tray {
                 ui.ctx().send_viewport_cmd(egui::ViewportCommand::CancelClose);
                 self.core.persist_now();
                 self.window_visible = false;

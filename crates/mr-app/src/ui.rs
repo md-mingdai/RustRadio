@@ -545,6 +545,35 @@ pub struct UiState {
     pub login_order: [usize; 4],
     /// Wall clock until the `.connecting` breathe ends.
     pub login_connecting_until: f64,
+    // --- RustRadio settings (see `draw_settings_modal`) -------------------
+    pub settings_open: bool,
+    pub settings_tab: usize,
+    pub restore_last: bool,
+    pub close_to_tray: bool,
+    pub pointer_auto_hide: bool,
+    /// Browser backend: 0 system / 1 embedded / 2 custom.
+    pub browser_mode: u8,
+    pub browser_path_input: String,
+    pub browser_path_saved: String,
+    /// Detected system browsers: (name, version, path).
+    pub browser_candidates: Vec<(String, String, String)>,
+    /// 0 idle, 1 probing, 2 done.
+    pub browser_probe_state: u8,
+    pub browser_embedded_ready: bool,
+    pub browser_embedded_version: String,
+    pub browser_embedded_mb: f32,
+    pub browser_downloading: bool,
+    pub browser_download_progress: f32,
+    pub browser_probe_request: bool,
+    pub browser_download_request: bool,
+    pub browser_delete_request: bool,
+    pub browser_clean_profile_request: bool,
+    pub browser_path_save_request: bool,
+    /// Provider index the browser-unavailable dialog is for.
+    pub browser_prompt: Option<usize>,
+    pub browser_prompt_never: bool,
+    pub settings_logout: Option<usize>,
+    pub settings_clear_sessions: bool,
     pub qr_texture: Option<egui::TextureHandle>,
     pub cookie_input: String,
     pub cookie_submit: bool,
@@ -772,6 +801,30 @@ impl UiState {
             login_pending: None,
             login_order: [0, 1, 2, 3],
             login_connecting_until: 0.0,
+            settings_open: false,
+            settings_tab: 0,
+            restore_last: true,
+            close_to_tray: true,
+            pointer_auto_hide: true,
+            browser_mode: 0,
+            browser_path_input: String::new(),
+            browser_path_saved: String::new(),
+            browser_candidates: Vec::new(),
+            browser_probe_state: 0,
+            browser_embedded_ready: false,
+            browser_embedded_version: String::new(),
+            browser_embedded_mb: 0.0,
+            browser_downloading: false,
+            browser_download_progress: 0.0,
+            browser_probe_request: false,
+            browser_download_request: false,
+            browser_delete_request: false,
+            browser_clean_profile_request: false,
+            browser_path_save_request: false,
+            browser_prompt: None,
+            browser_prompt_never: false,
+            settings_logout: None,
+            settings_clear_sessions: false,
             qr_texture: None,
             cookie_input: String::new(),
             cookie_submit: false,
@@ -1222,6 +1275,9 @@ pub fn draw(ui: &mut egui::Ui, s: &mut UiState) {
     draw_custom_lyric_modal(ui, &painter, s, full);
     // Always called: the modal's own animation owns the fade in/out.
     draw_audio_output_modal(ui, &painter, s, full);
+    // RustRadio settings page + the embedded-browser download prompt.
+    draw_settings_modal(ui, &painter, s, full);
+    draw_browser_prompt_modal(ui, &painter, s, full);
 
     tick_pulses(s, &painter);
     draw_thumb(ui, &painter, s, full);
@@ -1369,7 +1425,11 @@ pub fn draw(ui: &mut egui::Ui, s: &mut UiState) {
     }
 
     if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-        if s.guide_step.is_some() {
+        if s.settings_open {
+            s.settings_open = false;
+        } else if s.browser_prompt.is_some() {
+            s.browser_prompt = None;
+        } else if s.guide_step.is_some() {
             // Escape leaves the guide (counts as seen, like 跳过).
             s.guide_step = None;
             s.guide_seen = true;
@@ -2132,13 +2192,15 @@ fn draw_titlebar(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, fu
     let diy = Rect::from_min_size(Pos2::new(min.left() - 84.0, y), Vec2::new(78.0, h));
     let update = Rect::from_min_size(Pos2::new(diy.left() - 36.0, y), Vec2::new(30.0, 30.0));
     let help = Rect::from_min_size(Pos2::new(update.left() - 36.0, y), Vec2::new(30.0, 30.0));
+    // RustRadio's own settings entry (MR has no such page).
+    let gear = Rect::from_min_size(Pos2::new(help.left() - 36.0, y), Vec2::new(30.0, 30.0));
     s.hot_rects.push(Rect::from_min_max(
-        Pos2::new(help.left() - 4.0, top),
+        Pos2::new(gear.left() - 4.0, top),
         Pos2::new(full.right(), top + TITLEBAR_H),
     ));
 
     // Drag region: everything left of the buttons.
-    let drag = Rect::from_min_max(Pos2::new(full.left(), top), Pos2::new(help.left() - 8.0, top + TITLEBAR_H));
+    let drag = Rect::from_min_max(Pos2::new(full.left(), top), Pos2::new(gear.left() - 8.0, top + TITLEBAR_H));
     let drag_resp = interact(ui, drag, "titlebar-drag", Sense::drag());
     if drag_resp.drag_started() {
         ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
@@ -2262,6 +2324,55 @@ fn draw_titlebar(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, fu
     text_c(painter, help.center(), "?", 14.0, help_col);
     if help_resp.clicked() {
         s.guide_step = Some(0);
+    }
+
+    // RustRadio settings gear (left of the help entry).
+    let gear_resp = interact(ui, gear, "settings-gear", Sense::click());
+    let gear_h = hover_amount(ui, &gear_resp);
+    painter.rect_filled(
+        gear.translate(Vec2::new(0.0, -1.0 * gear_h)),
+        corner(10),
+        if gear_h > 0.005 {
+            Color32::from_rgba_unmultiplied(0, 245, 212, (26.0 * gear_h) as u8)
+        } else {
+            Color32::from_rgba_unmultiplied(4, 8, 10, 107)
+        },
+    );
+    painter.rect_stroke(
+        gear.translate(Vec2::new(0.0, -1.0 * gear_h)),
+        corner(10),
+        Stroke::new(
+            1.0,
+            if s.settings_open {
+                Color32::from_rgba_unmultiplied(0, 245, 212, 120)
+            } else {
+                white_a(20)
+            },
+        ),
+        StrokeKind::Inside,
+    );
+    if gear_h > 0.005 {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    let gcol = if s.settings_open {
+        home_accent()
+    } else {
+        white_a((110.0 + 70.0 * gear_h) as u8)
+    };
+    let gc = gear.center();
+    painter.circle_stroke(gc, 6.2, Stroke::new(1.5, gcol));
+    painter.circle_filled(gc, 2.2, gcol);
+    for k in 0..8 {
+        let ang = k as f32 * std::f32::consts::TAU / 8.0;
+        let dir = Vec2::new(ang.cos(), ang.sin());
+        painter.line_segment([gc + dir * 6.8, gc + dir * 9.2], Stroke::new(1.6, gcol));
+    }
+    if gear_resp.clicked() {
+        s.settings_open = !s.settings_open;
+        if s.settings_open {
+            s.browser_probe_request = true;
+            s.browser_probe_state = 1;
+        }
     }
 }
 
@@ -7966,6 +8077,410 @@ fn draw_audio_output_modal(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut U
 /// padding, champagne kicker, 38px version, hero line, update list,
 /// primary "查看更新页面" (44px, radius 13) + 取消, footnote
 /// (`index.css:4696-4920`).
+/// RustRadio's own settings page (independent of the MR compat layer).
+///
+/// Four left-hand tabs: 通用 / 浏览器 / 账号与会话 / 关于. The browser tab
+/// mirrors the detection / embedded-download state the provider worker
+/// reports through `ProviderEvent`s; the request flags below are consumed by
+/// `AppCore` each frame.
+fn draw_settings_modal(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, full: Rect) {
+    let Some((rect, anim)) = modal_shell(
+        ui,
+        painter,
+        full,
+        s.settings_open,
+        "settings-modal-anim",
+        "RustRadio 设置",
+        720.0,
+        520.0,
+    ) else {
+        return;
+    };
+    s.hot_rects.push(rect);
+    if outside_click(ui, full, rect, "settings-modal") {
+        s.settings_open = false;
+    }
+    let p = &painter_alpha(painter, anim);
+    let tabs = ["通用", "浏览器", "账号与会话", "关于"];
+    let tab_w = 132.0;
+    let tab_h = 34.0;
+    for (i, label) in tabs.iter().enumerate() {
+        let r = Rect::from_min_size(
+            Pos2::new(rect.left() + 20.0, rect.top() + 72.0 + i as f32 * 40.0),
+            Vec2::new(tab_w, tab_h),
+        );
+        let resp = interact(ui, r, &format!("settings-tab-{i}"), Sense::click());
+        let sel = s.settings_tab == i;
+        if sel {
+            p.rect_filled(r, corner(9), Color32::from_rgba_unmultiplied(244, 210, 138, 24));
+            p.rect_stroke(
+                r,
+                corner(9),
+                Stroke::new(1.0, Color32::from_rgba_unmultiplied(244, 210, 138, 66)),
+                StrokeKind::Inside,
+            );
+            p.rect_filled(
+                Rect::from_min_size(
+                    Pos2::new(r.left() - 1.0, r.top() + 8.0),
+                    Vec2::new(2.0, r.height() - 16.0),
+                ),
+                corner(1),
+                champagne(),
+            );
+        } else if resp.hovered() {
+            p.rect_filled(r, corner(9), white_a(10));
+        }
+        text_l(
+            p,
+            Pos2::new(r.left() + 16.0, r.center().y),
+            *label,
+            12.5,
+            if sel { ink() } else { muted() },
+        );
+        if resp.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        if resp.clicked() {
+            s.settings_tab = i;
+        }
+    }
+    // Divider between the tab column and the content.
+    p.line_segment(
+        [
+            Pos2::new(rect.left() + 164.0, rect.top() + 64.0),
+            Pos2::new(rect.left() + 164.0, rect.bottom() - 20.0),
+        ],
+        Stroke::new(1.0, white_a(12)),
+    );
+    let cx = rect.left() + 178.0;
+    let cw = rect.right() - 24.0 - cx;
+    let top = rect.top() + 72.0;
+
+    match s.settings_tab {
+        0 => {
+            let mut y = top;
+            let rows: [(&str, &str); 3] = [
+                ("恢复上次播放", "启动时回到上次的队列与播放进度"),
+                ("关闭到托盘", "点击关闭时隐藏窗口，托盘菜单可退出"),
+                ("指针自动隐藏", "指针静止 2.5 秒后自动隐藏"),
+            ];
+            let vals = [s.restore_last, s.close_to_tray, s.pointer_auto_hide];
+            for (i, (label, desc)) in rows.iter().enumerate() {
+                let r = Rect::from_min_size(Pos2::new(cx, y), Vec2::new(cw, 44.0));
+                if settings_toggle(ui, p, r, label, desc, vals[i], &format!("settings-toggle-{i}")) {
+                    match i {
+                        0 => s.restore_last = !s.restore_last,
+                        1 => s.close_to_tray = !s.close_to_tray,
+                        _ => s.pointer_auto_hide = !s.pointer_auto_hide,
+                    }
+                }
+                y += 52.0;
+            }
+            text_l(p, Pos2::new(cx, y + 6.0), "界面语言", 12.5, ink());
+            text_l(p, Pos2::new(cx, y + 24.0), "简体中文（跟随系统，暂不可切换）", 9.5, muted());
+            let check = Rect::from_min_size(Pos2::new(cx, y + 44.0), Vec2::new(110.0, 30.0));
+            if modal_button(ui, p, check, "检查更新", "settings-check-update", false) {
+                s.update_check_request = true;
+                s.update_checking = true;
+                s.toast("正在检查更新…");
+            }
+            text_l(
+                p,
+                Pos2::new(cx + 122.0, y + 59.0),
+                format!("RustRadio v{}", env!("CARGO_PKG_VERSION")),
+                10.0,
+                muted(),
+            );
+        }
+        1 => {
+            // Detection list.
+            text_l(p, Pos2::new(cx, top + 5.0), "系统 Chromium 内核", 12.5, ink());
+            let probe_text = match s.browser_probe_state {
+                1 => "检测中…".to_string(),
+                2 if s.browser_candidates.is_empty() => "未检测到可用浏览器".to_string(),
+                2 => format!("已找到 {} 个浏览器", s.browser_candidates.len()),
+                _ => "点击“重新检测”开始扫描".to_string(),
+            };
+            text_l(p, Pos2::new(cx, top + 24.0), &probe_text, 9.5, muted());
+            let list = Rect::from_min_size(Pos2::new(cx, top + 38.0), Vec2::new(cw, 54.0));
+            p.rect_filled(list, corner(8), white_a(6));
+            p.rect_stroke(list, corner(8), Stroke::new(1.0, white_a(16)), StrokeKind::Inside);
+            if s.browser_candidates.is_empty() {
+                text_l(p, Pos2::new(cx + 10.0, list.center().y), "—", 10.5, muted());
+            } else {
+                for (i, (name, version, _path)) in
+                    s.browser_candidates.iter().take(2).enumerate()
+                {
+                    text_l(
+                        p,
+                        Pos2::new(cx + 10.0, list.top() + 16.0 + i as f32 * 18.0),
+                        format!("{name} · {version}"),
+                        10.5,
+                        ink(),
+                    );
+                }
+            }
+            // Backend picker.
+            let seg_y = top + 100.0;
+            text_l(p, Pos2::new(cx, seg_y), "登录浏览器", 12.5, ink());
+            let opts = ["系统浏览器", "内嵌 Chromium", "自定义路径"];
+            let seg_w = (cw - 16.0) / 3.0;
+            for (i, opt) in opts.iter().enumerate() {
+                let r = Rect::from_min_size(
+                    Pos2::new(cx + i as f32 * (seg_w + 8.0), seg_y + 14.0),
+                    Vec2::new(seg_w, 30.0),
+                );
+                let sel = s.browser_mode as usize == i;
+                let resp = interact(ui, r, &format!("settings-browser-mode-{i}"), Sense::click());
+                p.rect_filled(
+                    r,
+                    corner(8),
+                    if sel {
+                        Color32::from_rgba_unmultiplied(0, 245, 212, 26)
+                    } else {
+                        white_a(8)
+                    },
+                );
+                p.rect_stroke(
+                    r,
+                    corner(8),
+                    Stroke::new(
+                        1.0,
+                        if sel {
+                            Color32::from_rgba_unmultiplied(0, 245, 212, 90)
+                        } else {
+                            white_a(18)
+                        },
+                    ),
+                    StrokeKind::Inside,
+                );
+                text_c(p, r.center(), *opt, 10.5, if sel { ink() } else { muted() });
+                if resp.hovered() {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                }
+                if resp.clicked() {
+                    s.browser_mode = i as u8;
+                }
+            }
+            // Embedded Chromium package state.
+            let emb_y = seg_y + 56.0;
+            let status = if s.browser_downloading {
+                format!("下载中 {:.0}%", s.browser_download_progress * 100.0)
+            } else if s.browser_embedded_ready {
+                format!("已就绪 · {} · {:.0} MB", s.browser_embedded_version, s.browser_embedded_mb)
+            } else {
+                "未下载（仅当系统无 Chromium 时用于扫码登录）".to_string()
+            };
+            text_l(p, Pos2::new(cx, emb_y), "内嵌 Chromium", 12.5, ink());
+            text_l(p, Pos2::new(cx, emb_y + 18.0), &status, 9.5, muted());
+            let dl = Rect::from_min_size(Pos2::new(cx + cw - 190.0, emb_y - 2.0), Vec2::new(88.0, 28.0));
+            let del = Rect::from_min_size(Pos2::new(cx + cw - 96.0, emb_y - 2.0), Vec2::new(88.0, 28.0));
+            if !s.browser_downloading {
+                if modal_button(ui, p, dl, if s.browser_embedded_ready { "重新下载" } else { "下载" }, "settings-browser-download", false) {
+                    s.browser_download_request = true;
+                    s.browser_downloading = true;
+                    s.browser_download_progress = 0.0;
+                }
+            }
+            if s.browser_embedded_ready
+                && modal_button(ui, p, del, "删除", "settings-browser-delete", false)
+            {
+                s.browser_delete_request = true;
+            }
+            // Custom executable path.
+            let path_y = emb_y + 44.0;
+            text_l(p, Pos2::new(cx, path_y), "自定义可执行文件", 12.5, ink());
+            let input = Rect::from_min_size(Pos2::new(cx, path_y + 12.0), Vec2::new(cw - 92.0, 30.0));
+            p.rect_filled(input, corner(8), white_a(10));
+            p.rect_stroke(input, corner(8), Stroke::new(1.0, white_a(24)), StrokeKind::Inside);
+            let edit = egui::TextEdit::singleline(&mut s.browser_path_input)
+                .frame(egui::Frame::default().fill(Color32::TRANSPARENT).inner_margin(egui::Margin::symmetric(9, 5)))
+                .hint_text("例如 /usr/bin/chromium 或 C:\\Program Files\\Google\\Chrome\\chrome.exe")
+                .text_color(ink())
+                .font(FontId::proportional(11.0))
+                .desired_width(input.width() - 18.0);
+            ui.put(input.shrink2(Vec2::new(5.0, 3.0)), edit);
+            let save = Rect::from_min_size(Pos2::new(input.right() + 8.0, input.top()), Vec2::new(84.0, 30.0));
+            if modal_button(ui, p, save, "保存", "settings-browser-save", false) {
+                s.browser_path_save_request = true;
+                s.browser_path_saved = s.browser_path_input.clone();
+                s.browser_mode = 2;
+                s.toast("已保存自定义浏览器路径");
+            }
+            // Footer actions.
+            let fy = rect.bottom() - 44.0;
+            let rd = Rect::from_min_size(Pos2::new(cx, fy), Vec2::new(104.0, 30.0));
+            let cl = Rect::from_min_size(Pos2::new(cx + 112.0, fy), Vec2::new(150.0, 30.0));
+            if modal_button(ui, p, rd, "重新检测", "settings-browser-probe", false) {
+                s.browser_probe_request = true;
+                s.browser_probe_state = 1;
+            }
+            if modal_button(ui, p, cl, "清除登录浏览器数据", "settings-browser-clean", false) {
+                s.browser_clean_profile_request = true;
+                s.toast("已请求清除登录浏览器配置");
+            }
+        }
+        2 => {
+            let names = ["网易云音乐", "QQ 音乐", "酷狗音乐", "汽水音乐"];
+            let mut y = top;
+            for (i, name) in names.iter().enumerate() {
+                let r = Rect::from_min_size(Pos2::new(cx, y), Vec2::new(cw, 40.0));
+                p.rect_filled(r, corner(8), white_a(5));
+                let connected = s.login_connected_providers[i];
+                text_l(p, Pos2::new(cx + 12.0, r.center().y), *name, 12.0, ink());
+                text_l(
+                    p,
+                    Pos2::new(cx + 120.0, r.center().y),
+                    if connected { "已登录" } else { "未登录" },
+                    10.0,
+                    if connected { Color32::from_rgb(122, 215, 194) } else { muted() },
+                );
+                let out = Rect::from_min_size(Pos2::new(r.right() - 82.0, r.center().y - 14.0), Vec2::new(72.0, 28.0));
+                if connected && modal_button(ui, p, out, "退出", &format!("settings-logout-{i}"), false) {
+                    s.settings_logout = Some(i);
+                }
+                y += 48.0;
+            }
+            text_l(
+                p,
+                Pos2::new(cx, y + 2.0),
+                "会话保存在本机配置目录，登录后音源解析全部走 Cookie HTTP。",
+                9.5,
+                muted(),
+            );
+            let clear = Rect::from_min_size(Pos2::new(cx, rect.bottom() - 44.0), Vec2::new(132.0, 30.0));
+            if modal_button(ui, p, clear, "清除全部会话", "settings-clear-sessions", false) {
+                s.settings_clear_sessions = true;
+            }
+        }
+        _ => {
+            let lines = [
+                format!("RustRadio v{} · Rust + egui + wgpu 复刻 Mineradio 2.2.0", env!("CARGO_PKG_VERSION")),
+                "内嵌 Chromium 仅用于打开各平台的官方登录页并以 --no-sandbox 启动，".to_string(),
+                "登录完成后立即关闭浏览器；播放与解析始终使用捕获的会话 Cookie。".to_string(),
+                "开源许可：RustRadio（MIT）· Mineradio（原项目许可见其仓库）".to_string(),
+            ];
+            for (i, line) in lines.iter().enumerate() {
+                text_l(p, Pos2::new(cx, top + 8.0 + i as f32 * 26.0), line, 10.5, if i == 0 { ink() } else { muted() });
+            }
+        }
+    }
+}
+
+/// Confirmation shown when a provider needs the embedded Chromium because no
+/// system browser was found (`BrowserLoginUnavailable`).
+fn draw_browser_prompt_modal(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, full: Rect) {
+    let open = s.browser_prompt.is_some();
+    let Some((rect, anim)) = modal_shell(
+        ui,
+        painter,
+        full,
+        open,
+        "browser-prompt-anim",
+        "需要 Chromium 才能扫码登录",
+        430.0,
+        224.0,
+    ) else {
+        return;
+    };
+    s.hot_rects.push(rect);
+    let p = &painter_alpha(painter, anim);
+    text_l(
+        p,
+        Pos2::new(rect.left() + 28.0, rect.top() + 86.0),
+        "未检测到系统 Chromium 内核浏览器。",
+        12.0,
+        ink(),
+    );
+    text_l(
+        p,
+        Pos2::new(rect.left() + 28.0, rect.top() + 108.0),
+        "下载内嵌 Chromium 后即可打开官方登录页完成扫码；",
+        10.0,
+        muted(),
+    );
+    text_l(
+        p,
+        Pos2::new(rect.left() + 28.0, rect.top() + 124.0),
+        "也可以继续使用 Cookie 导入方式登录。",
+        10.0,
+        muted(),
+    );
+    let by = rect.bottom() - 48.0;
+    let never = Rect::from_min_size(Pos2::new(rect.left() + 24.0, by), Vec2::new(104.0, 32.0));
+    let cookie = Rect::from_min_size(Pos2::new(rect.center().x - 24.0, by), Vec2::new(110.0, 32.0));
+    let dl = Rect::from_min_size(Pos2::new(rect.right() - 24.0 - 118.0, by), Vec2::new(118.0, 32.0));
+    if modal_button(ui, p, never, "不再提示", "browser-prompt-never", false) {
+        s.browser_prompt_never = true;
+        s.browser_prompt = None;
+    }
+    if modal_button(ui, p, cookie, "用 Cookie 导入", "browser-prompt-cookie", false) {
+        s.login_open = true;
+        s.login_drawer_open = true;
+        s.login_mode = 1;
+        s.browser_prompt = None;
+    }
+    if modal_button(ui, p, dl, "下载 Chromium", "browser-prompt-download", true) {
+        s.browser_download_request = true;
+        s.browser_downloading = true;
+        s.settings_open = true;
+        s.settings_tab = 1;
+        s.browser_prompt = None;
+    }
+}
+
+/// One settings toggle row (label + description + switch).
+fn settings_toggle(
+    ui: &mut egui::Ui,
+    p: &egui::Painter,
+    rect: Rect,
+    label: &str,
+    desc: &str,
+    on: bool,
+    id: &str,
+) -> bool {
+    let resp = interact(ui, rect, id, Sense::click());
+    let h = hover_amount(ui, &resp);
+    if h > 0.005 {
+        p.rect_filled(rect, corner(10), white_a((8.0 * h) as u8));
+    }
+    text_l(p, Pos2::new(rect.left() + 12.0, rect.center().y - 7.0), label, 12.0, ink());
+    text_l(p, Pos2::new(rect.left() + 12.0, rect.center().y + 9.0), desc, 9.0, muted());
+    let track = Rect::from_center_size(Pos2::new(rect.right() - 30.0, rect.center().y), Vec2::new(40.0, 22.0));
+    p.rect_filled(
+        track,
+        corner(11),
+        if on {
+            Color32::from_rgba_unmultiplied(0, 245, 212, 58)
+        } else {
+            white_a(14)
+        },
+    );
+    p.rect_stroke(
+        track,
+        corner(11),
+        Stroke::new(
+            1.0,
+            if on {
+                Color32::from_rgba_unmultiplied(0, 245, 212, 120)
+            } else {
+                white_a(26)
+            },
+        ),
+        StrokeKind::Inside,
+    );
+    let knob_x = if on { track.right() - 11.0 } else { track.left() + 11.0 };
+    p.circle_filled(
+        Pos2::new(knob_x, track.center().y),
+        7.5,
+        if on { Color32::from_rgb(220, 255, 248) } else { white_a(120) },
+    );
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    resp.clicked()
+}
+
 fn draw_update_modal(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiState, full: Rect) {
     let anim = ui.ctx().animate_bool_with_time_and_easing(
         egui::Id::new(("mineradio", "update-modal-anim")),
