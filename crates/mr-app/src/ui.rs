@@ -8335,15 +8335,31 @@ fn draw_settings_modal(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiSta
         }
         2 => {
             let names = ["网易云音乐", "QQ 音乐", "酷狗音乐", "汽水音乐"];
+            let sources = [
+                mr_providers::Source::Netease,
+                mr_providers::Source::Qq,
+                mr_providers::Source::Kugou,
+                mr_providers::Source::Qishui,
+            ];
             let mut y = top;
             for (i, name) in names.iter().enumerate() {
-                let r = Rect::from_min_size(Pos2::new(cx, y), Vec2::new(cw, 40.0));
+                let r = Rect::from_min_size(Pos2::new(cx, y), Vec2::new(cw, 46.0));
                 p.rect_filled(r, corner(8), white_a(5));
                 let connected = s.login_connected_providers[i];
-                text_l(p, Pos2::new(cx + 12.0, r.center().y), *name, 12.0, ink());
+                text_l(p, Pos2::new(cx + 12.0, r.top() + 17.0), *name, 12.0, ink());
+                if let Some(path) = mr_providers::accounts::provider_cookie_path(sources[i]) {
+                    let shown = path.display().to_string();
+                    text_l(
+                        p,
+                        Pos2::new(cx + 12.0, r.top() + 34.0),
+                        truncate(&shown, cw - 140.0, 8.5),
+                        8.5,
+                        muted(),
+                    );
+                }
                 text_l(
                     p,
-                    Pos2::new(cx + 120.0, r.center().y),
+                    Pos2::new(cx + cw - 160.0, r.center().y),
                     if connected { "已登录" } else { "未登录" },
                     10.0,
                     if connected { Color32::from_rgb(122, 215, 194) } else { muted() },
@@ -8352,7 +8368,7 @@ fn draw_settings_modal(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut UiSta
                 if connected && modal_button(ui, p, out, "退出", &format!("settings-logout-{i}"), false) {
                     s.settings_logout = Some(i);
                 }
-                y += 48.0;
+                y += 52.0;
             }
             text_l(
                 p,

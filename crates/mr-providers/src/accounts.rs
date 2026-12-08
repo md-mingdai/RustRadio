@@ -178,6 +178,11 @@ fn qq_login_key(map: &std::collections::BTreeMap<String, String>) -> Option<&str
     )
 }
 
+/// On-disk cookie file for one platform (settings page display).
+pub fn provider_cookie_path(source: Source) -> Option<PathBuf> {
+    crate::config_dir().map(|dir| dir.join(provider_file(source)))
+}
+
 /// `server.js:1059-1062`: the playback ticket keys.
 fn qq_playback_key(map: &std::collections::BTreeMap<String, String>) -> Option<&str> {
     get(map, &["qm_keyst", "qqmusic_key", "music_key", "wxskey"])
