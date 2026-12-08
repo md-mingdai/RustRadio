@@ -55,6 +55,9 @@ pub struct ShelfQuad {
     pub opacity: f32,
     /// Painter's order (original renderOrder; higher draws on top).
     pub order: f32,
+    /// Colour scalar (`material.color.setScalar`): the detail view dims the
+    /// cards to 0.42 / 0.25 (`01-manager-core.js:494-504`).
+    pub dim: f32,
     /// The quad lives in the detail group's local space
     /// (`03-content-list-manager.js`: panel at (-0.02, 0, 0.20), rows on a
     /// 0.42 step inside the tilted group).
@@ -855,7 +858,8 @@ impl ShelfStage {
                 model: (view_proj
                     * quad_model(frame.rot, frame.detail_group.as_ref(), quad))
                 .to_cols_array_2d(),
-                tint: [1.0, 1.0, 1.0, (quad.opacity * frame.visible).clamp(0.0, 1.0)],
+                let dim = quad.dim.clamp(0.0, 1.0);
+                tint: [dim, dim, dim, (quad.opacity * frame.visible).clamp(0.0, 1.0)],
             };
             let start = slot * QUAD_SLOT;
             bytes[start..start + std::mem::size_of::<QuadUniform>()]

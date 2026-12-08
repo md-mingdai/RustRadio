@@ -644,6 +644,11 @@ pub fn draw(ui: &mut egui::Ui, painter: &egui::Painter, s: &mut ShelfState, full
             rot: pose.rot,
             opacity: pose.opacity,
             order: pose.order,
+            dim: if detail_open {
+                if center { 0.42 } else { 0.25 }
+            } else {
+                1.0
+            },
             in_detail: false,
         });
     }
@@ -987,20 +992,20 @@ fn build_card_texture(
     // 5: selected glow — `shadowBlur 18` + 2.2px accent stroke approximated
     // with stacked strokes.
     if center {
-        for i in 0..7 {
-            let t = i as f32 / 6.0;
-            let grow = 2.0 + 9.0 * t;
+        for i in 0..5 {
+            let t = i as f32 / 4.0;
+            let grow = 1.5 + 6.0 * t;
             c.stroke_round_rect(
                 20.0 - grow,
                 20.0 - grow,
                 700.0 + grow,
                 340.0 + grow,
                 30.0 + grow,
-                2.0 + grow * 0.5,
-                [1.0, 1.0, 1.0, 0.10 * (1.0 - t)],
+                1.6 + grow * 0.45,
+                [1.0, 1.0, 1.0, 0.055 * (1.0 - t)],
             );
         }
-        c.stroke_round_rect(20.0, 20.0, 700.0, 340.0, 30.0, 2.2, [1.0, 1.0, 1.0, 0.72]);
+        c.stroke_round_rect(20.0, 20.0, 700.0, 340.0, 30.0, 2.2, [1.0, 1.0, 1.0, 0.55]);
     }
     // 6: square cover block, 24..340 × 22..338.
     let (cvx0, cvy0, cvx1, cvy1) = (24.0, 22.0, 340.0, 338.0);
@@ -1521,6 +1526,7 @@ fn build_detail(
         rot: [0.0, 0.0, 0.0],
         opacity: panel_a,
         order: 232.0,
+        dim: 1.0,
         in_detail: true,
     });
     // Sweep strip (rebuilt every frame; 756×4 is cheap).
@@ -1534,6 +1540,7 @@ fn build_detail(
         rot: [0.0, 0.0, 0.0],
         opacity: da * vis,
         order: 233.0,
+        dim: 1.0,
         in_detail: true,
     });
     let panel_poly = if let Some(vp) = vp {
@@ -1614,6 +1621,7 @@ fn build_detail(
             rot,
             opacity,
             order: 240.0 + (6.0 - absd.min(6.0)) * 14.0,
+            dim: 1.0,
             in_detail: true,
         });
     }

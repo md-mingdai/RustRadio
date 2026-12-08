@@ -608,32 +608,15 @@ impl AppCore {
         self.scheduled_pulse = 0.0;
         let tx = self.beat_map_tx.clone();
         let key = track.id.clone();
-        let title = track.title.clone();
-        let artist = track.artist.clone();
-        // DJ maps are used when the cuefield DJ analyzer is active; the
-        // shared UiState carries no DJ flag yet, so the MR profile is default.
-        let dj = false;
+        let track = track.clone();
         std::thread::Builder::new()
             .name("mr-beat-analysis".to_string())
             .spawn(move || {
-                let Ok((samples, rate)) = mr_audio::decode_bytes((*bytes).clone()) else {
-                    return;
-                };
-                let frames = samples.len() / 2;
-                if frames == 0 {
-                    return;
+                // Reuse the cuefield cache path (decode + profile + the
+                // `<config>/beatmaps/<label>-<sha1>.json` cache).
+                if let Ok(map) = crate::cuefield::analyze_with_cache(&track, &bytes) {
+                    let _ = tx.send((key, map));
                 }
-                let mut mono = Vec::with_capacity(frames);
-                for i in 0..frames {
-                    mono.push((samples[2 * i] + samples[2 * i + 1]) * 0.5);
-                }
-                let map = if dj {
-                    mr_audio::dj_map::analyze_dj(&mono, rate)
-                } else {
-                    let profile = mr_audio::beatmap::AnalysisProfile::detect(&title, &artist);
-                    mr_audio::beatmap::analyze(&mono, rate, profile)
-                };
-                let _ = tx.send((key, map));
             })
             .ok();
     }

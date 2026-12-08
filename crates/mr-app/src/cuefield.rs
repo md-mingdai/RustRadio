@@ -157,7 +157,7 @@ fn beat_cache_path(track: &mr_providers::Track) -> Option<std::path::PathBuf> {
 
 /// Decodes + analyzes a side's bytes, reusing the cached map when the file
 /// already has one.
-fn analyze_with_cache(
+pub(crate) fn analyze_with_cache(
     track: &mr_providers::Track,
     bytes: &Arc<Vec<u8>>,
 ) -> Result<mr_audio::beatmap::BeatMap, String> {
