@@ -609,7 +609,7 @@ pub fn project_quad(
 }
 
 impl ShelfStage {
-    pub fn new(device: &wgpu::Device, _target_format: wgpu::TextureFormat) -> Self {
+    pub fn new(device: &wgpu::Device, _target_format: wgpu::TextureFormat, samples: u32) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("mr.shelf"),
             source: wgpu::ShaderSource::Wgsl(include_str!("shelf.wgsl").into()),
@@ -713,7 +713,7 @@ impl ShelfStage {
             },
             depth_stencil: depth,
             multisample: wgpu::MultisampleState {
-                count: crate::SCENE_SAMPLES,
+                count: samples,
                 ..Default::default()
             },
             multiview_mask: None,

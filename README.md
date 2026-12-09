@@ -45,6 +45,15 @@ web player in a headful Chromium window (the reference's embedded bdms security 
 closed source); the captured cookie + page UA drive subsequent HTTP playback. The full
 roadmap is in the plan file.
 
+## Troubleshooting
+
+- `wgpu error: Out of Memory` at launch: the scene renders into 4× MSAA HDR
+  attachments. The renderer now caps the offscreen resolution at ~3.7 MP
+  (`RUST_RADIO_SCENE_MAX_PIXELS`, default `3686400`) and automatically retries
+  at a smaller size when the driver reports OutOfMemory. For very small GPUs
+  also lower the multisampling: `RUST_RADIO_SCENE_MSAA=2` (or `1`).
+  Example: `RUST_RADIO_SCENE_MSAA=2 RUST_RADIO_SCENE_MAX_PIXELS=1500000 ./mineradio`.
+
 ## Build
 
 There is no local toolchain requirement. Everything is built in GitHub Actions:

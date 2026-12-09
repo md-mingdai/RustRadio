@@ -35,6 +35,18 @@ pub const SCENE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 /// the aliased half of the UI.
 pub(crate) const SCENE_SAMPLES: u32 = 4;
 
+/// Runtime MSAA sample count for the scene pass. Defaults to 4×; the
+/// `RUST_RADIO_SCENE_MSAA=1|2|4` override lets low-VRAM machines trade the
+/// 4× HDR multisample targets for memory (the failure this guards against is
+/// wgpu "Out of Memory" while allocating the scene attachments).
+pub fn scene_samples() -> u32 {
+    std::env::var("RUST_RADIO_SCENE_MSAA")
+        .ok()
+        .and_then(|v| v.trim().parse::<u32>().ok())
+        .filter(|n| matches!(n, 1 | 2 | 4))
+        .unwrap_or(SCENE_SAMPLES)
+}
+
 const GLASS_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 /// Max glass panels per frame, and the uniform slot stride (wgpu's minimum
 /// dynamic-offset alignment is 256). Each slot holds one `GlassUniform`.
@@ -389,6 +401,13 @@ pub struct SceneResources {
     cover_rev: u64,
     last_cover: Vec<u8>,
 
+    /// MSAA count chosen at startup (`RUST_RADIO_SCENE_MSAA`).
+    pub(crate) samples: u32,
+    /// Full surface size (physical pixels) and the scene target scale when the
+    /// pixel budget caps the offscreen resolution.
+    surface: [u32; 2],
+    pub(crate) scene_scale: f32,
+
     /// 3D lyric stage, fed through `SceneFrame::lyrics`.
     pub(crate) lyric_stage: lyrics::LyricStage,
     pub(crate) shelf_stage: shelf::ShelfStage,
@@ -441,6 +460,7 @@ pub fn install_in_render_state(rs: &RenderState) {
 
 impl SceneResources {
     fn new(device: &wgpu::Device, queue: &wgpu::Queue, target_format: wgpu::TextureFormat) -> Self {
+        let samples = scene_samples();
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("mr.linear.clamp"),
             mag_filter: wgpu::FilterMode::Linear,
@@ -508,8 +528,9 @@ impl SceneResources {
             cache: None,
         });
 
-        let (scene_tex, scene_view, scene_msaa_view) = create_scene_target(device, 16, 16);
-        let (depth_tex, depth_view) = create_depth_target(device, 16, 16);
+        let (scene_tex, scene_view, scene_msaa_view) =
+            create_scene_target(device, 16, 16, samples);
+        let (depth_tex, depth_view) = create_depth_target(device, 16, 16, samples);
         let blit_uniform = create_uniform_buffer(
             device,
             "mr.blit.uniform",
@@ -539,7 +560,7 @@ impl SceneResources {
             primitive: wgpu::PrimitiveState::default(),
             depth_stencil: None,
             multisample: wgpu::MultisampleState {
-                count: SCENE_SAMPLES,
+                count: samples,
                 ..Default::default()
             },
             multiview_mask: None,
@@ -583,7 +604,7 @@ impl SceneResources {
             primitive: wgpu::PrimitiveState::default(),
             depth_stencil: Some(always_depth()),
             multisample: wgpu::MultisampleState {
-                count: SCENE_SAMPLES,
+                count: samples,
                 ..Default::default()
             },
             multiview_mask: None,
@@ -684,7 +705,7 @@ impl SceneResources {
             primitive: wgpu::PrimitiveState::default(),
             depth_stencil: Some(always_depth()),
             multisample: wgpu::MultisampleState {
-                count: SCENE_SAMPLES,
+                count: samples,
                 ..Default::default()
             },
             multiview_mask: None,
@@ -770,7 +791,7 @@ impl SceneResources {
                 bias: wgpu::DepthBiasState::default(),
             }),
             multisample: wgpu::MultisampleState {
-                count: SCENE_SAMPLES,
+                count: samples,
                 ..Default::default()
             },
             multiview_mask: None,
@@ -956,7 +977,7 @@ impl SceneResources {
             primitive: wgpu::PrimitiveState::default(),
             depth_stencil: None,
             multisample: wgpu::MultisampleState {
-                count: SCENE_SAMPLES,
+                count: samples,
                 ..Default::default()
             },
             multiview_mask: None,
@@ -990,6 +1011,9 @@ impl SceneResources {
             blit_pipeline,
             blit_bg,
             window_radius: 0.0,
+            samples,
+            surface: [0, 0],
+            scene_scale: 1.0,
             blit_uniform,
             splash_pipeline,
             splash_bg,
@@ -1018,8 +1042,8 @@ impl SceneResources {
             dot_view,
             cover_rev: 0,
             last_cover: vec![0u8; (COVER_SIZE * COVER_SIZE * 4) as usize],
-            lyric_stage: lyrics::LyricStage::new(device, target_format),
-            shelf_stage: shelf::ShelfStage::new(device, target_format),
+            lyric_stage: lyrics::LyricStage::new(device, target_format, samples),
+            shelf_stage: shelf::ShelfStage::new(device, target_format, samples),
             glass_a_tex,
             glass_a_view,
             glass_b_tex,
@@ -1039,18 +1063,79 @@ impl SceneResources {
     }
 
     fn ensure_size(&mut self, device: &wgpu::Device, width: u32, height: u32) {
-        let size = [width.max(1), height.max(1)];
-        if self.size == size {
+        let surface = [width.max(1), height.max(1)];
+        if self.surface == surface {
             return;
         }
-        let (tex, view, msaa_view) = create_scene_target(device, size[0], size[1]);
+        // Pixel budget: the 4× HDR scene attachments are the app's largest
+        // GPU allocations. Cap the offscreen resolution on huge displays and
+        // retry smaller when the driver reports Out of Memory instead of
+        // letting wgpu's default error handler panic the process.
+        let max_pixels: u64 = std::env::var("RUST_RADIO_SCENE_MAX_PIXELS")
+            .ok()
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .filter(|v| *v >= 200_000)
+            .unwrap_or(3_686_400);
+        let pixels = surface[0] as u64 * surface[1] as u64;
+        let mut scale = if pixels > max_pixels {
+            (max_pixels as f64 / pixels as f64).sqrt()
+        } else {
+            1.0
+        };
+        let scaled = |scale: f64| -> [u32; 2] {
+            [
+                ((surface[0] as f64 * scale).round() as u32).max(1),
+                ((surface[1] as f64 * scale).round() as u32).max(1),
+            ]
+        };
+        let mut size = scaled(scale);
+        let mut allocated = None;
+        for attempt in 0..4 {
+            device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+            let target = create_scene_target(device, size[0], size[1], self.samples);
+            let depth = create_depth_target(device, size[0], size[1], self.samples);
+            let scope = device.pop_error_scope();
+            let _ = device.poll(wgpu::PollType::wait_indefinitely());
+            let error = pollster::block_on(scope);
+            if error.is_none() {
+                allocated = Some((target, depth));
+                break;
+            }
+            tracing::warn!(
+                ?error,
+                attempt,
+                width = size[0],
+                height = size[1],
+                "scene target allocation failed; shrinking"
+            );
+            scale *= 0.66;
+            size = scaled(scale);
+        }
+        let ((tex, view, msaa_view), (dtex, dview)) = if let Some(v) = allocated {
+            v
+        } else {
+            // Absolute last resort: keep the shell usable at a tiny target.
+            scale = 320.0 / surface[0] as f64;
+            size = scaled(scale);
+            let target = create_scene_target(device, size[0], size[1], self.samples);
+            let depth = create_depth_target(device, size[0], size[1], self.samples);
+            (target, depth)
+        };
+        tracing::info!(
+            surface = ?surface,
+            target = ?size,
+            scale,
+            samples = self.samples,
+            "scene target sized"
+        );
         self.scene_tex = tex;
         self.scene_view = view;
         self.scene_msaa_view = msaa_view;
-        let (dtex, dview) = create_depth_target(device, size[0], size[1]);
         self.depth_tex = dtex;
         self.depth_view = dview;
         self.size = size;
+        self.surface = surface;
+        self.scene_scale = (size[0] as f32 / surface[0] as f32).clamp(0.01, 1.0);
         self.blit_bg = make_blit_bg(
             device,
             &self.blit_bgl,
@@ -1120,8 +1205,11 @@ impl CallbackTrait for SceneCallback {
             .expect("mr_scene::install not called");
         res.ensure_size(device, screen.size_in_pixels[0], screen.size_in_pixels[1]);
         // Window corner mask: the radius arrives in logical points.
-        let scale = screen.pixels_per_point;
-        res.window_radius = (self.frame.window_radius * scale).max(0.0);
+        let px_per_point = screen.pixels_per_point;
+        // Glass rects are logical points → scene-target pixels (the offscreen
+        // target may be capped below the surface resolution).
+        let scale = px_per_point * res.scene_scale;
+        res.window_radius = (self.frame.window_radius * px_per_point).max(0.0);
         queue.write_buffer(
             &res.blit_uniform,
             0,
@@ -1571,6 +1659,7 @@ fn create_scene_target(
     device: &wgpu::Device,
     width: u32,
     height: u32,
+    samples: u32,
 ) -> (wgpu::Texture, wgpu::TextureView, wgpu::TextureView) {
     let tex = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("mr.scene.hdr"),
@@ -1597,7 +1686,7 @@ fn create_scene_target(
             depth_or_array_layers: 1,
         },
         mip_level_count: 1,
-        sample_count: SCENE_SAMPLES,
+        sample_count: samples,
         dimension: wgpu::TextureDimension::D2,
         format: SCENE_FORMAT,
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
@@ -1607,7 +1696,12 @@ fn create_scene_target(
     (tex, view, msaa_view)
 }
 
-fn create_depth_target(device: &wgpu::Device, width: u32, height: u32) -> (wgpu::Texture, wgpu::TextureView) {
+fn create_depth_target(
+    device: &wgpu::Device,
+    width: u32,
+    height: u32,
+    samples: u32,
+) -> (wgpu::Texture, wgpu::TextureView) {
     let tex = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("mr.scene.depth"),
         size: wgpu::Extent3d {
@@ -1616,7 +1710,7 @@ fn create_depth_target(device: &wgpu::Device, width: u32, height: u32) -> (wgpu:
             depth_or_array_layers: 1,
         },
         mip_level_count: 1,
-        sample_count: SCENE_SAMPLES,
+        sample_count: samples,
         dimension: wgpu::TextureDimension::D2,
         format: DEPTH_FORMAT,
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT,

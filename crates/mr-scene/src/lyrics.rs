@@ -234,7 +234,7 @@ pub struct LyricStage {
 }
 
 impl LyricStage {
-    pub fn new(device: &wgpu::Device, _target_format: wgpu::TextureFormat) -> Self {
+    pub fn new(device: &wgpu::Device, _target_format: wgpu::TextureFormat, samples: u32) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("mr.lyrics"),
             source: wgpu::ShaderSource::Wgsl(include_str!("lyrics.wgsl").into()),
@@ -313,7 +313,7 @@ impl LyricStage {
             bias: wgpu::DepthBiasState::default(),
         });
         let multisample = wgpu::MultisampleState {
-            count: crate::SCENE_SAMPLES,
+            count: samples,
             ..Default::default()
         };
 

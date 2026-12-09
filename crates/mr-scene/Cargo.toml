@@ -18,3 +18,5 @@ anyhow.workspace = true
 # ttf-parser). Ab_glyph 0.2 is already in the workspace lockfile through
 # sctk-adwaita, so this resolves without new transitive dependencies.
 ab_glyph = "0.2"
+# Blocking poll for the scene-target OutOfMemory error scope.
+pollster.workspace = true
