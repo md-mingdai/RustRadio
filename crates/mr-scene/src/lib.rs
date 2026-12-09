@@ -1091,12 +1091,12 @@ impl SceneResources {
         let mut size = scaled(scale);
         let mut allocated = None;
         for attempt in 0..4 {
-            device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+            let scope = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
             let target = create_scene_target(device, size[0], size[1], self.samples);
             let depth = create_depth_target(device, size[0], size[1], self.samples);
-            let scope = device.pop_error_scope();
+            let pending = scope.pop();
             let _ = device.poll(wgpu::PollType::wait_indefinitely());
-            let error = pollster::block_on(scope);
+            let error = pollster::block_on(pending);
             if error.is_none() {
                 allocated = Some((target, depth));
                 break;
